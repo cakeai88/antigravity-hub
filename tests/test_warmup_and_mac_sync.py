@@ -507,6 +507,73 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertIn('elif parsed.path == "/api/region_unlock":', server_src)
         self.assertIn('elif parsed.path == "/api/set_tier":', server_src)
 
+    def test_boot_network_readiness_guard_behavior_and_wiring(self):
+        """开机冷启动网络就绪守卫：验证在线秒过、冷启动 DNS 失败重试自愈、超时安全降级及守护线程接线"""
+        import socket as _socket
+
+        # 1. 网络已在线时首轮立即返回 True 且零休眠
+        sleeps = []
+        closed = []
+
+        class _DummyConn:
+            def close(self):
+                closed.append(True)
+
+        ok_fast = hub_server.wait_for_upstream_network_ready(
+            hosts=("oauth2.googleapis.com",),
+            timeout_sec=5.0,
+            poll_interval=0.2,
+            resolver=lambda h, p: [(0, 0, 0, "", ("142.250.0.1", p))],
+            connector=lambda h, p, t: _DummyConn(),
+            sleeper=lambda s: sleeps.append(s),
+        )
+        self.assertTrue(ok_fast)
+        self.assertEqual(len(sleeps), 0)
+        self.assertEqual(len(closed), 1)
+
+        # 2. 模拟冷启动前 3 轮抛出 [Errno -3] Temporary failure in name resolution，第 4 轮网络恢复
+        attempts = {"n": 0}
+        retry_sleeps = []
+
+        def _flaky_resolver(h, p):
+            attempts["n"] += 1
+            if attempts["n"] <= 3:
+                raise _socket.gaierror(-3, "Temporary failure in name resolution")
+            return [(0, 0, 0, "", ("142.250.0.1", p))]
+
+        ok_retry = hub_server.wait_for_upstream_network_ready(
+            hosts=("oauth2.googleapis.com",),
+            timeout_sec=5.0,
+            poll_interval=0.05,
+            resolver=_flaky_resolver,
+            connector=lambda h, p, t: _DummyConn(),
+            sleeper=lambda s: retry_sleeps.append(s),
+        )
+        self.assertTrue(ok_retry)
+        self.assertEqual(attempts["n"], 4)
+        self.assertEqual(len(retry_sleeps), 3)
+
+        # 3. 持续断网超过 timeout_sec 后安全返回 False 且不抛异常
+        ok_timeout = hub_server.wait_for_upstream_network_ready(
+            hosts=("oauth2.googleapis.com",),
+            timeout_sec=0.08,
+            poll_interval=0.05,
+            resolver=lambda h, p: (_ for _ in ()).throw(_socket.gaierror(-3, "Temporary failure in name resolution")),
+            connector=lambda h, p, t: _DummyConn(),
+        )
+        self.assertFalse(ok_timeout)
+
+        # 4. 源码防回归断言：quota_worker 与 rotator.run_daemon 均接入就绪守卫，warmup_worker 同步放宽至 45s
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        with open(os.path.join(repo_root, "hub", "server.py"), encoding="utf-8") as sf:
+            server_src = sf.read()
+        with open(os.path.join(repo_root, "core", "rotator.py"), encoding="utf-8") as rf:
+            rotator_src = rf.read()
+        self.assertIn("def wait_for_upstream_network_ready(", server_src)
+        self.assertIn("net_ready = wait_for_upstream_network_ready(timeout_sec=30.0, poll_interval=1.0)", server_src)
+        self.assertIn("ENGINE._initial_quota_sync_done.wait(timeout=45)", server_src)
+        self.assertIn("wait_for_upstream_network_ready(timeout_sec=30.0, poll_interval=1.0)", rotator_src)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

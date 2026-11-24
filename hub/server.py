@@ -20,6 +20,7 @@ import urllib.request
 import urllib.parse
 import urllib.error
 import ssl
+import socket
 import fcntl
 import subprocess
 import threading
@@ -6910,6 +6911,78 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             self.end_headers()
 
 
+def wait_for_upstream_network_ready(
+    hosts: Tuple[str, ...] = ("oauth2.googleapis.com", "daily-cloudcode-pa.googleapis.com"),
+    port: int = 443,
+    timeout_sec: float = 30.0,
+    poll_interval: float = 1.0,
+    connect_timeout: float = 2.0,
+    check_tcp: bool = True,
+    resolver=None,
+    connector=None,
+    sleeper=None,
+) -> bool:
+    """
+    开机冷启动上游网络与 DNS 就绪守卫：
+    等待系统 DHCP 租约、上游 DNS 解析及默认路由全部就绪后再放行全池配额刷新，
+    避免 systemd-resolved 在网口未就绪前抛出 [Errno -3] Temporary failure in name resolution。
+    在线重启时首轮探测耗时约 20 至 80ms，零额外阻塞。
+    """
+    if (
+        os.environ.get("ANTIGRAVITY_FAST_TEST", "") == "1"
+        and resolver is None
+        and connector is None
+    ):
+        return True
+
+    resolve_fn = resolver or (lambda h, p: socket.getaddrinfo(h, p, type=socket.SOCK_STREAM))
+    connect_fn = connector or (lambda h, p, t: socket.create_connection((h, p), timeout=t))
+    sleep_fn = sleeper or time.sleep
+
+    start_ts = time.monotonic()
+    deadline = start_ts + max(0.0, float(timeout_sec))
+    attempt = 0
+    logged_waiting = False
+
+    while True:
+        attempt += 1
+        last_err = None
+        for host in hosts:
+            try:
+                infos = resolve_fn(host, port)
+                if not infos:
+                    continue
+                if check_tcp:
+                    conn = connect_fn(host, port, connect_timeout)
+                    if conn is not None and hasattr(conn, "close"):
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+                elapsed = time.monotonic() - start_ts
+                if attempt > 1:
+                    logger.info(
+                        f"🌐 [开机网络就绪守卫] 上游 DNS 与连通性已就绪 (耗时 {elapsed:.1f}s, 探测主机: {host})"
+                    )
+                return True
+            except Exception as e:
+                last_err = e
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            logger.warning(
+                f"⚠️ [开机网络就绪守卫] 等待 {timeout_sec:.0f}s 后上游网络仍未就绪 ({last_err})，将在后台轮询中自动重试"
+            )
+            return False
+
+        if not logged_waiting:
+            logged_waiting = True
+            logger.info(
+                f"⏳ [开机网络就绪守卫] 检测到上游 DNS 或路由尚未就绪 ({last_err})，等待联网完成 (最长 {timeout_sec:.0f}s)..."
+            )
+        sleep_fn(min(max(0.05, float(poll_interval)), remaining))
+
+
 def start_background_workers():
     """启动后台自动并发刷新与平滑预热常驻守护线程"""
     def auto_ingest_worker():
@@ -6923,19 +6996,31 @@ def start_background_workers():
 
     def quota_worker():
         logger.info("后台状态同步已启动 (15s 本地 language_server 实时同步 + 3m 全池配额校准)")
+        initial_sync_completed = False
         try:
-            ENGINE.refresh_all_quotas()
+            net_ready = wait_for_upstream_network_ready(timeout_sec=30.0, poll_interval=1.0)
+            if net_ready:
+                ok_cnt = ENGINE.refresh_all_quotas()
+                total_cnt = len(ENGINE.load_accounts().get("accounts", {}))
+                initial_sync_completed = (ok_cnt > 0 or total_cnt == 0)
         except Exception as e:
             logger.warning(f"启动初始配额同步异常: {e}")
         finally:
             ENGINE._initial_quota_sync_done.set()
-        last_full_refresh = time.time()
+        last_full_refresh = time.time() if initial_sync_completed else 0.0
         while True:
             try:
                 time.sleep(15)
                 ENGINE.sync_from_local_language_server()
                 now_t = time.time()
-                if now_t - last_full_refresh >= 180:
+                if not initial_sync_completed:
+                    if wait_for_upstream_network_ready(timeout_sec=2.0, poll_interval=1.0):
+                        ok_cnt = ENGINE.refresh_all_quotas()
+                        total_cnt = len(ENGINE.load_accounts().get("accounts", {}))
+                        if ok_cnt > 0 or total_cnt == 0:
+                            initial_sync_completed = True
+                            last_full_refresh = now_t
+                elif now_t - last_full_refresh >= 180:
                     last_full_refresh = now_t
                     ENGINE.refresh_all_quotas()
             except Exception as e:
@@ -6943,8 +7028,8 @@ def start_background_workers():
 
     def warmup_worker():
         logger.info("后台每小时智能随机错峰预热守卫已启动 (5h 真实 1-token 激活与到期续热)")
-        # 等待首次全池官方配额探测与三档分类完成（最多 15s）后再启动排班
-        ENGINE._initial_quota_sync_done.wait(timeout=15)
+        # 等待首次全池官方配额探测与四档分类完成（含开机网络等待，最多 45s）后再启动排班
+        ENGINE._initial_quota_sync_done.wait(timeout=45)
         last_global_round = 0
         from core.switcher import AntigravityPhysicalManager
         mgr = AntigravityPhysicalManager()

@@ -425,6 +425,11 @@ class AntigravityQuotaRotator:
     def run_daemon(self):
         """常驻守护进程循环"""
         logger.info(f"🛡️ Antigravity 配额看门狗守护进程已启动 (检查间隔: {self.check_interval}s)")
+        try:
+            from hub.server import wait_for_upstream_network_ready
+            wait_for_upstream_network_ready(timeout_sec=30.0, poll_interval=1.0)
+        except Exception:
+            pass
         while True:
             try:
                 self.check_and_rotate_once()
