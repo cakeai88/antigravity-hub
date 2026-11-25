@@ -236,6 +236,56 @@ class TestRotatorPrecision(unittest.TestCase):
         # 5. v4.2.0 起已彻底移除 TopG 功能
         self.assertFalse(hasattr(HubEngine, "switch_top_gemini_account"))
 
+    def test_paid_pro_without_opus55_excluded_and_rendered_blue(self):
+        """明确仅 Claude 4.6（无 Opus 5.5）的 PAID_PRO 账号必须排除出 paid_pro 轮转池并渲染为青蓝 PRO 徽标"""
+        from hub.server import detect_account_has_neon, render_tier_badge_html
+
+        accounts = {
+            "paid_46_only@test.com": {
+                "email": "paid_46_only@test.com",
+                "refresh_token": "rt0",
+                "tier": "PAID_PRO",
+                "has_5h": True,
+                "has_neon": True,  # 即使旧缓存残留 has_neon=True，实测 4.6 也必须强制判定无 Opus 5.5
+                "claude_version": "4.6",
+                "claude_models": ["claude-sonnet-4-6", "claude-opus-4-6-thinking"],
+                "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0},
+            },
+            "paid_55_gold@test.com": {
+                "email": "paid_55_gold@test.com",
+                "refresh_token": "rt1",
+                "tier": "PAID_PRO",
+                "has_5h": True,
+                "has_neon": True,
+                "claude_version": "5.5",
+                "claude_models": ["claude-opus-5-5-high", "claude-sonnet-5-5-high"],
+                "gemini": {"quota_5h": 0.80, "quota_weekly": 0.90},
+            },
+            "paid_55_depleted@test.com": {
+                "email": "paid_55_depleted@test.com",
+                "refresh_token": "rt2",
+                "tier": "PAID_PRO",
+                "has_5h": True,
+                "claude_version": "5.5",
+                "claude_models": ["claude-opus-5-5-high"],
+                "gemini": {"quota_5h": 0.0, "quota_weekly": 0.50},
+            },
+        }
+        rotator = AntigravityQuotaRotator(depletion_threshold=0.0, data_dir=self.data_dir)
+        # 1. paid_pro 选号绝不选仅 4.6 的 paid_46_only，即便它 100% 满额
+        self.assertEqual(
+            rotator.pick_best_standby_account(accounts, "paid_55_depleted@test.com", rot_mode="paid_pro"),
+            "paid_55_gold@test.com",
+        )
+        # 2. detect_account_has_neon 与蓝色徽标渲染校验
+        self.assertFalse(detect_account_has_neon(accounts["paid_46_only@test.com"]))
+        badge_46 = render_tier_badge_html("PAID_PRO", "付费 PRO", has_neon=False, email="paid_46_only@test.com")
+        self.assertIn("#E0F2FE", badge_46)
+        self.assertNotIn("#FEF3C7", badge_46)
+        self.assertTrue(detect_account_has_neon(accounts["paid_55_gold@test.com"]))
+        badge_55 = render_tier_badge_html("PAID_PRO", "付费 PRO", has_neon=True, email="paid_55_gold@test.com")
+        self.assertIn("#FEF3C7", badge_55)
+
     def test_one_percent_weekly_accounts_never_hijack_any_strategy(self):
         """核心防呆：1% 周额度 (0.0073) 与 0% 周额度 (0.004) 账号在所有策略下均绝不抢占健康账号"""
         accounts = {

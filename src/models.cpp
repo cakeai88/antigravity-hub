@@ -278,18 +278,21 @@ void AccountModel::loadFromDisk() {
             has5h = (!g5Val.isUndefined() && !g5Val.isNull()) || (!c5Val.isUndefined() && !c5Val.isNull());
         }
 
-        // 底层满血能力 hasNeon 独立于来源标签：凡能用 Gemini 4 Neon / Claude 5.5 一律渲染黄金背景
+        // 底层满血能力 hasNeon 独立于来源标签：凡能用 Opus 5.5 / Claude 5.5 一律渲染黄金背景；明确仅 4.6 的账号强制青蓝
         const bool hasValidG4Field = (a.contains(QStringLiteral("gemini4")) && a.value(QStringLiteral("gemini4")).isObject()) ||
                                      (a.contains(QStringLiteral("gemini_4")) && a.value(QStringLiteral("gemini_4")).isObject());
+        const bool explicitNo55 = (!hasReal55 && (explicitVer == QStringLiteral("4.6") || !cModelsArr.isEmpty()));
         bool hasNeon = false;
-        if (a.contains(QStringLiteral("has_neon")) && a.value(QStringLiteral("has_neon")).isBool()) {
+        if (explicitNo55) {
+            hasNeon = false;
+        } else if (a.contains(QStringLiteral("has_neon")) && a.value(QStringLiteral("has_neon")).isBool()) {
             hasNeon = a.value(QStringLiteral("has_neon")).toBool();
         } else if (has5h) {
             hasNeon = hasReal55 || (explicitVer != QStringLiteral("4.6") && hasValidG4Field);
         }
 
         // 权威四档来源分类（零硬编码邮箱）：
-        // 1. PAID_PRO    (付费 PRO): 正规付费订阅 PRO
+        // 1. PAID_PRO    (付费 PRO): 正规付费订阅 PRO（满血 Opus 5.5 呈黄金，仅 4.6 呈青蓝）
         // 2. STUDENT_PRO (学生 PRO): 学生教育订阅 PRO
         // 3. FREE_PRO    (免费 PRO): 18个月满血免费 PRO(黄金背景) 或 普通免费 PRO(青蓝背景)
         // 4. FREE        (FREE):     无 5H，仅周限制
@@ -300,7 +303,7 @@ void AccountModel::loadFromDisk() {
         if (overrideTier == QStringLiteral("PAID_PRO")) {
             isPaidPro = true;
             has5h = true;
-            hasNeon = hasNeon || hasReal55 || (explicitVer != QStringLiteral("4.6"));
+            hasNeon = !explicitNo55 && (hasNeon || hasReal55 || (explicitVer != QStringLiteral("4.6")));
         } else if (overrideTier == QStringLiteral("STUDENT_PRO")) {
             isStudentPro = true;
             has5h = true;

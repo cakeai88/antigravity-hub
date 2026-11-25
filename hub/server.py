@@ -346,8 +346,12 @@ def detect_account_has_neon(acc: Dict[str, Any]) -> bool:
     if c_mods:
         if any(("5-5" in str(m) or "5.5" in str(m) or "neon" in str(m).lower()) for m in c_mods):
             return True
-    if str(acc.get("claude_version") or "").strip() == "5.5":
+        return False
+    c_ver = str(acc.get("claude_version") or "").strip()
+    if c_ver == "5.5":
         return True
+    if c_ver == "4.6":
+        return False
     if acc.get("has_neon") is True:
         return True
     return False
@@ -1857,7 +1861,8 @@ class HubEngine:
             if c_mods:
                 acc["claude_models"] = c_mods
                 acc["claude_version"] = c_ver
-            has_neon = detect_account_has_neon(acc) or g4_from_summary
+            has_explicit_46 = bool(c_mods) and (c_ver != "5.5")
+            has_neon = False if has_explicit_46 else (detect_account_has_neon(acc) or g4_from_summary)
             acc["has_neon"] = bool(has_neon)
             tier, tier_display, is_pro, has_5h = classify_account_tier(acc)
             acc["tier"] = tier
@@ -2206,7 +2211,7 @@ def render_tier_badge_html(tier: str, tier_display: str, has_neon: bool = False,
     颜色铁律：凡能用 Gemini 4 Neon / Claude 5.5 满血权限（has_neon=True）一律黄金背景；
     普通非满血免费 PRO 为青蓝背景；FREE 为中性灰。支持点击循环切换来源类别。
     """
-    is_gold = bool(has_neon or tier == "PAID_PRO")
+    is_gold = bool(has_neon)
     click_attr = ""
     cursor_css = ""
     if email and tier in ("PAID_PRO", "STUDENT_PRO", "FREE_PRO"):
@@ -2216,10 +2221,10 @@ def render_tier_badge_html(tier: str, tier_display: str, has_neon: bool = False,
         cursor_css = "cursor:pointer;"
 
     if is_gold and tier != "FREE":
-        tip = f"{tier_display}（满血 Gemini 4 Neon + Claude 5.5，点击切换来源类别）"
+        tip = f"{tier_display}（满血 Opus 5.5 + Gemini 4，点击切换来源类别）"
         return f'<span class="badge font-mono" style="background:#FEF3C7;color:#B45309;border:2px solid #D97706;padding:1px 6px;font-weight:900;{cursor_css}" title="{tip}"{click_attr}>{tier_display}</span>'
-    if tier in ("FREE_PRO", "STUDENT_PRO"):
-        tip = f"{tier_display}（Gemini 3.8 + Claude 4.6 + 5H/周双限，点击切换来源类别）"
+    if tier in ("PAID_PRO", "FREE_PRO", "STUDENT_PRO"):
+        tip = f"{tier_display}（无 Opus 5.5，仅 Claude 4.6 + 5H/周双限，归入蓝色 PRO 组；点击切换来源类别）"
         return f'<span class="badge font-mono" style="background:#E0F2FE;color:#0369A1;border:2px solid #0284C7;padding:1px 6px;font-weight:900;{cursor_css}" title="{tip}"{click_attr}>{tier_display}</span>'
     return f'<span class="badge font-mono" style="background:#F3F4F6;color:#4B5563;border:2px solid #9CA3AF;padding:1px 6px;font-weight:700;" title="FREE 免费账号：仅周限制（无 5H 滑动限制）">{tier_display}</span>'
 
@@ -2319,7 +2324,7 @@ def render_active_pill_html(
     now_ts = time.time()
 
     tier_badge_inline = ""
-    is_gold = bool(active_has_neon or active_tier == "PAID_PRO")
+    is_gold = bool(active_has_neon)
     lbl_text = active_tier_display or (
         "付费 PRO" if active_tier == "PAID_PRO" else
         ("学生 PRO" if active_tier == "STUDENT_PRO" else
@@ -2328,7 +2333,7 @@ def render_active_pill_html(
     if lbl_text:
         if is_gold and active_tier != "FREE":
             tier_badge_inline = f'<span class="active-tier-tag active-tier-paid font-mono">{lbl_text}</span>'
-        elif active_tier in ("FREE_PRO", "STUDENT_PRO"):
+        elif active_tier in ("PAID_PRO", "FREE_PRO", "STUDENT_PRO"):
             tier_badge_inline = f'<span class="active-tier-tag active-tier-freepro font-mono">{lbl_text}</span>'
         else:
             tier_badge_inline = f'<span class="active-tier-tag active-tier-free font-mono">{lbl_text}</span>'
@@ -2428,7 +2433,12 @@ def render_table_rows(include_oob: bool = False) -> str:
         # 四档账号类别与黄金满血 Neon 能力判定
         acc_tier, acc_tier_display, _is_pro, acc_has_5h = classify_account_tier(acc)
         acc_has_neon = detect_account_has_neon(acc)
-        tier_rank = 0 if acc_tier == "PAID_PRO" else (1 if acc_tier == "STUDENT_PRO" else (2 if (acc_tier == "FREE_PRO" and acc_has_neon) else (3 if acc_tier == "FREE_PRO" else 4)))
+        tier_rank = (
+            0 if (acc_tier == "PAID_PRO" and acc_has_neon) else
+            (1 if (acc_tier == "STUDENT_PRO" and acc_has_neon) else
+            (2 if (acc_tier == "FREE_PRO" and acc_has_neon) else
+            (3 if acc_tier in ("PAID_PRO", "STUDENT_PRO", "FREE_PRO") else 4)))
+        )
         tier_badge_html = render_tier_badge_html(acc_tier, acc_tier_display, has_neon=acc_has_neon, email=email)
 
         region_flag_html = (

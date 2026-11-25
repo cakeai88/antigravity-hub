@@ -1078,7 +1078,7 @@ Item {
 
                         Rectangle {
                             id: tierBadge
-                            readonly property bool isGoldNeon: Boolean(model.hasNeon) || model.tier === "PAID_PRO"
+                            readonly property bool isGoldNeon: Boolean(model.hasNeon)
                             readonly property bool isProRow: model.tier === "PAID_PRO" || model.tier === "STUDENT_PRO" || model.tier === "FREE_PRO"
                             anchors.centerIn: parent
                             width: 64

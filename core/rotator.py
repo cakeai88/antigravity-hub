@@ -46,9 +46,21 @@ def _has_usable_refresh_token(acc: Dict[str, Any]) -> bool:
     return bool(str(rt or "").strip())
 
 
-def _is_paid_pro_account(acc: Dict[str, Any]) -> bool:
-    """判断账号是否为黄金满血 PRO 账号（能用 Gemini 4 Neon / Claude 5.5：涵盖付费 PRO、学生 PRO、满血 18 个月免费 PRO）"""
+def _has_explicit_no_opus55(acc: Dict[str, Any]) -> bool:
+    """账号已实测返回模型清单且明确仅有 Claude 4.6（不具备 Opus/Sonnet 5.5 权限）"""
     if not isinstance(acc, dict):
+        return False
+    c_mods = acc.get("claude_models") or []
+    if c_mods:
+        return not any(("5-5" in str(m) or "5.5" in str(m)) for m in c_mods)
+    return str(acc.get("claude_version") or "").strip() == "4.6"
+
+
+def _is_paid_pro_account(acc: Dict[str, Any]) -> bool:
+    """判断账号是否为黄金满血 PRO 账号（能用 Opus/Sonnet 5.5：涵盖满血付费 PRO、学生 PRO、满血免费 PRO；明确仅 4.6 的账号排除）"""
+    if not isinstance(acc, dict):
+        return False
+    if _has_explicit_no_opus55(acc):
         return False
     if acc.get("has_neon") is True:
         return True
@@ -427,7 +439,8 @@ class AntigravityQuotaRotator:
 
         tier_mismatch_free_only = (rot_mode == "free_only" and _is_paid_pro_account(active_acc))
         tier_mismatch_all_pro = (rot_mode == "all_pro" and not _is_any_pro_account(active_acc))
-        if not is_depleted and not active_acc.get("validation_blocked") and not tier_mismatch_free_only and not tier_mismatch_all_pro:
+        tier_mismatch_paid_pro = (rot_mode == "paid_pro" and not _is_paid_pro_account(active_acc))
+        if not is_depleted and not active_acc.get("validation_blocked") and not tier_mismatch_free_only and not tier_mismatch_all_pro and not tier_mismatch_paid_pro:
             return False
 
         # 3. 检查人工干预保护锁：若配额尚未彻底枯竭且人工锁针对当前账号仍有效，暂缓切号；彻底耗尽 (<=0.0001) 时强制接管轮换
@@ -446,6 +459,10 @@ class AntigravityQuotaRotator:
         elif tier_mismatch_all_pro and not is_depleted and not active_acc.get("validation_blocked"):
             logger.info(
                 f"👑 [全 PRO 池保护] 当前活跃账号 {active_email} 属于纯 FREE 账号，自动切换至 PRO 账号池避免 503 拥堵"
+            )
+        elif tier_mismatch_paid_pro and not is_depleted and not active_acc.get("validation_blocked"):
+            logger.info(
+                f"👑 [付费 PRO 池保护] 当前活跃账号 {active_email} 不具备 Opus 5.5 满血权限，自动切换至黄金 PRO 池"
             )
         else:
             logger.warning(
