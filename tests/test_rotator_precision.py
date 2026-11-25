@@ -483,6 +483,72 @@ class TestRotatorPrecision(unittest.TestCase):
             "free_next@test.com", force_hot_switch=True, inject_recovery=True
         )
 
+    def test_all_pro_mode_includes_all_pro_excludes_free_and_evicts_free_active(self):
+        """all_pro 模式包含全部黄金 PRO 与普通免费 PRO，严格排除纯 FREE，且活跃账号为 FREE 时立即切回 PRO 池"""
+        _write_json(
+            os.path.join(self.data_dir, "auto_rotation_config.json"),
+            {"mode": "all_pro", "enabled": True, "policy": "all_pro_only"},
+        )
+        _write_json(
+            os.path.join(self.data_dir, "data", "hub_settings.json"),
+            {"rotation_strategy": "highest-quota", "gemini_threshold": 0.02, "claude_threshold": 0.0},
+        )
+        accounts = {
+            "pure_free@test.com": {
+                "email": "pure_free@test.com",
+                "refresh_token": "rt_free",
+                "tier": "FREE",
+                "has_neon": False,
+                "has_5h": False,
+                "gemini": {"quota_5h": None, "quota_weekly": 1.0},
+            },
+            "blue_free_pro@test.com": {
+                "email": "blue_free_pro@test.com",
+                "refresh_token": "rt_bp",
+                "tier": "FREE_PRO",
+                "has_neon": False,
+                "has_5h": True,
+                "claude_version": "4.6",
+                "gemini": {"quota_5h": 1.0, "quota_weekly": 0.85},
+            },
+            "gold_student_pro@test.com": {
+                "email": "gold_student_pro@test.com",
+                "refresh_token": "rt_gp",
+                "tier": "STUDENT_PRO",
+                "has_neon": True,
+                "has_5h": True,
+                "claude_version": "5.5",
+                "gemini": {"quota_5h": 0.60, "quota_weekly": 0.70},
+            },
+        }
+        accounts_path = os.path.join(self.data_dir, "data", "accounts_hub.json")
+        _write_json(accounts_path, {"active_email": "pure_free@test.com", "accounts": accounts})
+
+        rotator = AntigravityQuotaRotator(data_dir=self.data_dir)
+        rot_mode, _, _ = rotator._load_runtime_settings()
+        self.assertEqual(rot_mode, "all_pro")
+
+        # 1. 选号允许选普通免费 PRO 与黄金 PRO，但绝不选纯 FREE
+        self.assertEqual(
+            rotator.pick_best_standby_account(accounts, "gold_student_pro@test.com", rot_mode="all_pro"),
+            "blue_free_pro@test.com",
+        )
+        only_free = {
+            "gold_student_pro@test.com": accounts["gold_student_pro@test.com"],
+            "pure_free@test.com": accounts["pure_free@test.com"],
+        }
+        self.assertIsNone(
+            rotator.pick_best_standby_account(only_free, "gold_student_pro@test.com", rot_mode="all_pro")
+        )
+
+        # 2. 当处于 all_pro 模式且当前活跃账号为纯 FREE 时，立即主动切离 FREE 回到 PRO 池
+        rotator.switcher.ensure_fresh_token = MagicMock(return_value=(None, False))
+        rotator.switcher.switch_account = MagicMock(return_value=(True, "ok"))
+        self.assertTrue(rotator.check_and_rotate_once())
+        rotator.switcher.switch_account.assert_called_once_with(
+            "blue_free_pro@test.com", force_hot_switch=True, inject_recovery=True
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

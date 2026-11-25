@@ -442,10 +442,11 @@ def clear_manual_override_lock() -> bool:
 
 def get_auto_rotation_config() -> Dict[str, Any]:
     """
-    【全局自动轮换配置】读取自动轮换四态模式配置。
-    四态模式:
+    【全局自动轮换配置】读取自动轮换五态模式配置。
+    五态模式:
       - 'gemini':    默认，全局 Gemini 轮转 (全池参与)
       - 'paid_pro':  付费 PRO 轮转 (仅限黄金满血 PRO 账号参与)
+      - 'all_pro':   所有 PRO 轮转 (涵盖全部黄金满血 PRO 与普通免费 PRO，排除纯 FREE)
       - 'free_only': 仅限免费账号轮转 (仅限非黄金普通免费 PRO 与 FREE 账号参与)
       - 'off':       彻底关闭轮转功能 (看门狗完全冻结)
     历史遗留的 'claude' / 'claude_first' 自动平滑降级至默认 'gemini'。
@@ -461,12 +462,14 @@ def get_auto_rotation_config() -> Dict[str, Any]:
             pass
 
     raw_mode = str(cfg.get("mode") or "").strip().lower()
-    if raw_mode in ("gemini", "paid_pro", "free_only", "off"):
+    if raw_mode in ("gemini", "paid_pro", "all_pro", "free_only", "off"):
         m = raw_mode
     elif not cfg.get("enabled", True):
         m = "off"
     elif cfg.get("policy") == "paid_pro_only":
         m = "paid_pro"
+    elif cfg.get("policy") == "all_pro_only":
+        m = "all_pro"
     elif cfg.get("policy") == "free_only":
         m = "free_only"
     else:
@@ -476,6 +479,8 @@ def get_auto_rotation_config() -> Dict[str, Any]:
     cfg["enabled"] = (m != "off")
     if m == "paid_pro":
         cfg["policy"] = "paid_pro_only"
+    elif m == "all_pro":
+        cfg["policy"] = "all_pro_only"
     elif m == "free_only":
         cfg["policy"] = "free_only"
     else:
@@ -485,14 +490,16 @@ def get_auto_rotation_config() -> Dict[str, Any]:
 
 def set_auto_rotation_config(mode: str = "gemini", enabled: Optional[bool] = None, policy: Optional[str] = None) -> Dict[str, Any]:
     """
-    【全局自动轮换配置】持久化原子保存自动轮换四态模式 ('gemini' | 'paid_pro' | 'free_only' | 'off')。
+    【全局自动轮换配置】持久化原子保存自动轮换五态模式 ('gemini' | 'paid_pro' | 'all_pro' | 'free_only' | 'off')。
     """
     norm_mode = str(mode or "").strip().lower()
-    if norm_mode not in ("gemini", "paid_pro", "free_only", "off"):
+    if norm_mode not in ("gemini", "paid_pro", "all_pro", "free_only", "off"):
         if enabled is False:
             norm_mode = "off"
         elif policy == "paid_pro_only":
             norm_mode = "paid_pro"
+        elif policy == "all_pro_only":
+            norm_mode = "all_pro"
         elif policy == "free_only":
             norm_mode = "free_only"
         else:
@@ -500,6 +507,8 @@ def set_auto_rotation_config(mode: str = "gemini", enabled: Optional[bool] = Non
 
     if norm_mode == "paid_pro":
         norm_policy = "paid_pro_only"
+    elif norm_mode == "all_pro":
+        norm_policy = "all_pro_only"
     elif norm_mode == "free_only":
         norm_policy = "free_only"
     else:
@@ -513,7 +522,7 @@ def set_auto_rotation_config(mode: str = "gemini", enabled: Optional[bool] = Non
         "updated_by": "hub_ui"
     }
     atomic_write_json(AUTO_ROTATION_CONFIG_PATH, cfg)
-    logger.info(f"💾 [轮换配置持久化] 四态模式已保存: mode={norm_mode} (enabled={cfg['enabled']}, policy={cfg['policy']}) -> {AUTO_ROTATION_CONFIG_PATH}")
+    logger.info(f"💾 [轮换配置持久化] 五态模式已保存: mode={norm_mode} (enabled={cfg['enabled']}, policy={cfg['policy']}) -> {AUTO_ROTATION_CONFIG_PATH}")
     return cfg
 
 def get_hub_settings() -> Dict[str, Any]:
@@ -2551,7 +2560,12 @@ def render_rotation_button_html(oob: bool = False) -> str:
         btn_cls = "btn-rotation-claude"
         btn_text = "付费 PRO"
         btn_icon = '<polygon points="5 3 19 12 5 21 5 3"/>'
-        btn_title = "轮转模式: 仅付费 PRO (只在黄金满血 PRO 账号间自动轮转，点击切换为仅限免费账号轮转)"
+        btn_title = "轮转模式: 仅付费 PRO (只在黄金满血 PRO 账号间自动轮转，点击切换为所有 PRO 轮转)"
+    elif mode == "all_pro":
+        btn_cls = "btn-rotation-all-pro"
+        btn_text = "所有 PRO"
+        btn_icon = '<polygon points="5 3 19 12 5 21 5 3"/>'
+        btn_title = "轮转模式: 所有 PRO (1 至 7 号全部 PRO 账号参与轮转，严格排除纯 FREE 避免 503，点击切换为仅限免费)"
     elif mode == "free_only":
         btn_cls = "btn-rotation-free"
         btn_text = "仅限免费"
@@ -2931,6 +2945,8 @@ def render_dashboard_html() -> str:
         .btn-rotation-gemini:hover {{ background: #22C55E; }}
         .btn-rotation-claude {{ background: #F59E0B; color: #000000; font-weight: 900; }}
         .btn-rotation-claude:hover {{ background: #D97706; }}
+        .btn-rotation-all-pro {{ background: #A78BFA; color: #000000; font-weight: 900; }}
+        .btn-rotation-all-pro:hover {{ background: #8B5CF6; }}
         .btn-rotation-free {{ background: #38BDF8; color: #000000; font-weight: 900; }}
         .btn-rotation-free:hover {{ background: #0EA5E9; }}
         .btn-rotation-off {{ background: #E2E8F0; color: #000000; font-weight: 900; }}
@@ -4617,6 +4633,7 @@ def render_dashboard_html() -> str:
                             <select id="cfg-rot-mode" class="neo-select font-mono">
                                 <option value="gemini">全局 Gemini (全池耗尽自动切号)</option>
                                 <option value="paid_pro">付费 PRO (仅黄金满血 PRO 轮转)</option>
+                                <option value="all_pro">所有 PRO (全部 PRO 轮转，排除纯 FREE)</option>
                                 <option value="free_only">仅限免费账号 (仅非黄金免费/普PRO轮转)</option>
                                 <option value="off">关闭自动轮换</option>
                             </select>
@@ -5573,7 +5590,7 @@ def render_dashboard_html() -> str:
                 }});
                 if (!resp.ok) throw new Error("HTTP " + resp.status);
                 const res = await resp.json();
-                const mode = res.mode || (res.enabled ? (res.policy === 'paid_pro_only' ? 'paid_pro' : (res.policy === 'free_only' ? 'free_only' : 'gemini')) : 'off');
+                const mode = res.mode || (res.enabled ? (res.policy === 'paid_pro_only' ? 'paid_pro' : (res.policy === 'all_pro_only' ? 'all_pro' : (res.policy === 'free_only' ? 'free_only' : 'gemini'))) : 'off');
                 btn.setAttribute('data-mode', mode);
 
                 if (mode === 'gemini') {{
@@ -5584,8 +5601,13 @@ def render_dashboard_html() -> str:
                 }} else if (mode === 'paid_pro') {{
                     btn.className = "btn btn-top btn-rotation-claude font-mono";
                     btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1.5px; margin-right:3px;"><polygon points="5 3 19 12 5 21 5 3"/></svg>付费 PRO';
-                    btn.title = "当前模式：仅付费 PRO 轮转（只在黄金满血 PRO 账号间自动切号；点击切换为仅限免费账号轮转）";
+                    btn.title = "当前模式：仅付费 PRO 轮转（只在黄金满血 PRO 账号间自动切号；点击切换为所有 PRO 轮转）";
                     showToast("👑 已切换为【付费 PRO 轮转】：仅在黄金满血 PRO 账号间自动切号", "info");
+                }} else if (mode === 'all_pro') {{
+                    btn.className = "btn btn-top btn-rotation-all-pro font-mono";
+                    btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1.5px; margin-right:3px;"><polygon points="5 3 19 12 5 21 5 3"/></svg>所有 PRO';
+                    btn.title = "当前模式：所有 PRO 轮转（全部 PRO 账号间自动切号，严格排除纯 FREE 避免 503；点击切换为仅限免费）";
+                    showToast("⚡ 已切换为【所有 PRO 轮转】：全部 PRO 账号参与接力，自动排除纯 FREE", "success");
                 }} else if (mode === 'free_only') {{
                     btn.className = "btn btn-top btn-rotation-free font-mono";
                     btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1.5px; margin-right:3px;"><polygon points="5 3 19 12 5 21 5 3"/></svg>仅限免费';
@@ -6622,12 +6644,14 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             except Exception:
                 pass
 
-            if req_mode in ("gemini", "paid_pro", "free_only", "off"):
+            if req_mode in ("gemini", "paid_pro", "all_pro", "free_only", "off"):
                 next_mode = req_mode
             else:
                 if cur_mode == "gemini":
                     next_mode = "paid_pro"
                 elif cur_mode == "paid_pro":
+                    next_mode = "all_pro"
+                elif cur_mode == "all_pro":
                     next_mode = "free_only"
                 elif cur_mode == "free_only":
                     next_mode = "off"
@@ -6635,7 +6659,7 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                     next_mode = "gemini"
 
             new_cfg = set_auto_rotation_config(mode=next_mode)
-            logger.info(f"🔄 [轮换开关四态切换] 用户通过 Web UI 切换自动轮换模式: {cur_mode} -> {next_mode}")
+            logger.info(f"🔄 [轮换开关五态切换] 用户通过 Web UI 切换自动轮换模式: {cur_mode} -> {next_mode}")
             resp_bytes = json.dumps(new_cfg).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")

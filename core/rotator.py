@@ -84,6 +84,30 @@ def _is_free_tier_account(acc: Dict[str, Any]) -> bool:
     return not _is_paid_pro_account(acc)
 
 
+def _is_any_pro_account(acc: Dict[str, Any]) -> bool:
+    """判断账号是否为任意 PRO 账号（涵盖全部黄金满血 PRO 与普通免费 PRO，严格排除纯 FREE 账号）"""
+    if not isinstance(acc, dict):
+        return False
+    if _is_paid_pro_account(acc):
+        return True
+    override = str(acc.get("tier_override") or "").strip().upper()
+    if override == "FREE":
+        return False
+    if override in ("PAID_PRO", "STUDENT_PRO", "FREE_PRO"):
+        return True
+    tier = str(acc.get("tier") or "").strip().upper()
+    if tier in ("PAID_PRO", "STUDENT_PRO", "FREE_PRO"):
+        return True
+    if tier == "FREE":
+        return False
+    raw_has_5h = acc.get("has_5h")
+    if isinstance(raw_has_5h, bool):
+        return raw_has_5h
+    g_q5h = (acc.get("gemini") or {}).get("quota_5h")
+    c_q5h = (acc.get("claude") or {}).get("quota_5h")
+    return (g_q5h is not None) or (c_q5h is not None)
+
+
 class AntigravityQuotaRotator:
     """配额看门狗与自动轮转守护进程"""
 
@@ -102,7 +126,7 @@ class AntigravityQuotaRotator:
         self.last_full_refresh_ts: float = 0.0
 
     def _load_runtime_settings(self) -> Tuple[str, float, str]:
-        """读取轮换模式 (gemini | paid_pro | free_only | off)、Gemini 告急阈值与自动选号策略"""
+        """读取轮换模式 (gemini | paid_pro | all_pro | free_only | off)、Gemini 告急阈值与自动选号策略"""
         rot_mode = "gemini"
         rot_cfg_path = os.path.join(self.data_dir, "auto_rotation_config.json")
         if os.path.isfile(rot_cfg_path):
@@ -111,12 +135,14 @@ class AntigravityQuotaRotator:
                     raw_rot = json.load(f)
                 if isinstance(raw_rot, dict):
                     m = str(raw_rot.get("mode") or "").strip().lower()
-                    if m in ("gemini", "paid_pro", "free_only", "off"):
+                    if m in ("gemini", "paid_pro", "all_pro", "free_only", "off"):
                         rot_mode = m
                     elif not raw_rot.get("enabled", True):
                         rot_mode = "off"
                     elif raw_rot.get("policy") == "paid_pro_only":
                         rot_mode = "paid_pro"
+                    elif raw_rot.get("policy") == "all_pro_only":
+                        rot_mode = "all_pro"
                     elif raw_rot.get("policy") == "free_only":
                         rot_mode = "free_only"
                     else:
@@ -187,6 +213,7 @@ class AntigravityQuotaRotator:
             0.0,
         )
         paid_pro_only = (rot_mode == "paid_pro")
+        all_pro_only = (rot_mode == "all_pro")
         free_only = (rot_mode == "free_only")
 
         candidates: List[Dict[str, Any]] = []
@@ -195,6 +222,9 @@ class AntigravityQuotaRotator:
                 continue
 
             if paid_pro_only and not _is_paid_pro_account(acc):
+                continue
+
+            if all_pro_only and not _is_any_pro_account(acc):
                 continue
 
             if free_only and not _is_free_tier_account(acc):
@@ -396,7 +426,8 @@ class AntigravityQuotaRotator:
             )
 
         tier_mismatch_free_only = (rot_mode == "free_only" and _is_paid_pro_account(active_acc))
-        if not is_depleted and not active_acc.get("validation_blocked") and not tier_mismatch_free_only:
+        tier_mismatch_all_pro = (rot_mode == "all_pro" and not _is_any_pro_account(active_acc))
+        if not is_depleted and not active_acc.get("validation_blocked") and not tier_mismatch_free_only and not tier_mismatch_all_pro:
             return False
 
         # 3. 检查人工干预保护锁：若配额尚未彻底枯竭且人工锁针对当前账号仍有效，暂缓切号；彻底耗尽 (<=0.0001) 时强制接管轮换
@@ -411,6 +442,10 @@ class AntigravityQuotaRotator:
         if tier_mismatch_free_only and not is_depleted and not active_acc.get("validation_blocked"):
             logger.info(
                 f"🛡️ [仅限免费池保护] 当前活跃账号 {active_email} 属于黄金 PRO，自动切换至免费账号池以保护付费额度"
+            )
+        elif tier_mismatch_all_pro and not is_depleted and not active_acc.get("validation_blocked"):
+            logger.info(
+                f"👑 [全 PRO 池保护] 当前活跃账号 {active_email} 属于纯 FREE 账号，自动切换至 PRO 账号池避免 503 拥堵"
             )
         else:
             logger.warning(
