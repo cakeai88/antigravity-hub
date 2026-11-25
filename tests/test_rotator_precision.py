@@ -46,7 +46,7 @@ class TestRotatorPrecision(unittest.TestCase):
         self.tmpdir.cleanup()
 
     def test_zero_threshold_keeps_residual_until_exhausted(self):
-        """阈值 0% 时，0.4% 周 / 0.7% (1%) 周 / 1.5% 5h 均继续使用；仅 0.0 / <=0.0001 时切换"""
+        """5H 用到 1% (< 1.5%) 立即触发切号防 429；周额度 < 1% (< 0.01) 立刻判定彻底用尽并破锁"""
         _write_json(
             os.path.join(self.data_dir, "auto_rotation_config.json"),
             {"mode": "gemini", "enabled": True, "policy": "gemini_first"},
@@ -55,7 +55,7 @@ class TestRotatorPrecision(unittest.TestCase):
             os.path.join(self.data_dir, "data", "hub_settings.json"),
             {
                 "rotation_strategy": "highest-quota",
-                "gemini_threshold": 0.0,
+                "gemini_threshold": 0.01,
                 "claude_threshold": 0.0,
             },
         )
@@ -63,7 +63,7 @@ class TestRotatorPrecision(unittest.TestCase):
             "active@test.com": {
                 "email": "active@test.com",
                 "refresh_token": "rt_active",
-                "gemini": {"quota_5h": 0.65, "quota_weekly": 0.004},
+                "gemini": {"quota_5h": 0.02, "quota_weekly": 0.02},
                 "claude": {"quota_5h": 1.0, "quota_weekly": 1.0},
                 "priority": None,
                 "token": None,
@@ -84,22 +84,26 @@ class TestRotatorPrecision(unittest.TestCase):
         rotator.switcher.ensure_fresh_token = MagicMock(return_value=(None, False))
         rotator.switcher.switch_account = MagicMock(return_value=(True, "ok"))
 
-        # Case 1: 0.4% 周额度仍未用尽 -> 绝不提前切走
+        # Case 1: 5H=2.0% 且周=2.0% -> 仍高于 1% 门禁，不提前切走
         self.assertFalse(rotator.check_and_rotate_once())
         rotator.switcher.switch_account.assert_not_called()
 
-        # Case 2: 0.4% 5h + 0.7% (1%) 周额度 -> 仍未耗尽，继续使用
-        accounts["active@test.com"]["gemini"] = {"quota_5h": 0.004, "quota_weekly": 0.0073}
-        _write_json(accounts_path, {"active_email": "active@test.com", "accounts": accounts})
-        self.assertFalse(rotator.check_and_rotate_once())
-        rotator.switcher.switch_account.assert_not_called()
-
-        # Case 3: 5h 真正用尽 (=0.0001) + 有未过期人工锁 -> 破锁切走至 standby
+        # Case 2: 5H 跌入 1% (0.012, UI 显示 1%) + 有未过期人工锁 -> 立即防 429 破锁切走至 standby
         _write_json(
             os.path.join(self.data_dir, "manual_override_lock.json"),
             {"manual_account": "active@test.com", "locked_until": int(time.time()) + 600},
         )
-        accounts["active@test.com"]["gemini"] = {"quota_5h": 0.0001, "quota_weekly": 0.30}
+        accounts["active@test.com"]["gemini"] = {"quota_5h": 0.012, "quota_weekly": 0.30}
+        _write_json(accounts_path, {"active_email": "active@test.com", "accounts": accounts})
+        self.assertTrue(rotator.check_and_rotate_once())
+        rotator.switcher.switch_account.assert_called_once_with(
+            "standby@test.com", force_hot_switch=True, inject_recovery=True
+        )
+
+        # Case 3: 周额度 < 1% (0.009, agy 显示 0%) 即使 5H=100% -> 立刻判定彻底用尽并破锁切走
+        rotator.switcher.switch_account.reset_mock()
+        rotator.exhausted_cooldown_map.clear()
+        accounts["active@test.com"]["gemini"] = {"quota_5h": 1.0, "quota_weekly": 0.009}
         _write_json(accounts_path, {"active_email": "active@test.com", "accounts": accounts})
         self.assertTrue(rotator.check_and_rotate_once())
         rotator.switcher.switch_account.assert_called_once_with(
@@ -241,21 +245,21 @@ class TestRotatorPrecision(unittest.TestCase):
                 "priority": None,
                 "gemini": {"quota_5h": 0.0, "quota_weekly": 0.0},
             },
-            # 位于 active 紧邻下一位、且 5h=100%、但周额度仅 0.73% (展示 1%) 的干扰账号
+            # 位于 active 紧邻下一位、且 5h=100%、但周额度仅 1.2% (展示 1%) 的干扰账号
             "onepct_next@test.com": {
                 "email": "onepct_next@test.com",
                 "refresh_token": "rt1",
                 "priority": None,
                 "last_used_time": 100,
-                "gemini": {"quota_5h": 1.0, "quota_weekly": 0.0073466},
+                "gemini": {"quota_5h": 1.0, "quota_weekly": 0.012},
             },
-            # 另一枚周额度 0.4% (展示 0%) 但 5h=100% 的残丝干扰账号
+            # 另一枚周额度 0.9% (<1%，agy 显示 0%，彻底用尽) 但 5h=100% 的残丝干扰账号
             "zeropct@test.com": {
                 "email": "zeropct@test.com",
                 "refresh_token": "rt2",
                 "priority": None,
                 "last_used_time": 50,
-                "gemini": {"quota_5h": 1.0, "quota_weekly": 0.004},
+                "gemini": {"quota_5h": 1.0, "quota_weekly": 0.009},
             },
             # 虽非 5h=100%，但周额度健康 (45%) 的真实可用账号
             "healthy_a@test.com": {
@@ -358,7 +362,7 @@ class TestRotatorPrecision(unittest.TestCase):
         missing_cfg_path = os.path.join(self.data_dir, "nonexistent_hub_settings.json")
         with patch.object(hub_server, "HUB_SETTINGS_PATH", missing_cfg_path):
             defaults = get_hub_settings()
-        self.assertEqual(defaults["gemini_threshold"], 0.0)
+        self.assertEqual(defaults["gemini_threshold"], 0.01)
         self.assertEqual(defaults["claude_threshold"], 0.0)
         self.assertEqual(defaults["rotation_strategy"], "highest-quota")
 

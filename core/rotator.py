@@ -28,10 +28,11 @@ from .recovery import AntigravitySessionRecoveryManager
 
 logger = logging.getLogger("QuotaRotator")
 
-EXHAUSTED_EPS = 0.0001       # 彻底耗尽物理门禁 (<= 0.01% -> 0%)
-MIN_USABLE_WEEKLY = 0.005    # < 0.5% 四舍五入显示 0%，严禁自动选中
-HEALTHY_WEEKLY_MIN = 0.015   # >= 1.5% 四舍五入 >= 2%，隔离 1% 周额度账号
-HEALTHY_5H_MIN = 0.015       # >= 1.5% 四舍五入 >= 2%，避免残丝 5h 抢占健康候选
+EXHAUSTED_EPS = 0.0001          # 零值浮点容差
+MIN_USABLE_WEEKLY = 0.01        # 周额度 < 1% 立刻判定彻底用尽（agy 中 < 1% 显示 0%），严禁自动选中
+FIVE_HOUR_SWITCH_FLOOR = 0.015  # 5H 用到 1% (四舍五入显示 <= 1%) 立即触发切号，彻底避免撞 429
+HEALTHY_WEEKLY_MIN = 0.015      # >= 1.5% 四舍五入 >= 2%，隔离 1% 周额度账号
+HEALTHY_5H_MIN = 0.015          # >= 1.5% 四舍五入 >= 2%，避免 1% 残丝 5h 抢占健康候选
 
 
 def _has_usable_refresh_token(acc: Dict[str, Any]) -> bool:
@@ -89,7 +90,7 @@ class AntigravityQuotaRotator:
     def __init__(
         self,
         check_interval: int = 10,
-        depletion_threshold: float = 0.0,
+        depletion_threshold: float = 0.01,
         data_dir: str = BASE_DATA_DIR
     ):
         self.check_interval = check_interval
@@ -218,10 +219,10 @@ class AntigravityQuotaRotator:
                 k_5h = _safe_float(raw_5h, 1.0)
             k_wk = _safe_float(quota_info.get("quota_weekly", 1.0), 1.0)
 
-            # 周耗尽短路 & 0% (<0.5%) 残余屏蔽
-            if k_wk <= EXHAUSTED_EPS:
+            # 周额度 < 1% 立刻判定彻底用尽短路；5H 已落入 1% (< 1.5%) 的账号禁止选作接力目标
+            if k_wk < MIN_USABLE_WEEKLY:
                 k_5h = 0.0
-            if k_5h <= EXHAUSTED_EPS or k_wk < MIN_USABLE_WEEKLY:
+            if k_5h < FIVE_HOUR_SWITCH_FLOOR or k_wk < MIN_USABLE_WEEKLY:
                 continue
 
             prio_raw = acc.get("priority")
@@ -380,11 +381,11 @@ class AntigravityQuotaRotator:
         else:
             check_5h = _safe_float(raw_g_5h, 1.0)
         check_wk = _safe_float(g_info.get("quota_weekly", 1.0), 1.0)
-        if check_wk <= EXHAUSTED_EPS:
+        if check_wk < MIN_USABLE_WEEKLY:
             check_5h = 0.0
 
-        # 2. 检查配额是否触发阈值、物理耗尽或违反仅限免费账号池约束
-        is_truly_exhausted = (check_5h <= EXHAUSTED_EPS or check_wk <= EXHAUSTED_EPS)
+        # 2. 物理用尽与防 429 门禁：周额度 < 1% 立刻判定彻底用尽；5H 用到 1% (< 1.5%) 立刻触发更换
+        is_truly_exhausted = (check_5h < FIVE_HOUR_SWITCH_FLOOR or check_wk < MIN_USABLE_WEEKLY)
         if depletion_thresh <= EXHAUSTED_EPS:
             is_depleted = is_truly_exhausted
         else:

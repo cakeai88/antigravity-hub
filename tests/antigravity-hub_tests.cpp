@@ -1699,6 +1699,8 @@ void AntigravityHubTests::v250TableColumnsFixedGeometryInvariants() {
     };
     QCOMPARE(invokePct(0.0), QStringLiteral("0%"));
     QCOMPARE(invokePct(0.004), QStringLiteral("0%"));
+    QCOMPARE(invokePct(0.0099), QStringLiteral("0%"));
+    QCOMPARE(invokePct(0.01), QStringLiteral("1%"));
     QCOMPARE(invokePct(0.135), QStringLiteral("14%"));
     QCOMPARE(invokePct(0.145), QStringLiteral("15%"));
     QCOMPARE(invokePct(0.2757), QStringLiteral("28%"));
@@ -2320,7 +2322,7 @@ void AntigravityHubTests::v410PrewarmCountdownNeverMaskedAsFullInvariants() {
     unwarmedPro["claude"] = uCla;
     accountsObj["unwarmedpro@example.com"] = unwarmedPro;
 
-    // 3. Sub-0.5% weekly quota (0.0045 -> 0%) PRO account: MUST short-circuit 5H to 0.0 + "用尽" and hide 5h countdown!
+    // 3. Sub-1% weekly quota (0.009 -> 0%) PRO account: MUST short-circuit 5H to 0.0 + "用尽" and hide 5h countdown!
     QJsonObject subHalfPro;
     subHalfPro["email"] = "subhalfpro@example.com";
     subHalfPro["has_5h"] = true;
@@ -2328,7 +2330,7 @@ void AntigravityHubTests::v410PrewarmCountdownNeverMaskedAsFullInvariants() {
     subHalfPro["claude_models"] = QJsonArray({QStringLiteral("claude-sonnet-5-5-low")});
     QJsonObject sGem;
     sGem["quota_5h"] = 1.0;
-    sGem["quota_weekly"] = 0.0045;
+    sGem["quota_weekly"] = 0.009;
     sGem["reset_time_5h"] = future15000Iso;
     sGem["reset_time_weekly"] = futureWkIso;
     subHalfPro["gemini"] = sGem;

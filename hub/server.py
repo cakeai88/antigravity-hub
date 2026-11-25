@@ -522,7 +522,7 @@ def get_hub_settings() -> Dict[str, Any]:
     """
     defaults = {
         "rotation_strategy": "highest-quota",
-        "gemini_threshold": 0.0,
+        "gemini_threshold": 0.01,
         "claude_threshold": 0.0,
         "default_sort": "gemini_5h_desc",
         "hourly_warmup": True,
@@ -2147,7 +2147,7 @@ def format_countdown_sec(sec_diff: int) -> str:
 
 
 def format_quota_int_pct(ratio: Optional[float]) -> int:
-    """标准四舍五入整数百分比 [0..100]，消除无意义小数位"""
+    """整数百分比 [0..100]，对齐 agy 规则：低于 1% (< 0.01) 默认显示 0%，其余标准取整"""
     if ratio is None:
         return 0
     try:
@@ -2155,6 +2155,8 @@ def format_quota_int_pct(ratio: Optional[float]) -> int:
     except (TypeError, ValueError):
         return 0
     clamped = max(0.0, min(1.0, v))
+    if clamped < 0.01:
+        return 0
     return int(clamped * 100.0 + 0.5 + 1e-9)
 
 
@@ -2249,7 +2251,7 @@ def render_quota_cell(h5_pct: Optional[float], weekly_pct: float, reset_5h_info:
     """
 
     raw_5h = max(0.0, min(1.0, float(h5_pct if h5_pct is not None else 0.0)))
-    is_weekly_exhausted = (raw_w < 0.005)
+    is_weekly_exhausted = (raw_w < 0.01)
     val_5h = 0 if is_weekly_exhausted else format_quota_int_pct(raw_5h)
     c_5h = "#16A34A" if val_5h >= 50 else ("#EA580C" if val_5h >= 15 else "#DC2626")
 
@@ -2462,8 +2464,8 @@ def render_table_rows(include_oob: bool = False) -> str:
             g_reset_5h = ""
         else:
             raw_g5h = acc.get("gemini", {}).get("quota_5h")
-            g_5h = 0.0 if g_w < 0.005 else _safe_float(raw_g5h, 1.0)
-            g_reset_5h = "" if g_w < 0.005 else _format_live_5h_reset_str(acc.get("gemini", {}).get("reset_time_5h", ""), now)
+            g_5h = 0.0 if g_w < 0.01 else _safe_float(raw_g5h, 1.0)
+            g_reset_5h = "" if g_w < 0.01 else _format_live_5h_reset_str(acc.get("gemini", {}).get("reset_time_5h", ""), now)
         g_reset_w = format_reset_time(acc.get("gemini", {}).get("reset_time_weekly", acc.get("gemini", {}).get("reset_time", "")))
         g_cell = render_quota_cell(g_5h, g_w, g_reset_5h, g_reset_w, model_type="gemini", has_5h=acc_has_5h)
 
@@ -2474,8 +2476,8 @@ def render_table_rows(include_oob: bool = False) -> str:
             c_reset_5h = ""
         else:
             raw_c5h = acc.get("claude", {}).get("quota_5h")
-            c_5h = 0.0 if c_w < 0.005 else _safe_float(raw_c5h, 1.0)
-            c_reset_5h = "" if c_w < 0.005 else _format_live_5h_reset_str(acc.get("claude", {}).get("reset_time_5h", ""), now)
+            c_5h = 0.0 if c_w < 0.01 else _safe_float(raw_c5h, 1.0)
+            c_reset_5h = "" if c_w < 0.01 else _format_live_5h_reset_str(acc.get("claude", {}).get("reset_time_5h", ""), now)
         c_reset_w = format_reset_time(acc.get("claude", {}).get("reset_time_weekly", acc.get("claude", {}).get("reset_time", "")))
         c_cell = render_quota_cell(c_5h, c_w, c_reset_5h, c_reset_w, model_type="claude", claude_ver=claude_ver, has_5h=acc_has_5h)
 
@@ -4624,7 +4626,7 @@ def render_dashboard_html() -> str:
                         <div class="cfg-label">Gemini 切号触发水位</div>
                         <div class="cfg-field">
                             <select id="cfg-gemini-threshold" class="neo-select font-mono">
-                                <option value="0">0% (彻底耗尽时切换)</option>
+                                <option value="0.01">1% (5H 用到 1% 立即换号防 429)</option>
                                 <option value="0.02">2% (Mac/CLI 提前接力防 429)</option>
                                 <option value="0.05">5% (剩余 5% 提前接力)</option>
                                 <option value="0.10">10% (高并发保活)</option>
@@ -5859,17 +5861,17 @@ def render_dashboard_html() -> str:
                 }} else if (currentFilter === 'ver46') {{
                     matchTab = (cver === '4.6');
                 }} else if (currentFilter === 'usable') {{
-                    matchTab = (!isRegRestricted && gw >= 0.005);
+                    matchTab = (!isRegRestricted && gw >= 0.01);
                 }} else if (currentFilter === 'healthy') {{
                     matchTab = (!isRegRestricted && gw >= 0.5 && cw >= 0.5);
                 }} else if (currentFilter === 'warning') {{
-                    matchTab = (gw >= 0.005 && (gw < 0.15 || cw < 0.15 || (g5 >= 0 && g5 < 0.15)));
+                    matchTab = (gw >= 0.01 && (gw < 0.15 || cw < 0.15 || (g5 >= 0 && g5 < 0.15)));
                 }} else if (currentFilter === 'exhausted') {{
-                    matchTab = (gw < 0.005);
+                    matchTab = (gw < 0.01);
                 }}
 
                 const matchTier = !currentTierFilter || (tier === currentTierFilter);
-                const matchHideExhausted = !hideExhausted || (gw >= 0.005);
+                const matchHideExhausted = !hideExhausted || (gw >= 0.01);
 
                 if (matchQuery && matchTab && matchTier && matchHideExhausted) {{
                     matchedRows.push(tr);

@@ -211,6 +211,8 @@ class TestRecoveryPrecision(unittest.TestCase):
         self.assertEqual(format_quota_int_pct(0.2757), 28)
         self.assertEqual(format_quota_int_pct(0.719), 72)
         self.assertEqual(format_quota_int_pct(0.999), 100)
+        self.assertEqual(format_quota_int_pct(0.0099), 0)
+        self.assertEqual(format_quota_int_pct(0.01), 1)
         self.assertEqual(format_quota_int_pct(0.004), 0)
         self.assertEqual(format_quota_int_pct(0.0), 0)
 
@@ -218,15 +220,15 @@ class TestRecoveryPrecision(unittest.TestCase):
         self.assertIn(">28%<", g4_html)
         self.assertNotIn("27.6%", g4_html)
 
-        # >= 0.5% (如 1%): 5H 正常显示真实百分比与倒计时，不短路用尽
+        # >= 1% (如 1%): 5H 正常显示真实百分比与倒计时，不短路用尽
         one_pct_html = render_quota_cell(0.943, 0.01, "4h 55m", "4d 19h", model_type="gemini")
         self.assertIn(">94%<", one_pct_html)
         self.assertIn(">1%<", one_pct_html)
         self.assertIn("4h 55m", one_pct_html)
         self.assertNotIn("用尽", one_pct_html)
 
-        # 0.4% (< 0.5%，显示 0%): 与 0.0 同样触发 5H 短路 0% + 用尽（不再展示 5H 100% 或倒计时）
-        low_html = render_quota_cell(0.943, 0.004, "4h 55m", "4d 19h", model_type="gemini")
+        # 0.9% (< 1%，agy 显示 0%): 与 0.0 同样触发 5H 短路 0% + 用尽（不再展示 5H 100% 或倒计时）
+        low_html = render_quota_cell(0.943, 0.009, "4h 55m", "4d 19h", model_type="gemini")
         self.assertIn(">0%<", low_html)
         self.assertIn("用尽", low_html)
         self.assertNotIn(">94%<", low_html)

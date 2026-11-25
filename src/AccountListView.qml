@@ -161,7 +161,7 @@ Item {
         var total = (typeof accountModel.rowCount === "function") ? accountModel.rowCount() : (accountModel.count || 0);
         for (var i = 0; i < total; ++i) {
             var acc = (typeof accountModel.getAccount === "function") ? accountModel.getAccount(i) : (accountModel.get ? accountModel.get(i) : null);
-            if (acc && !acc.isBlocked && (acc.gemini38QuotaW >= 0.005 || acc.claudeQuotaW >= 0.005 || acc.gemini4Quota >= 0.005)) {
+            if (acc && !acc.isBlocked && (acc.gemini38QuotaW >= 0.01 || acc.claudeQuotaW >= 0.01 || acc.gemini4Quota >= 0.01)) {
                 count++;
             }
         }
@@ -270,10 +270,11 @@ Item {
         return (theme && theme.dangerText && theme.dangerText.charAt(0) === '#') ? theme.dangerText : "#ff5f4a";
     }
 
-    // 配额百分比四舍五入取整格式化 (极致紧凑高密，消除小数点冗余)
+    // 配额百分比整数格式化 (对齐 agy 规则：低于 1% 即 < 0.01 默认显示 0%，其余标准取整)
     function formatQuotaPct(ratio) {
         if (ratio === undefined || ratio === null || isNaN(ratio)) return "0%";
         var clamped = Math.max(0.0, Math.min(1.0, Number(ratio)));
+        if (clamped < 0.01) return "0%";
         return Math.round(clamped * 100.0 + 1e-9) + "%";
     }
 
@@ -1443,36 +1444,36 @@ Item {
                                         anchors.top: parent.top
                                         anchors.bottom: parent.bottom
                                         radius: 0
-                                        width: (model.gemini38QuotaW < 0.005 || model.gemini38Quota5h <= 0.0001) ? 0 :
+                                        width: (model.gemini38QuotaW < 0.01 || model.gemini38Quota5h < 0.01) ? 0 :
                                                Math.min(parent.width, Math.max(4, parent.width * (model.gemini38Quota5h || 0.0)))
-                                        color: (model.gemini38QuotaW < 0.005) ? ((theme && theme.dangerText && theme.dangerText.charAt(0) === '#') ? theme.dangerText : "#ff5f4a") :
+                                        color: (model.gemini38QuotaW < 0.01) ? ((theme && theme.dangerText && theme.dangerText.charAt(0) === '#') ? theme.dangerText : "#ff5f4a") :
                                                accountListView.getQuotaColor(model.gemini38Quota5h)
                                     }
                                 }
 
                                 Text {
                                     Layout.preferredWidth: 30
-                                    text: (model.gemini38QuotaW < 0.005) ? "0%" :
+                                    text: (model.gemini38QuotaW < 0.01) ? "0%" :
                                           accountListView.formatQuotaPct(model.gemini38Quota5h)
                                     font.family: theme.monoFont
                                     font.pixelSize: 11
                                     font.weight: Font.DemiBold
                                     renderType: Text.NativeRendering
                                     horizontalAlignment: Text.AlignRight
-                                    color: (model.gemini38QuotaW < 0.005) ? ((theme && theme.dangerText && theme.dangerText.charAt(0) === '#') ? theme.dangerText : "#ff5f4a") :
+                                    color: (model.gemini38QuotaW < 0.01) ? ((theme && theme.dangerText && theme.dangerText.charAt(0) === '#') ? theme.dangerText : "#ff5f4a") :
                                            accountListView.getQuotaColor(model.gemini38Quota5h)
                                 }
 
                                 Text {
                                     Layout.preferredWidth: 50
-                                    text: (model.gemini38QuotaW < 0.005) ? qsTr("用尽") :
+                                    text: (model.gemini38QuotaW < 0.01) ? qsTr("用尽") :
                                           ((model.gemini38Reset5h === "待预热" || model.gemini38Reset5h === "满额" || model.gemini38Reset5h === "--" || !model.gemini38Reset5h) ? "4h 59m" :
                                               ((model.gemini38Reset5h === "即将恢复") ? "0s" : model.gemini38Reset5h))
                                     font.family: theme.monoFont
                                     font.pixelSize: 11
-                                    font.weight: (model.gemini38QuotaW < 0.005) ? Font.Bold : Font.DemiBold
+                                    font.weight: (model.gemini38QuotaW < 0.01) ? Font.Bold : Font.DemiBold
                                     renderType: Text.NativeRendering
-                                    color: (model.gemini38QuotaW < 0.005) ? ((theme && theme.dangerText && theme.dangerText.charAt(0) === '#') ? theme.dangerText : "#ff5f4a") :
+                                    color: (model.gemini38QuotaW < 0.01) ? ((theme && theme.dangerText && theme.dangerText.charAt(0) === '#') ? theme.dangerText : "#ff5f4a") :
                                            ((theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : ((theme && theme.mode === "light") ? "#0F172A" : "#FFFFFF"))
                                     horizontalAlignment: Text.AlignRight
                                     elide: Text.ElideRight
@@ -1518,7 +1519,7 @@ Item {
                                         anchors.top: parent.top
                                         anchors.bottom: parent.bottom
                                         radius: 0
-                                        width: (model.gemini38QuotaW < 0.005) ? 0 :
+                                        width: (model.gemini38QuotaW < 0.01) ? 0 :
                                                Math.min(parent.width, Math.max(4, parent.width * (model.gemini38QuotaW || 0.0)))
                                         color: accountListView.getQuotaColor(model.gemini38QuotaW)
                                     }
@@ -1624,36 +1625,36 @@ Item {
                                         anchors.top: parent.top
                                         anchors.bottom: parent.bottom
                                         radius: 0
-                                        width: (model.claudeQuotaW < 0.005 || model.claudeQuota5h <= 0.0001) ? 0 :
+                                        width: (model.claudeQuotaW < 0.01 || model.claudeQuota5h < 0.01) ? 0 :
                                                Math.min(parent.width, Math.max(4, parent.width * (model.claudeQuota5h || 0.0)))
-                                        color: (model.claudeQuotaW < 0.005) ? ((theme && theme.dangerText && theme.dangerText.charAt(0) === '#') ? theme.dangerText : "#ff5f4a") :
+                                        color: (model.claudeQuotaW < 0.01) ? ((theme && theme.dangerText && theme.dangerText.charAt(0) === '#') ? theme.dangerText : "#ff5f4a") :
                                                accountListView.getQuotaColor(model.claudeQuota5h)
                                     }
                                 }
 
                                 Text {
                                     Layout.preferredWidth: 30
-                                    text: (model.claudeQuotaW < 0.005) ? "0%" :
+                                    text: (model.claudeQuotaW < 0.01) ? "0%" :
                                           accountListView.formatQuotaPct(model.claudeQuota5h)
                                     font.family: theme.monoFont
                                     font.pixelSize: 11
                                     font.weight: Font.DemiBold
                                     renderType: Text.NativeRendering
                                     horizontalAlignment: Text.AlignRight
-                                    color: (model.claudeQuotaW < 0.005) ? ((theme && theme.dangerText && theme.dangerText.charAt(0) === '#') ? theme.dangerText : "#ff5f4a") :
+                                    color: (model.claudeQuotaW < 0.01) ? ((theme && theme.dangerText && theme.dangerText.charAt(0) === '#') ? theme.dangerText : "#ff5f4a") :
                                            accountListView.getQuotaColor(model.claudeQuota5h)
                                 }
 
                                 Text {
                                     Layout.preferredWidth: 50
-                                    text: (model.claudeQuotaW < 0.005) ? qsTr("用尽") :
+                                    text: (model.claudeQuotaW < 0.01) ? qsTr("用尽") :
                                           ((model.claudeReset5h === "待预热" || model.claudeReset5h === "满额" || model.claudeReset5h === "--" || !model.claudeReset5h) ? "4h 59m" :
                                               ((model.claudeReset5h === "即将恢复") ? "0s" : model.claudeReset5h))
                                     font.family: theme.monoFont
                                     font.pixelSize: 11
-                                    font.weight: (model.claudeQuotaW < 0.005) ? Font.Bold : Font.DemiBold
+                                    font.weight: (model.claudeQuotaW < 0.01) ? Font.Bold : Font.DemiBold
                                     renderType: Text.NativeRendering
-                                    color: (model.claudeQuotaW < 0.005) ? ((theme && theme.dangerText && theme.dangerText.charAt(0) === '#') ? theme.dangerText : "#ff5f4a") :
+                                    color: (model.claudeQuotaW < 0.01) ? ((theme && theme.dangerText && theme.dangerText.charAt(0) === '#') ? theme.dangerText : "#ff5f4a") :
                                            ((theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : ((theme && theme.mode === "light") ? "#0F172A" : "#FFFFFF"))
                                     horizontalAlignment: Text.AlignRight
                                     elide: Text.ElideRight
@@ -1699,7 +1700,7 @@ Item {
                                         anchors.top: parent.top
                                         anchors.bottom: parent.bottom
                                         radius: 0
-                                        width: (model.claudeQuotaW < 0.005) ? 0 :
+                                        width: (model.claudeQuotaW < 0.01) ? 0 :
                                                Math.min(parent.width, Math.max(4, parent.width * (model.claudeQuotaW || 0.0)))
                                         color: accountListView.getQuotaColor(model.claudeQuotaW)
                                     }
