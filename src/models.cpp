@@ -78,7 +78,7 @@ QString AccountModel::formatCountdown(qint64 targetEpoch, qint64 nowEpoch) {
     if (targetEpoch <= 0) return QStringLiteral("--");
     qint64 diff = targetEpoch - nowEpoch;
     if (diff <= 0) {
-        return QStringLiteral("即将恢复");
+        return QStringLiteral("0s");
     }
     const qint64 days = diff / 86400;
     const qint64 hours = (diff % 86400) / 3600;
@@ -93,7 +93,7 @@ QString AccountModel::formatCountdown(qint64 targetEpoch, qint64 nowEpoch) {
     if (mins > 0) {
         return QStringLiteral("0h %1m").arg(mins, 2, 10, QLatin1Char('0'));
     }
-    return QStringLiteral("< 1m");
+    return QStringLiteral("%1s").arg(diff);
 }
 
 static QString format5hCountdown(qint64 targetEpoch, qint64 nowEpoch) {
@@ -101,9 +101,9 @@ static QString format5hCountdown(qint64 targetEpoch, qint64 nowEpoch) {
         return AccountModel::formatCountdown(targetEpoch, nowEpoch);
     }
     if (targetEpoch > 0 && targetEpoch > nowEpoch - 60 && targetEpoch <= nowEpoch) {
-        return QStringLiteral("即将恢复");
+        return QStringLiteral("0s");
     }
-    return QStringLiteral("待预热");
+    return QStringLiteral("4h 59m");
 }
 
 // ============================================================================

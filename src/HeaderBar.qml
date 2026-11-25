@@ -387,11 +387,13 @@ Rectangle {
             color: {
                 if (rotMouse.containsMouse) return (theme && theme.surface3) ? theme.surface3 : "#3c3836";
                 if (currentMode === "paid_pro") return (theme && theme.mode === "light") ? "#FEF3C7" : Qt.alpha("#F59E0B", 0.15);
+                if (currentMode === "free_only") return (theme && theme.mode === "light") ? "#E0F2FE" : Qt.alpha("#38BDF8", 0.16);
                 return (theme && theme.surface2) ? theme.surface2 : "#1c1c1c";
             }
             border.color: {
                 if (currentMode === "gemini") return (theme && theme.accent) ? theme.accent : "#7daea3";
                 if (currentMode === "paid_pro") return (theme && theme.mode === "light") ? "#D97706" : "#F59E0B";
+                if (currentMode === "free_only") return (theme && theme.mode === "light") ? "#0284C7" : "#38BDF8";
                 return (theme && theme.controlBorder) ? theme.controlBorder : "#3dffffff";
             }
             border.width: 1
@@ -402,6 +404,7 @@ Rectangle {
                 text: {
                     if (rotationCapsule.currentMode === "gemini") return qsTr("Global Gemini");
                     if (rotationCapsule.currentMode === "paid_pro") return qsTr("Paid Pro Only");
+                    if (rotationCapsule.currentMode === "free_only") return qsTr("Free Only");
                     return qsTr("Off");
                 }
                 font.family: theme.uiFont
@@ -415,6 +418,9 @@ Rectangle {
                     if (rotationCapsule.currentMode === "paid_pro") {
                         return (theme && theme.mode === "light") ? "#B45309" : "#FBBF24";
                     }
+                    if (rotationCapsule.currentMode === "free_only") {
+                        return (theme && theme.mode === "light") ? "#0369A1" : "#7DD3FC";
+                    }
                     return (theme && theme.text1) ? theme.text1 : "#FFFFFF";
                 }
             }
@@ -427,7 +433,8 @@ Rectangle {
                 ToolTip.visible: containsMouse
                 ToolTip.text: {
                     if (rotationCapsule.currentMode === "gemini") return qsTr("Auto-rotation: Global Gemini (all accounts, click for Paid Pro only)");
-                    if (rotationCapsule.currentMode === "paid_pro") return qsTr("Auto-rotation: Paid Pro Only (click to turn off)");
+                    if (rotationCapsule.currentMode === "paid_pro") return qsTr("Auto-rotation: Paid Pro Only (click for Free Only)");
+                    if (rotationCapsule.currentMode === "free_only") return qsTr("Auto-rotation: Free Only (click to turn off)");
                     return qsTr("Auto-rotation: Off (click to enable Global Gemini)");
                 }
                 onClicked: {

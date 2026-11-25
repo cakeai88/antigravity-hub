@@ -225,6 +225,8 @@ void BackendController::toggleRotation()
                 modeLabel = tr("Global Gemini");
             } else if (m_rotationMode == QStringLiteral("paid_pro")) {
                 modeLabel = tr("Paid Pro Only");
+            } else if (m_rotationMode == QStringLiteral("free_only")) {
+                modeLabel = tr("Free Only");
             }
             emit notificationRequested(tr("Rotation Mode"),
                                       tr("Mode changed to: %1").arg(modeLabel), false);

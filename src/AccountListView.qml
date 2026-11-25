@@ -1466,8 +1466,8 @@ Item {
                                 Text {
                                     Layout.preferredWidth: 50
                                     text: (model.gemini38QuotaW < 0.005) ? qsTr("用尽") :
-                                          ((model.gemini38Reset5h === "待预热" || model.gemini38Reset5h === "满额" || model.gemini38Reset5h === "--" || !model.gemini38Reset5h) ? qsTr("待预热") :
-                                              ((model.gemini38Reset5h === "即将恢复") ? qsTr("即将恢复") : model.gemini38Reset5h))
+                                          ((model.gemini38Reset5h === "待预热" || model.gemini38Reset5h === "满额" || model.gemini38Reset5h === "--" || !model.gemini38Reset5h) ? "4h 59m" :
+                                              ((model.gemini38Reset5h === "即将恢复") ? "0s" : model.gemini38Reset5h))
                                     font.family: theme.monoFont
                                     font.pixelSize: 11
                                     font.weight: (model.gemini38QuotaW < 0.005) ? Font.Bold : Font.DemiBold
@@ -1537,7 +1537,7 @@ Item {
 
                                 Text {
                                     Layout.preferredWidth: 50
-                                    text: (model.gemini38ResetW === "即将恢复") ? qsTr("即将恢复") :
+                                    text: (model.gemini38ResetW === "即将恢复") ? "0s" :
                                           ((model.gemini38ResetW === "--" || !model.gemini38ResetW) ? "—" : model.gemini38ResetW)
                                     font.family: theme.monoFont
                                     font.pixelSize: 11
@@ -1647,8 +1647,8 @@ Item {
                                 Text {
                                     Layout.preferredWidth: 50
                                     text: (model.claudeQuotaW < 0.005) ? qsTr("用尽") :
-                                          ((model.claudeReset5h === "待预热" || model.claudeReset5h === "满额" || model.claudeReset5h === "--" || !model.claudeReset5h) ? qsTr("待预热") :
-                                              ((model.claudeReset5h === "即将恢复") ? qsTr("即将恢复") : model.claudeReset5h))
+                                          ((model.claudeReset5h === "待预热" || model.claudeReset5h === "满额" || model.claudeReset5h === "--" || !model.claudeReset5h) ? "4h 59m" :
+                                              ((model.claudeReset5h === "即将恢复") ? "0s" : model.claudeReset5h))
                                     font.family: theme.monoFont
                                     font.pixelSize: 11
                                     font.weight: (model.claudeQuotaW < 0.005) ? Font.Bold : Font.DemiBold
@@ -1718,7 +1718,7 @@ Item {
 
                                 Text {
                                     Layout.preferredWidth: 50
-                                    text: (model.claudeResetW === "即将恢复") ? qsTr("即将恢复") :
+                                    text: (model.claudeResetW === "即将恢复") ? "0s" :
                                           ((model.claudeResetW === "--" || !model.claudeResetW) ? "—" : model.claudeResetW)
                                     font.family: theme.monoFont
                                     font.pixelSize: 11

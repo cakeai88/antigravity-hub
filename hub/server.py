@@ -87,6 +87,7 @@ except Exception:
 
 OAUTH_CREDS_PATH = os.path.expanduser("~/.gemini/oauth_creds.json")
 GOOGLE_ACCOUNTS_PATH = os.path.expanduser("~/.gemini/google_accounts.json")
+CLI_OAUTH_TOKEN_PATH = os.path.expanduser("~/.gemini/antigravity-cli/antigravity-oauth-token")
 
 GOOGLE_CLIENT_ID = os.environ.get(
     "ANTIGRAVITY_OAUTH_CLIENT_ID",
@@ -441,11 +442,12 @@ def clear_manual_override_lock() -> bool:
 
 def get_auto_rotation_config() -> Dict[str, Any]:
     """
-    【全局自动轮换配置】读取自动轮换三态模式配置（彻底移除 Claude 轮转）。
-    三态模式:
-      - 'gemini':   默认，全局 Gemini 轮转 (付费 PRO + 免费 PRO + FREE 全池参与)
-      - 'paid_pro': 付费 PRO 轮转 (仅限 PAID_PRO 付费账号参与 Gemini 轮转)
-      - 'off':      彻底关闭轮转功能 (看门狗完全冻结)
+    【全局自动轮换配置】读取自动轮换四态模式配置。
+    四态模式:
+      - 'gemini':    默认，全局 Gemini 轮转 (全池参与)
+      - 'paid_pro':  付费 PRO 轮转 (仅限黄金满血 PRO 账号参与)
+      - 'free_only': 仅限免费账号轮转 (仅限非黄金普通免费 PRO 与 FREE 账号参与)
+      - 'off':       彻底关闭轮转功能 (看门狗完全冻结)
     历史遗留的 'claude' / 'claude_first' 自动平滑降级至默认 'gemini'。
     """
     cfg = {"mode": "gemini", "enabled": True, "policy": "gemini_first", "updated_at": 0}
@@ -459,43 +461,59 @@ def get_auto_rotation_config() -> Dict[str, Any]:
             pass
 
     raw_mode = str(cfg.get("mode") or "").strip().lower()
-    if raw_mode in ("gemini", "paid_pro", "off"):
+    if raw_mode in ("gemini", "paid_pro", "free_only", "off"):
         m = raw_mode
     elif not cfg.get("enabled", True):
         m = "off"
     elif cfg.get("policy") == "paid_pro_only":
         m = "paid_pro"
+    elif cfg.get("policy") == "free_only":
+        m = "free_only"
     else:
         m = "gemini"
 
     cfg["mode"] = m
     cfg["enabled"] = (m != "off")
-    cfg["policy"] = "paid_pro_only" if m == "paid_pro" else "gemini_first"
+    if m == "paid_pro":
+        cfg["policy"] = "paid_pro_only"
+    elif m == "free_only":
+        cfg["policy"] = "free_only"
+    else:
+        cfg["policy"] = "gemini_first"
     return cfg
 
 
 def set_auto_rotation_config(mode: str = "gemini", enabled: Optional[bool] = None, policy: Optional[str] = None) -> Dict[str, Any]:
     """
-    【全局自动轮换配置】持久化原子保存自动轮换三态模式 ('gemini' | 'paid_pro' | 'off')。
+    【全局自动轮换配置】持久化原子保存自动轮换四态模式 ('gemini' | 'paid_pro' | 'free_only' | 'off')。
     """
     norm_mode = str(mode or "").strip().lower()
-    if norm_mode not in ("gemini", "paid_pro", "off"):
+    if norm_mode not in ("gemini", "paid_pro", "free_only", "off"):
         if enabled is False:
             norm_mode = "off"
         elif policy == "paid_pro_only":
             norm_mode = "paid_pro"
+        elif policy == "free_only":
+            norm_mode = "free_only"
         else:
             norm_mode = "gemini"
+
+    if norm_mode == "paid_pro":
+        norm_policy = "paid_pro_only"
+    elif norm_mode == "free_only":
+        norm_policy = "free_only"
+    else:
+        norm_policy = "gemini_first"
 
     cfg = {
         "mode": norm_mode,
         "enabled": (norm_mode != "off"),
-        "policy": "paid_pro_only" if norm_mode == "paid_pro" else "gemini_first",
+        "policy": norm_policy,
         "updated_at": int(time.time()),
         "updated_by": "hub_ui"
     }
     atomic_write_json(AUTO_ROTATION_CONFIG_PATH, cfg)
-    logger.info(f"💾 [轮换配置持久化] 三态模式已保存: mode={norm_mode} (enabled={cfg['enabled']}, policy={cfg['policy']}) -> {AUTO_ROTATION_CONFIG_PATH}")
+    logger.info(f"💾 [轮换配置持久化] 四态模式已保存: mode={norm_mode} (enabled={cfg['enabled']}, policy={cfg['policy']}) -> {AUTO_ROTATION_CONFIG_PATH}")
     return cfg
 
 def get_hub_settings() -> Dict[str, Any]:
@@ -1143,13 +1161,24 @@ class HubEngine:
 
     def auto_ingest_system_account(self) -> Optional[Tuple[str, bool]]:
         """
-        【新登录账号 100% 自动热维护纳管】
-        实时从 macOS Keychain 与系统配置中嗅探当前活跃登录账号，
-        若发现新登录账号或凭据更新，自动无感热纳管至 accounts_hub.json 并初始化配额。
+        【新登录账号 100% 自动热维护纳管 · 兼容 IDE 钥匙串与 agy CLI 文件凭据】
+        实时从 macOS Keychain / Linux Secret Service 与 ~/.gemini/antigravity-cli/antigravity-oauth-token
+        嗅探当前活跃登录账号，以时间戳更新者为准双向对齐，确保 agy CLI 与 IDE 始终同轨。
         返回: (email, is_new) 或 None
         """
+        def _extract_kd_exp(obj: Optional[Dict[str, Any]]) -> int:
+            if not isinstance(obj, dict):
+                return 0
+            es = (obj.get("token") or {}).get("expiry") or obj.get("expiry") or ""
+            if es:
+                try:
+                    return int(datetime.datetime.fromisoformat(str(es).replace("Z", "+00:00")).timestamp())
+                except Exception:
+                    return 0
+            return 0
+
         try:
-            kd = None
+            kd_sys = None
             if sys.platform == "darwin":
                 cmd = ["security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"]
                 res = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
@@ -1158,7 +1187,7 @@ class HubEngine:
                     if raw.startswith("go-keyring-base64:"):
                         raw = raw.replace("go-keyring-base64:", "")
                     dec = base64.b64decode(raw).decode("utf-8")
-                    kd = json.loads(dec)
+                    kd_sys = json.loads(dec)
             elif sys.platform.startswith("linux"):
                 cmd = ["secret-tool", "lookup", "service", "gemini", "username", "antigravity"]
                 res = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
@@ -1166,7 +1195,27 @@ class HubEngine:
                     raw = res.stdout.strip()
                     if raw.startswith("go-keyring-base64:"):
                         raw = base64.b64decode(raw[len("go-keyring-base64:"): ]).decode("utf-8")
-                    kd = json.loads(raw)
+                    kd_sys = json.loads(raw)
+
+            kd_cli = None
+            cli_path = CLI_OAUTH_TOKEN_PATH
+            if cli_path and os.path.isfile(cli_path):
+                try:
+                    with open(cli_path, "r", encoding="utf-8") as cf:
+                        parsed_cli = json.load(cf)
+                    if isinstance(parsed_cli, dict):
+                        kd_cli = parsed_cli
+                except Exception:
+                    pass
+
+            kd = kd_sys
+            cli_was_newer = False
+            if kd_cli:
+                cli_exp = _extract_kd_exp(kd_cli)
+                sys_exp = _extract_kd_exp(kd_sys)
+                if not kd_sys or (cli_exp > 0 and cli_exp > sys_exp + 30):
+                    kd = kd_cli
+                    cli_was_newer = True
 
             if not kd:
                 return None
@@ -1325,10 +1374,22 @@ class HubEngine:
                                         with open(app_st_p, "r", encoding="utf-8") as af:
                                             if json.load(af).get("agy.onboarding.lastLoginUsername") != detected_email:
                                                 sync_local_needed = True
+                                if not sync_local_needed and CLI_OAUTH_TOKEN_PATH and os.path.isdir(os.path.dirname(CLI_OAUTH_TOKEN_PATH)):
+                                    if not os.path.isfile(CLI_OAUTH_TOKEN_PATH):
+                                        sync_local_needed = True
+                                    else:
+                                        with open(CLI_OAUTH_TOKEN_PATH, "r", encoding="utf-8") as clf:
+                                            cl_j = json.load(clf)
+                                            cl_at = (cl_j.get("token") or {}).get("access_token") or cl_j.get("access_token")
+                                            if cl_at != at or (cl_j.get("id_token_email") or "").lower() != detected_email.lower():
+                                                sync_local_needed = True
                         except Exception:
                             sync_local_needed = True
 
-                    if sync_local_needed:
+                    if cli_was_newer:
+                        sync_exp = kd_exp if kd_exp > now_ts else (int(existing.get("expires_at", 0) or existing.get("expiry_timestamp", 0)) or (now_ts + 3600))
+                        self.sync_active_credentials_to_system(detected_email, at, rt, sync_exp)
+                    elif sync_local_needed:
                         try:
                             from core.switcher import AntigravityPhysicalManager
                             sync_exp = kd_exp if kd_exp > now_ts else (int(existing.get("expires_at", 0) or existing.get("expiry_timestamp", 0)) or (now_ts + 3600))
@@ -1863,6 +1924,52 @@ class HubEngine:
         finally:
             self.refreshing_now = False
 
+    def refresh_expired_reset_accounts(self) -> int:
+        """
+        到期恢复单点快刷：
+        每 15 秒扫描内存中刚跨过 5H 或周度重置时刻（0 至 300 秒内）且尚未刷新过新窗口的账号，
+        立刻单点向 Google 拉取最新满额状态，避免已恢复账号滞留旧百分比苦等 3 分钟全池校准。
+        """
+        if self.refreshing_now:
+            return 0
+        now_ts = int(time.time())
+        data = self.load_accounts()
+        accounts = data.get("accounts", {})
+        expired_targets: List[Tuple[str, Dict[str, Any]]] = []
+        for email, acc in accounts.items():
+            if not isinstance(acc, dict) or acc.get("disabled") or acc.get("validation_blocked"):
+                continue
+            last_ref = int(acc.get("last_refreshed_ts", 0) or 0)
+            if now_ts - last_ref < 10:
+                continue
+            need_refresh = False
+            for bkt_key in ("gemini", "claude"):
+                bkt = acc.get(bkt_key)
+                if not isinstance(bkt, dict):
+                    continue
+                for r_key in ("reset_time_5h", "reset_time_weekly"):
+                    r_ts = _parse_iso_to_epoch(str(bkt.get(r_key) or ""))
+                    if r_ts > 0 and 0 <= (now_ts - r_ts) <= 300 and last_ref < (r_ts + 2):
+                        need_refresh = True
+                        break
+                if need_refresh:
+                    break
+            if need_refresh:
+                expired_targets.append((email, acc))
+        if not expired_targets:
+            return 0
+        refreshed = 0
+        for email, acc in expired_targets[:4]:
+            try:
+                if self.refresh_single_account_quota(email, acc):
+                    refreshed += 1
+            except Exception as ex:
+                logger.debug(f"到期单点快刷 {email} 异常: {ex}")
+        if refreshed > 0:
+            self.save_accounts(data)
+            logger.info(f"⚡ [到期即时刷新] 已立即校准 {refreshed}/{len(expired_targets)} 个刚重置窗口账号的实时满额状态")
+        return refreshed
+
     def trigger_warmup(self, email: str, acc: Dict[str, Any], model_override: str = "") -> bool:
         """
         Hub 预热单账号直通入口，仅针对具备 5h 桶的 PRO 账号发送真实 1-token 生成激活
@@ -2012,17 +2119,17 @@ def format_reset_time(iso_str: str) -> str:
 
         diff = int(target_ts - time.time())
         if diff <= 0:
-            return "即将恢复"
+            return "0s"
         days = diff // 86400
         hours = (diff % 86400) // 3600
         mins = (diff % 3600) // 60
         if days > 0:
-            return f"{days}d {hours}h"
+            return f"{days}d {hours:02d}h"
         if hours > 0:
-            return f"{hours}h {mins}m"
+            return f"{hours}h {mins:02d}m"
         if mins > 0:
-            return f"{mins}m"
-        return "<1m"
+            return f"0h {mins:02d}m"
+        return f"{diff}s"
     except Exception:
         return iso_str[:16]
 
@@ -2152,7 +2259,7 @@ def render_quota_cell(h5_pct: Optional[float], weekly_pct: float, reset_5h_info:
     elif reset_5h_info and reset_5h_info not in ("--", "已就绪", "就绪", "满额") and "d" not in reset_5h_info:
         reset_5h_html = f'<span class="q-reset q-reset-5h font-mono" title="5小时滑动配额真实倒计时: {reset_5h_info}">{reset_5h_info}</span>'
     else:
-        reset_5h_html = '<span class="q-reset q-reset-ready font-mono" title="5小时周期尚未激活，等待随机错峰预热">待预热</span>'
+        reset_5h_html = '<span class="q-reset q-reset-ready font-mono" title="5小时滑动窗口已就绪，随机错峰预热或首次请求将启动真实倒计时">4h 59m</span>'
 
     return f"""
     <div class="q-cell"{cell_title}>
@@ -2232,17 +2339,17 @@ def render_active_pill_html(
 
 
 def _format_live_5h_reset_str(raw_iso: str, now_ts: int) -> str:
-    """仅格式化仍在有效未来窗口内的 Google 真实 5h 倒计时；已过期或空串返回空串以触发待预热显示"""
+    """格式化 Google 真实 5h 倒计时；小于 1 分钟诚实按秒显示，刚到期显示 0s，未激活满窗按系统 4h 59m 显示"""
     if not raw_iso or raw_iso == "--" or "T" not in str(raw_iso):
-        return ""
+        return "4h 59m"
     t_ts = _parse_iso_to_epoch(str(raw_iso))
     if t_ts <= 0:
-        return ""
+        return "4h 59m"
     diff = t_ts - now_ts
     if diff <= -60 or diff > 18060:
-        return ""
+        return "4h 59m"
     if diff <= 0:
-        return "即将恢复"
+        return "0s"
     return format_reset_time(str(raw_iso))
 
 
@@ -2442,7 +2549,12 @@ def render_rotation_button_html(oob: bool = False) -> str:
         btn_cls = "btn-rotation-claude"
         btn_text = "付费 PRO"
         btn_icon = '<polygon points="5 3 19 12 5 21 5 3"/>'
-        btn_title = "轮转模式: 仅付费 PRO (只在付费 PRO 账号间自动轮转，点击关闭自动轮转)"
+        btn_title = "轮转模式: 仅付费 PRO (只在黄金满血 PRO 账号间自动轮转，点击切换为仅限免费账号轮转)"
+    elif mode == "free_only":
+        btn_cls = "btn-rotation-free"
+        btn_text = "仅限免费"
+        btn_icon = '<polygon points="5 3 19 12 5 21 5 3"/>'
+        btn_title = "轮转模式: 仅限免费账号 (只在非黄金免费与普通免费 PRO 账号间自动轮转，点击关闭自动轮转)"
     else:  # 'off'
         btn_cls = "btn-rotation-off"
         btn_text = "已关闭"
@@ -2817,6 +2929,8 @@ def render_dashboard_html() -> str:
         .btn-rotation-gemini:hover {{ background: #22C55E; }}
         .btn-rotation-claude {{ background: #F59E0B; color: #000000; font-weight: 900; }}
         .btn-rotation-claude:hover {{ background: #D97706; }}
+        .btn-rotation-free {{ background: #38BDF8; color: #000000; font-weight: 900; }}
+        .btn-rotation-free:hover {{ background: #0EA5E9; }}
         .btn-rotation-off {{ background: #E2E8F0; color: #000000; font-weight: 900; }}
         .btn-rotation-off:hover {{ background: #CBD5E1; }}
         /* 向后兼容 */
@@ -4500,7 +4614,8 @@ def render_dashboard_html() -> str:
                         <div class="cfg-field">
                             <select id="cfg-rot-mode" class="neo-select font-mono">
                                 <option value="gemini">全局 Gemini (全池耗尽自动切号)</option>
-                                <option value="paid_pro">付费 PRO (仅付费 PRO 账号轮转)</option>
+                                <option value="paid_pro">付费 PRO (仅黄金满血 PRO 轮转)</option>
+                                <option value="free_only">仅限免费账号 (仅非黄金免费/普PRO轮转)</option>
                                 <option value="off">关闭自动轮换</option>
                             </select>
                         </div>
@@ -5455,7 +5570,7 @@ def render_dashboard_html() -> str:
                 }});
                 if (!resp.ok) throw new Error("HTTP " + resp.status);
                 const res = await resp.json();
-                const mode = res.mode || (res.enabled ? (res.policy === 'paid_pro_only' ? 'paid_pro' : 'gemini') : 'off');
+                const mode = res.mode || (res.enabled ? (res.policy === 'paid_pro_only' ? 'paid_pro' : (res.policy === 'free_only' ? 'free_only' : 'gemini')) : 'off');
                 btn.setAttribute('data-mode', mode);
 
                 if (mode === 'gemini') {{
@@ -5466,8 +5581,13 @@ def render_dashboard_html() -> str:
                 }} else if (mode === 'paid_pro') {{
                     btn.className = "btn btn-top btn-rotation-claude font-mono";
                     btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1.5px; margin-right:3px;"><polygon points="5 3 19 12 5 21 5 3"/></svg>付费 PRO';
-                    btn.title = "当前模式：仅付费 PRO 轮转（只在付费 PRO 账号间自动切号，保留 Gemini 4 体验；点击关闭轮转）";
-                    showToast("👑 已切换为【付费 PRO 轮转】：仅在付费 PRO 账号间自动切号", "info");
+                    btn.title = "当前模式：仅付费 PRO 轮转（只在黄金满血 PRO 账号间自动切号；点击切换为仅限免费账号轮转）";
+                    showToast("👑 已切换为【付费 PRO 轮转】：仅在黄金满血 PRO 账号间自动切号", "info");
+                }} else if (mode === 'free_only') {{
+                    btn.className = "btn btn-top btn-rotation-free font-mono";
+                    btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1.5px; margin-right:3px;"><polygon points="5 3 19 12 5 21 5 3"/></svg>仅限免费';
+                    btn.title = "当前模式：仅限免费账号轮转（仅在非黄金免费与普通免费 PRO 账号间自动切号；点击关闭轮转）";
+                    showToast("🧊 已切换为【仅限免费轮转】：仅使用免费系账号池，严密保护黄金 PRO 额度", "info");
                 }} else {{
                     btn.className = "btn btn-top btn-rotation-off font-mono";
                     btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1.5px; margin-right:3px;"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>已关闭';
@@ -6499,18 +6619,20 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             except Exception:
                 pass
 
-            if req_mode in ("gemini", "paid_pro", "off"):
+            if req_mode in ("gemini", "paid_pro", "free_only", "off"):
                 next_mode = req_mode
             else:
                 if cur_mode == "gemini":
                     next_mode = "paid_pro"
                 elif cur_mode == "paid_pro":
+                    next_mode = "free_only"
+                elif cur_mode == "free_only":
                     next_mode = "off"
                 else:
                     next_mode = "gemini"
 
             new_cfg = set_auto_rotation_config(mode=next_mode)
-            logger.info(f"🔄 [轮换开关三态切换] 用户通过 Web UI 切换自动轮换模式: {cur_mode} -> {next_mode}")
+            logger.info(f"🔄 [轮换开关四态切换] 用户通过 Web UI 切换自动轮换模式: {cur_mode} -> {next_mode}")
             resp_bytes = json.dumps(new_cfg).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -7023,6 +7145,8 @@ def start_background_workers():
                 elif now_t - last_full_refresh >= 180:
                     last_full_refresh = now_t
                     ENGINE.refresh_all_quotas()
+                else:
+                    ENGINE.refresh_expired_reset_accounts()
             except Exception as e:
                 logger.error(f"后台本地配额同步异常: {e}")
 

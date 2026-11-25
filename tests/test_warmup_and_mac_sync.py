@@ -270,14 +270,24 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertEqual(mock_wu.call_args[0][0]["email"], "idle_pro@example.com")
 
     def test_render_quota_cell_displays_countdown_at_100pct(self):
-        """即使 5h 额度为 100% (1.0)，只要存在有效倒计时，必须展示真实倒计时而非满额"""
+        """即使 5h 额度为 100% (1.0)，存在有效倒计时显示真实倒计时，未激活满窗显示系统 4h 59m，小于 1 分钟诚实按秒显示"""
         html_active = render_quota_cell(1.0, 0.90, "4h 58m", "6d 10h", model_type="gemini", has_5h=True)
         self.assertIn("4h 58m", html_active)
         self.assertNotIn("满额", html_active)
 
         html_unwarmed = render_quota_cell(1.0, 0.90, "", "6d 10h", model_type="gemini", has_5h=True)
-        self.assertIn("待预热", html_unwarmed)
+        self.assertIn("4h 59m", html_unwarmed)
+        self.assertNotIn("待预热", html_unwarmed)
         self.assertNotIn("满额", html_unwarmed)
+
+        # 小于 1 分钟诚实显示秒数 (如 30s)，刚到期显示 0s，不再出现模糊的 即将恢复
+        now_ts = int(time.time())
+        iso_30s = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts + 30))
+        iso_exp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts - 5))
+        s30 = hub_server._format_live_5h_reset_str(iso_30s, now_ts)
+        self.assertTrue(s30.endswith("s") and s30 != "0s", f"Expected exact seconds, got {s30}")
+        self.assertEqual(hub_server._format_live_5h_reset_str(iso_exp, now_ts), "0s")
+        self.assertEqual(hub_server._format_live_5h_reset_str("", now_ts), "4h 59m")
 
     def test_sub_half_percent_weekly_shorts_5h_and_skips_warmup(self):
         """周额度 <0.5% (显示 0%) 时，5H 短路显示 0% 用尽且不显示倒计时，并跳过该桶预热而保留另一健康桶"""
@@ -573,6 +583,75 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertIn("net_ready = wait_for_upstream_network_ready(timeout_sec=30.0, poll_interval=1.0)", server_src)
         self.assertIn("ENGINE._initial_quota_sync_done.wait(timeout=45)", server_src)
         self.assertIn("wait_for_upstream_network_ready(timeout_sec=30.0, poll_interval=1.0)", rotator_src)
+        self.assertIn("def refresh_expired_reset_accounts(", server_src)
+        self.assertIn("CLI_OAUTH_TOKEN_PATH", server_src)
+
+    def test_agy_cli_token_sync_and_expired_reset_fast_refresh(self):
+        """验证 sync_local_credentials 同步 agy CLI 凭据与独立指纹，及到期窗口单点快刷机制"""
+        fake_home = os.path.join(self.data_dir, "fake_home")
+        cli_dir = os.path.join(fake_home, ".gemini", "antigravity-cli")
+        os.makedirs(cli_dir, exist_ok=True)
+        os.makedirs(os.path.join(fake_home, ".gemini", "antigravity"), exist_ok=True)
+
+        mgr = AntigravityPhysicalManager(data_dir=self.data_dir)
+        orig_expanduser = os.path.expanduser
+
+        def _fake_expand(p):
+            if p.startswith("~/"):
+                return os.path.join(fake_home, p[2:])
+            return orig_expanduser(p)
+
+        with patch("os.path.expanduser", side_effect=_fake_expand), \
+             patch("core.switcher.OAUTH_CREDS_PATH", os.path.join(fake_home, ".gemini", "oauth_creds.json")), \
+             patch("core.switcher.GOOGLE_ACCOUNTS_PATH", os.path.join(fake_home, ".gemini", "google_accounts.json")), \
+             patch("core.switcher.INSTALLATION_ID_PATH", os.path.join(fake_home, ".gemini", "antigravity", "installation_id")):
+            mgr.sync_local_credentials(
+                "cli_user@example.com",
+                "at_cli_demo",
+                "rt_cli_demo",
+                time.time() + 3600,
+                installation_id="11111111-2222-3333-4444-555555555555",
+            )
+
+        cli_tok_file = os.path.join(cli_dir, "antigravity-oauth-token")
+        cli_inst_file = os.path.join(cli_dir, "installation_id")
+        self.assertTrue(os.path.isfile(cli_tok_file))
+        with open(cli_tok_file, encoding="utf-8") as cf:
+            cli_j = json.load(cf)
+        self.assertEqual(cli_j["token"]["access_token"], "at_cli_demo")
+        self.assertEqual(cli_j["token"]["refresh_token"], "rt_cli_demo")
+        self.assertEqual(cli_j["id_token_email"], "cli_user@example.com")
+        with open(cli_inst_file, encoding="utf-8") as inf:
+            self.assertEqual(inf.read().strip(), "11111111-2222-3333-4444-555555555555")
+
+        # 验证到期窗口单点快刷仅刷刚跨过重置点的账号
+        now_ts = int(time.time())
+        expired_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts - 20))
+        future_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts + 7200))
+        eng = hub_server.HubEngine()
+        fake_data = {
+            "active_email": "expired@example.com",
+            "accounts": {
+                "expired@example.com": {
+                    "email": "expired@example.com",
+                    "last_refreshed_ts": now_ts - 90,
+                    "gemini": {"quota_5h": 0.0, "reset_time_5h": expired_iso},
+                },
+                "healthy@example.com": {
+                    "email": "healthy@example.com",
+                    "last_refreshed_ts": now_ts - 90,
+                    "gemini": {"quota_5h": 0.8, "reset_time_5h": future_iso},
+                },
+            },
+        }
+        refreshed_emails = []
+        with patch.object(eng, "load_accounts", return_value=fake_data), \
+             patch.object(eng, "save_accounts") as mock_save, \
+             patch.object(eng, "refresh_single_account_quota", side_effect=lambda em, acc: (refreshed_emails.append(em), True)[1]):
+            cnt = eng.refresh_expired_reset_accounts()
+        self.assertEqual(cnt, 1)
+        self.assertEqual(refreshed_emails, ["expired@example.com"])
+        mock_save.assert_called_once()
 
 
 if __name__ == "__main__":

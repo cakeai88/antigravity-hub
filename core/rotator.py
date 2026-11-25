@@ -76,6 +76,13 @@ def _is_paid_pro_account(acc: Dict[str, Any]) -> bool:
     return bool(has_5h and has_55)
 
 
+def _is_free_tier_account(acc: Dict[str, Any]) -> bool:
+    """判断账号是否为非黄金免费系账号（普通免费 PRO 与 FREE 账号，即排除全部黄金满血 PRO）"""
+    if not isinstance(acc, dict):
+        return False
+    return not _is_paid_pro_account(acc)
+
+
 class AntigravityQuotaRotator:
     """配额看门狗与自动轮转守护进程"""
 
@@ -94,7 +101,7 @@ class AntigravityQuotaRotator:
         self.last_full_refresh_ts: float = 0.0
 
     def _load_runtime_settings(self) -> Tuple[str, float, str]:
-        """读取轮换模式 (gemini | paid_pro | off)、Gemini 告急阈值与自动选号策略（彻底移除 Claude 轮转）"""
+        """读取轮换模式 (gemini | paid_pro | free_only | off)、Gemini 告急阈值与自动选号策略"""
         rot_mode = "gemini"
         rot_cfg_path = os.path.join(self.data_dir, "auto_rotation_config.json")
         if os.path.isfile(rot_cfg_path):
@@ -103,12 +110,14 @@ class AntigravityQuotaRotator:
                     raw_rot = json.load(f)
                 if isinstance(raw_rot, dict):
                     m = str(raw_rot.get("mode") or "").strip().lower()
-                    if m in ("gemini", "paid_pro", "off"):
+                    if m in ("gemini", "paid_pro", "free_only", "off"):
                         rot_mode = m
                     elif not raw_rot.get("enabled", True):
                         rot_mode = "off"
                     elif raw_rot.get("policy") == "paid_pro_only":
                         rot_mode = "paid_pro"
+                    elif raw_rot.get("policy") == "free_only":
+                        rot_mode = "free_only"
                     else:
                         # 历史遗留 'claude' 等模式平滑回退至默认全局 Gemini 轮转
                         rot_mode = "gemini"
@@ -177,6 +186,7 @@ class AntigravityQuotaRotator:
             0.0,
         )
         paid_pro_only = (rot_mode == "paid_pro")
+        free_only = (rot_mode == "free_only")
 
         candidates: List[Dict[str, Any]] = []
         for email, acc in accounts.items():
@@ -184,6 +194,9 @@ class AntigravityQuotaRotator:
                 continue
 
             if paid_pro_only and not _is_paid_pro_account(acc):
+                continue
+
+            if free_only and not _is_free_tier_account(acc):
                 continue
 
             if self.exhausted_cooldown_map.get(email, 0) > now_ts:
@@ -321,10 +334,12 @@ class AntigravityQuotaRotator:
             return False
 
         # 1. 优先从运行中的本地 language_server 实时同步当前活跃账号配额 (毫秒级响应，0网络开销)
+        # 若处于 agy CLI 无头场景（无 IDE language_server），每 30 秒直连官方校准活跃账号实时配额
         if ENGINE is not None:
-            ENGINE.sync_from_local_language_server(hub_data)
+            ls_synced = ENGINE.sync_from_local_language_server(hub_data)
             now_ts = time.time()
-            if now_ts - self.last_full_refresh_ts >= 60.0:
+            poll_gap = 60.0 if ls_synced else 30.0
+            if now_ts - self.last_full_refresh_ts >= poll_gap:
                 active_acc = accounts[active_email]
                 ok_ref = ENGINE.refresh_single_account_quota(active_email, active_acc)
                 if ok_ref:
@@ -368,7 +383,7 @@ class AntigravityQuotaRotator:
         if check_wk <= EXHAUSTED_EPS:
             check_5h = 0.0
 
-        # 2. 检查配额是否触发阈值或物理耗尽（threshold=0 时严格等到彻底耗尽 <= 0.0001 再切换）
+        # 2. 检查配额是否触发阈值、物理耗尽或违反仅限免费账号池约束
         is_truly_exhausted = (check_5h <= EXHAUSTED_EPS or check_wk <= EXHAUSTED_EPS)
         if depletion_thresh <= EXHAUSTED_EPS:
             is_depleted = is_truly_exhausted
@@ -379,7 +394,8 @@ class AntigravityQuotaRotator:
                 or check_wk < depletion_thresh
             )
 
-        if not is_depleted and not active_acc.get("validation_blocked"):
+        tier_mismatch_free_only = (rot_mode == "free_only" and _is_paid_pro_account(active_acc))
+        if not is_depleted and not active_acc.get("validation_blocked") and not tier_mismatch_free_only:
             return False
 
         # 3. 检查人工干预保护锁：若配额尚未彻底枯竭且人工锁针对当前账号仍有效，暂缓切号；彻底耗尽 (<=0.0001) 时强制接管轮换
@@ -391,10 +407,15 @@ class AntigravityQuotaRotator:
             logger.info(f"🔒 [人工保护锁生效中] 锁定账号: {locked_email or active_email}，剩余时长: {remaining_sec}s，暂缓切号")
             return False
 
-        logger.warning(
-            f"🚨 [配额耗尽预警] 账号: {active_email} ({rot_mode}/{rot_strategy}) · "
-            f"5h={round(check_5h * 100, 1)}%, 周={round(check_wk * 100, 1)}%, 阈值={round(depletion_thresh * 100)}%，启动瀑布轮换！"
-        )
+        if tier_mismatch_free_only and not is_depleted and not active_acc.get("validation_blocked"):
+            logger.info(
+                f"🛡️ [仅限免费池保护] 当前活跃账号 {active_email} 属于黄金 PRO，自动切换至免费账号池以保护付费额度"
+            )
+        else:
+            logger.warning(
+                f"🚨 [配额耗尽预警] 账号: {active_email} ({rot_mode}/{rot_strategy}) · "
+                f"5h={round(check_5h * 100, 1)}%, 周={round(check_wk * 100, 1)}%, 阈值={round(depletion_thresh * 100)}%，启动瀑布轮换！"
+            )
 
         # 4. 寻找最佳备用候选
         next_email = self.pick_best_standby_account(

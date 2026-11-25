@@ -362,6 +362,76 @@ class TestRotatorPrecision(unittest.TestCase):
         self.assertEqual(defaults["claude_threshold"], 0.0)
         self.assertEqual(defaults["rotation_strategy"], "highest-quota")
 
+    def test_free_only_mode_excludes_gold_pro_and_evicts_gold_active(self):
+        """free_only 模式严格仅在非黄金免费/普通免费 PRO 账号间轮转，且当活跃账号为黄金 PRO 时主动切回免费池"""
+        _write_json(
+            os.path.join(self.data_dir, "auto_rotation_config.json"),
+            {"mode": "free_only", "enabled": True, "policy": "free_only"},
+        )
+        _write_json(
+            os.path.join(self.data_dir, "data", "hub_settings.json"),
+            {"rotation_strategy": "highest-quota", "gemini_threshold": 0.0, "claude_threshold": 0.0},
+        )
+        accounts = {
+            "gold_paid@test.com": {
+                "email": "gold_paid@test.com",
+                "refresh_token": "rt_g1",
+                "tier": "PAID_PRO",
+                "has_neon": True,
+                "has_5h": True,
+                "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0},
+            },
+            "gold_free_18m@test.com": {
+                "email": "gold_free_18m@test.com",
+                "refresh_token": "rt_g2",
+                "tier": "FREE_PRO",
+                "has_neon": True,
+                "has_5h": True,
+                "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0},
+            },
+            "blue_free_pro@test.com": {
+                "email": "blue_free_pro@test.com",
+                "refresh_token": "rt_f1",
+                "tier": "FREE_PRO",
+                "has_neon": False,
+                "has_5h": True,
+                "claude_version": "4.6",
+                "gemini": {"quota_5h": 0.80, "quota_weekly": 0.90},
+            },
+            "plain_free@test.com": {
+                "email": "plain_free@test.com",
+                "refresh_token": "rt_f2",
+                "tier": "FREE",
+                "has_neon": False,
+                "has_5h": False,
+                "gemini": {"quota_5h": None, "quota_weekly": 1.0},
+            },
+        }
+        accounts_path = os.path.join(self.data_dir, "data", "accounts_hub.json")
+        _write_json(accounts_path, {"active_email": "gold_paid@test.com", "accounts": accounts})
+
+        rotator = AntigravityQuotaRotator(data_dir=self.data_dir)
+        rot_mode, _, _ = rotator._load_runtime_settings()
+        self.assertEqual(rot_mode, "free_only")
+
+        # 1. 选号绝不选任何 has_neon=True 的黄金 PRO（包括 18 个月免费黄金 PRO）
+        picked = rotator.pick_best_standby_account(accounts, "blue_free_pro@test.com", rot_mode="free_only")
+        self.assertEqual(picked, "plain_free@test.com")
+        only_gold = {
+            "blue_free_pro@test.com": accounts["blue_free_pro@test.com"],
+            "gold_paid@test.com": accounts["gold_paid@test.com"],
+            "gold_free_18m@test.com": accounts["gold_free_18m@test.com"],
+        }
+        self.assertIsNone(rotator.pick_best_standby_account(only_gold, "blue_free_pro@test.com", rot_mode="free_only"))
+
+        # 2. 当处于 free_only 模式且当前活跃账号是黄金 PRO 时，即使未耗尽也自动切走至免费池保护付费额度
+        rotator.switcher.ensure_fresh_token = MagicMock(return_value=(None, False))
+        rotator.switcher.switch_account = MagicMock(return_value=(True, "ok"))
+        self.assertTrue(rotator.check_and_rotate_once())
+        rotator.switcher.switch_account.assert_called_once_with(
+            "plain_free@test.com", force_hot_switch=True, inject_recovery=True
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

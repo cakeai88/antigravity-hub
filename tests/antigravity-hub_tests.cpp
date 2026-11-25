@@ -2300,7 +2300,7 @@ void AntigravityHubTests::v410PrewarmCountdownNeverMaskedAsFullInvariants() {
     warmedPro["claude"] = wCla;
     accountsObj["warmedpro@example.com"] = warmedPro;
 
-    // 2. Unwarmed PRO account with empty reset_time_5h: MUST show "待预热" (never "满额")
+    // 2. Unwarmed PRO account with empty reset_time_5h: MUST show "4h 59m" (never "待预热" or "满额")
     QJsonObject unwarmedPro;
     unwarmedPro["email"] = "unwarmedpro@example.com";
     unwarmedPro["has_5h"] = true;
@@ -2365,7 +2365,10 @@ void AntigravityHubTests::v410PrewarmCountdownNeverMaskedAsFullInvariants() {
     QVERIFY(cReset5hWarmed != QStringLiteral("满额"));
 
     const QString gReset5hUnwarmed = model.data(model.index(rowUnwarmed, 0), AccountModel::Gemini38Reset5hRole).toString();
-    QCOMPARE(gReset5hUnwarmed, QStringLiteral("待预热"));
+    QCOMPARE(gReset5hUnwarmed, QStringLiteral("4h 59m"));
+    // Sub-minute honest second countdown & zero-second expiry check
+    QCOMPARE(AccountModel::formatCountdown(nowEpoch + 30, nowEpoch), QStringLiteral("30s"));
+    QCOMPARE(AccountModel::formatCountdown(nowEpoch, nowEpoch), QStringLiteral("0s"));
 
     QCOMPARE(model.data(model.index(rowSubHalf, 0), AccountModel::Gemini38Quota5hRole).toDouble(), 0.0);
     QCOMPARE(model.data(model.index(rowSubHalf, 0), AccountModel::Gemini38Reset5hRole).toString(), QStringLiteral("用尽"));

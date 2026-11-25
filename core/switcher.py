@@ -594,6 +594,32 @@ class AntigravityPhysicalManager:
         except Exception as e:
             logger.warning(f"⚠️ 同步 jetski-standalone-oauth-token 异常: {e}")
 
+        # 1.5 写入 agy CLI 专用文件凭据: ~/.gemini/antigravity-cli/antigravity-oauth-token
+        # SSH 无头会话及 macOS/Linux agy CLI 均以此文件作为文件级 Token 真源
+        try:
+            cli_dir = os.path.expanduser("~/.gemini/antigravity-cli")
+            if os.path.isdir(cli_dir):
+                cli_token_path = os.path.join(cli_dir, "antigravity-oauth-token")
+                cli_payload = {
+                    "token": {
+                        "access_token": str(access_token),
+                        "token_type": "Bearer",
+                        "refresh_token": str(refresh_token),
+                        "expiry": clean_expiry_rfc,
+                        "expires_in": 3599
+                    },
+                    "auth_method": "consumer",
+                    "id_token_email": email or ""
+                }
+                if atomic_write_json(cli_token_path, cli_payload):
+                    try:
+                        os.chmod(cli_token_path, 0o600)
+                    except Exception:
+                        pass
+                    logger.info(f"✅ agy CLI 凭据已原子同步: {cli_token_path} (600)")
+        except Exception as e:
+            logger.warning(f"⚠️ 同步 agy CLI antigravity-oauth-token 异常: {e}")
+
         # 2. 更新 oauth_creds.json
         try:
             oauth_payload = {
@@ -641,22 +667,26 @@ class AntigravityPhysicalManager:
         # 5. 写入该账号专属独立 installation_id（36 字节 UUID，隔离跨账号设备指纹，保留对话缓存）
         inst_id = str(installation_id or "").strip()
         if inst_id:
-            try:
-                inst_path = INSTALLATION_ID_PATH
-                os.makedirs(os.path.dirname(inst_path), exist_ok=True)
-                tmp_inst = f"{inst_path}.tmp.{os.getpid()}.{time.time()}"
-                with open(tmp_inst, "w", encoding="utf-8") as f:
-                    f.write(inst_id)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(tmp_inst, inst_path)
+            inst_targets = [INSTALLATION_ID_PATH]
+            cli_dir = os.path.expanduser("~/.gemini/antigravity-cli")
+            if os.path.isdir(cli_dir):
+                inst_targets.append(os.path.join(cli_dir, "installation_id"))
+            for inst_path in inst_targets:
                 try:
-                    os.chmod(inst_path, 0o600)
-                except Exception:
-                    pass
-                logger.info(f"🛡️ [独立设备指纹] 已原子切换账号专属 installation_id: {inst_id[:8]}...")
-            except Exception as e:
-                logger.warning(f"⚠️ 同步账号专属 installation_id 异常: {e}")
+                    os.makedirs(os.path.dirname(inst_path), exist_ok=True)
+                    tmp_inst = f"{inst_path}.tmp.{os.getpid()}.{time.time()}"
+                    with open(tmp_inst, "w", encoding="utf-8") as f:
+                        f.write(inst_id)
+                        f.flush()
+                        os.fsync(f.fileno())
+                    os.replace(tmp_inst, inst_path)
+                    try:
+                        os.chmod(inst_path, 0o600)
+                    except Exception:
+                        pass
+                except Exception as e:
+                    logger.warning(f"⚠️ 同步账号专属 installation_id ({inst_path}) 异常: {e}")
+            logger.info(f"🛡️ [独立设备指纹] 已原子切换账号专属 installation_id: {inst_id[:8]}...")
 
     def fetch_available_models(self, access_token: str) -> Tuple[str, List[str], Optional[Dict[str, Any]]]:
         """
