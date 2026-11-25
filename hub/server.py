@@ -4625,6 +4625,7 @@ def render_dashboard_html() -> str:
                         <div class="cfg-field">
                             <select id="cfg-gemini-threshold" class="neo-select font-mono">
                                 <option value="0">0% (彻底耗尽时切换)</option>
+                                <option value="0.02">2% (Mac/CLI 提前接力防 429)</option>
                                 <option value="0.05">5% (剩余 5% 提前接力)</option>
                                 <option value="0.10">10% (高并发保活)</option>
                                 <option value="0.15">15% (安全水位预备)</option>

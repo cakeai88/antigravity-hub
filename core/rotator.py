@@ -334,11 +334,11 @@ class AntigravityQuotaRotator:
             return False
 
         # 1. 优先从运行中的本地 language_server 实时同步当前活跃账号配额 (毫秒级响应，0网络开销)
-        # 若处于 agy CLI 无头场景（无 IDE language_server），每 30 秒直连官方校准活跃账号实时配额
+        # 若处于 agy CLI 无头场景（无 IDE language_server），每 15 秒直连官方校准活跃账号实时配额，提前防 429
         if ENGINE is not None:
             ls_synced = ENGINE.sync_from_local_language_server(hub_data)
             now_ts = time.time()
-            poll_gap = 60.0 if ls_synced else 30.0
+            poll_gap = 60.0 if ls_synced else 15.0
             if now_ts - self.last_full_refresh_ts >= poll_gap:
                 active_acc = accounts[active_email]
                 ok_ref = ENGINE.refresh_single_account_quota(active_email, active_acc)

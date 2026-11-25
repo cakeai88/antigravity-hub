@@ -432,6 +432,53 @@ class TestRotatorPrecision(unittest.TestCase):
             "plain_free@test.com", force_hot_switch=True, inject_recovery=True
         )
 
+    def test_two_percent_threshold_rotates_before_429_exhaustion(self):
+        """2% 阈值门禁（Mac/CLI 防 429）：2.5% 继续使用，跌破 2% (如 1.9%) 立刻提前切号避免撞 429"""
+        _write_json(
+            os.path.join(self.data_dir, "auto_rotation_config.json"),
+            {"mode": "free_only", "enabled": True, "policy": "free_only"},
+        )
+        _write_json(
+            os.path.join(self.data_dir, "data", "hub_settings.json"),
+            {"rotation_strategy": "highest-quota", "gemini_threshold": 0.02, "claude_threshold": 0.0},
+        )
+        accounts = {
+            "free_active@test.com": {
+                "email": "free_active@test.com",
+                "refresh_token": "rt_a",
+                "tier": "FREE_PRO",
+                "has_neon": False,
+                "has_5h": True,
+                "gemini": {"quota_5h": 0.025, "quota_weekly": 0.65},
+            },
+            "free_next@test.com": {
+                "email": "free_next@test.com",
+                "refresh_token": "rt_b",
+                "tier": "FREE_PRO",
+                "has_neon": False,
+                "has_5h": True,
+                "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0},
+            },
+        }
+        accounts_path = os.path.join(self.data_dir, "data", "accounts_hub.json")
+        _write_json(accounts_path, {"active_email": "free_active@test.com", "accounts": accounts})
+
+        rotator = AntigravityQuotaRotator(data_dir=self.data_dir)
+        rotator.switcher.ensure_fresh_token = MagicMock(return_value=(None, False))
+        rotator.switcher.switch_account = MagicMock(return_value=(True, "ok"))
+
+        # 2.5% >= 2% 阈值 -> 继续稳态运行不切号
+        self.assertFalse(rotator.check_and_rotate_once())
+        rotator.switcher.switch_account.assert_not_called()
+
+        # 跌至 1.9% (< 2%) -> 在撞上 Google 429 余额墙之前立刻提前轮换至下一满额免费账号
+        accounts["free_active@test.com"]["gemini"]["quota_5h"] = 0.019
+        _write_json(accounts_path, {"active_email": "free_active@test.com", "accounts": accounts})
+        self.assertTrue(rotator.check_and_rotate_once())
+        rotator.switcher.switch_account.assert_called_once_with(
+            "free_next@test.com", force_hot_switch=True, inject_recovery=True
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
