@@ -16,6 +16,7 @@ import sys
 import time
 import json
 import logging
+from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Tuple
 
 from .switcher import (
@@ -44,6 +45,26 @@ def _has_usable_refresh_token(acc: Dict[str, Any]) -> bool:
     tok = acc.get("token")
     rt = acc.get("refresh_token") or (tok.get("refresh_token") if isinstance(tok, dict) else "")
     return bool(str(rt or "").strip())
+
+
+def _parse_reset_ts(raw_iso: Any, now_ts: Optional[float] = None) -> float:
+    """解析 ISO-8601 重置时间为 UTC Epoch 秒；无效、缺失或已过去返回 inf（排在明确临近重置之后）"""
+    if not raw_iso:
+        return float("inf")
+    s = str(raw_iso).strip()
+    if not s or "T" not in s:
+        return float("inf")
+    try:
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        ts = dt.timestamp()
+        ref = time.time() if now_ts is None else now_ts
+        return ts if ts > ref else float("inf")
+    except Exception:
+        return float("inf")
 
 
 def _has_explicit_no_opus55(acc: Dict[str, Any]) -> bool:
@@ -138,7 +159,7 @@ class AntigravityQuotaRotator:
         self.last_full_refresh_ts: float = 0.0
 
     def _load_runtime_settings(self) -> Tuple[str, float, str]:
-        """读取轮换模式 (gemini | paid_pro | all_pro | free_only | off)、Gemini 告急阈值与自动选号策略"""
+        """读取轮换模式 (gemini | paid_pro | opus_55 | all_pro | free_only | off)、对应桶告急阈值与自动选号策略"""
         rot_mode = "gemini"
         rot_cfg_path = os.path.join(self.data_dir, "auto_rotation_config.json")
         if os.path.isfile(rot_cfg_path):
@@ -147,12 +168,14 @@ class AntigravityQuotaRotator:
                     raw_rot = json.load(f)
                 if isinstance(raw_rot, dict):
                     m = str(raw_rot.get("mode") or "").strip().lower()
-                    if m in ("gemini", "paid_pro", "all_pro", "free_only", "off"):
+                    if m in ("gemini", "paid_pro", "opus_55", "all_pro", "free_only", "off"):
                         rot_mode = m
                     elif not raw_rot.get("enabled", True):
                         rot_mode = "off"
                     elif raw_rot.get("policy") == "paid_pro_only":
                         rot_mode = "paid_pro"
+                    elif raw_rot.get("policy") == "opus_55_only":
+                        rot_mode = "opus_55"
                     elif raw_rot.get("policy") == "all_pro_only":
                         rot_mode = "all_pro"
                     elif raw_rot.get("policy") == "free_only":
@@ -176,7 +199,10 @@ class AntigravityQuotaRotator:
                     hub_cfg = json.load(f)
                 if isinstance(hub_cfg, dict):
                     strategy = str(hub_cfg.get("rotation_strategy") or "highest-quota").strip() or "highest-quota"
-                    thresh = _safe_float(hub_cfg.get("gemini_threshold", thresh), thresh)
+                    if rot_mode == "opus_55":
+                        thresh = _safe_float(hub_cfg.get("claude_threshold", thresh), thresh)
+                    else:
+                        thresh = _safe_float(hub_cfg.get("gemini_threshold", thresh), thresh)
             except Exception as ex:
                 logger.debug(f"读取 hub_settings.json 异常: {ex}")
 
@@ -225,6 +251,7 @@ class AntigravityQuotaRotator:
             0.0,
         )
         paid_pro_only = (rot_mode == "paid_pro")
+        opus_55_only = (rot_mode == "opus_55")
         all_pro_only = (rot_mode == "all_pro")
         free_only = (rot_mode == "free_only")
 
@@ -233,7 +260,7 @@ class AntigravityQuotaRotator:
             if not isinstance(acc, dict) or email == current_email:
                 continue
 
-            if paid_pro_only and not _is_paid_pro_account(acc):
+            if (paid_pro_only or opus_55_only) and not _is_paid_pro_account(acc):
                 continue
 
             if all_pro_only and not _is_any_pro_account(acc):
@@ -251,7 +278,8 @@ class AntigravityQuotaRotator:
             if not _has_usable_refresh_token(acc):
                 continue
 
-            quota_info = acc.get("gemini") or {}
+            # opus_55 模式专盯 Claude/Opus 5.5 桶，彻底与 Gemini 配额解耦；其余模式盯 Gemini 桶
+            quota_info = (acc.get("claude") or {}) if opus_55_only else (acc.get("gemini") or {})
             # FREE 账号无 5H 限制 (quota_5h 为 None 或 has_5h=False)，5h 维度视作 1.0，由周配额单独约束
             has_5h = acc.get("has_5h")
             raw_5h = quota_info.get("quota_5h")
@@ -271,6 +299,16 @@ class AntigravityQuotaRotator:
             priority = 999 if prio_raw is None else int(_safe_float(prio_raw, 999))
             last_used = int(_safe_float(acc.get("last_used_time") or acc.get("last_switched_at") or 0, 0))
             eff_quota = min(k_5h, k_wk)
+            reset_wk_ts = _parse_reset_ts(
+                quota_info.get("reset_time_weekly") or quota_info.get("reset_time"),
+                now_ts=now_ts,
+            )
+            # 6 小时为一档：跨天/跨半天时严格优先消耗最快重置的周额度，同 6 小时档内按剩余可用额度降序
+            reset_wk_bucket = (
+                int((reset_wk_ts - now_ts) // (6 * 3600))
+                if reset_wk_ts < float("inf")
+                else 10**9
+            )
 
             is_healthy_reserves = (k_wk >= HEALTHY_WEEKLY_MIN and k_5h >= HEALTHY_5H_MIN)
             if is_healthy_reserves and (thresh <= EXHAUSTED_EPS or eff_quota > thresh):
@@ -288,6 +326,8 @@ class AntigravityQuotaRotator:
                 "k_5h": k_5h,
                 "k_wk": k_wk,
                 "last_used": last_used,
+                "reset_wk_ts": reset_wk_ts,
+                "reset_wk_bucket": reset_wk_bucket,
             })
 
         if not candidates:
@@ -336,6 +376,20 @@ class AntigravityQuotaRotator:
                     -round(c["eff_quota"], 6),
                     -round(c["k_wk"], 6),
                     -round(c["k_5h"], 6),
+                )
+            )
+            return pool[0]["email"]
+
+        if opus_55_only:
+            # Opus 5.5 专属排程：按周恢复时间越近越优先（每 6 小时一档避免额度过期浪费），同档内按可用剩余额度降序
+            pool.sort(
+                key=lambda c: (
+                    c["priority"],
+                    c["reset_wk_bucket"],
+                    -round(c["eff_quota"], 6),
+                    -round(c["k_wk"], 6),
+                    -round(c["k_5h"], 6),
+                    c["reset_wk_ts"],
                 )
             )
             return pool[0]["email"]
@@ -415,14 +469,16 @@ class AntigravityQuotaRotator:
                     self.switcher.save_hub_accounts(hub_data)
 
         active_acc = accounts[active_email]
-        g_info = active_acc.get("gemini") or {}
+        is_opus_55_mode = (rot_mode == "opus_55")
+        bucket_info = (active_acc.get("claude") or {}) if is_opus_55_mode else (active_acc.get("gemini") or {})
+        bucket_label = "Opus 5.5" if is_opus_55_mode else "Gemini"
         has_5h = active_acc.get("has_5h")
-        raw_g_5h = g_info.get("quota_5h")
-        if has_5h is False or raw_g_5h is None:
+        raw_5h = bucket_info.get("quota_5h")
+        if has_5h is False or raw_5h is None:
             check_5h = 1.0
         else:
-            check_5h = _safe_float(raw_g_5h, 1.0)
-        check_wk = _safe_float(g_info.get("quota_weekly", 1.0), 1.0)
+            check_5h = _safe_float(raw_5h, 1.0)
+        check_wk = _safe_float(bucket_info.get("quota_weekly", 1.0), 1.0)
         if check_wk < MIN_USABLE_WEEKLY:
             check_5h = 0.0
 
@@ -439,7 +495,7 @@ class AntigravityQuotaRotator:
 
         tier_mismatch_free_only = (rot_mode == "free_only" and _is_paid_pro_account(active_acc))
         tier_mismatch_all_pro = (rot_mode == "all_pro" and not _is_any_pro_account(active_acc))
-        tier_mismatch_paid_pro = (rot_mode == "paid_pro" and not _is_paid_pro_account(active_acc))
+        tier_mismatch_paid_pro = (rot_mode in ("paid_pro", "opus_55") and not _is_paid_pro_account(active_acc))
         if not is_depleted and not active_acc.get("validation_blocked") and not tier_mismatch_free_only and not tier_mismatch_all_pro and not tier_mismatch_paid_pro:
             return False
 
@@ -462,11 +518,11 @@ class AntigravityQuotaRotator:
             )
         elif tier_mismatch_paid_pro and not is_depleted and not active_acc.get("validation_blocked"):
             logger.info(
-                f"👑 [付费 PRO 池保护] 当前活跃账号 {active_email} 不具备 Opus 5.5 满血权限，自动切换至黄金 PRO 池"
+                f"👑 [Opus 5.5 池保护] 当前活跃账号 {active_email} 不具备 Opus 5.5 满血权限，自动切换至黄金 PRO 池"
             )
         else:
             logger.warning(
-                f"🚨 [配额耗尽预警] 账号: {active_email} ({rot_mode}/{rot_strategy}) · "
+                f"🚨 [{bucket_label} 配额耗尽预警] 账号: {active_email} ({rot_mode}/{rot_strategy}) · "
                 f"5h={round(check_5h * 100, 1)}%, 周={round(check_wk * 100, 1)}%, 阈值={round(depletion_thresh * 100)}%，启动瀑布轮换！"
             )
 

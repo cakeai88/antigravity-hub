@@ -212,19 +212,20 @@ class TestTokenGuardian(unittest.TestCase):
         }
         mock_proc = MagicMock(returncode=0, stdout=fake_kd)
         with patch("subprocess.run", return_value=mock_proc):
-            with patch.object(self.engine, "load_accounts", return_value=fake_hub):
-                with patch.object(self.engine, "save_accounts") as mock_save:
-                    with patch.object(self.engine, "sync_from_local_language_server", return_value=False):
-                        with patch("core.switcher.AntigravityPhysicalManager.sync_local_credentials") as mock_local_sync:
-                            em, is_new = self.engine.auto_ingest_system_account()
-                            self.assertEqual(em, email)
-                            self.assertFalse(is_new)
-                            self.assertEqual(fake_hub["accounts"][email]["access_token"], "ide_fresh_at")
-                            mock_local_sync.assert_called_once()
-                            args = mock_local_sync.call_args[0]
-                            self.assertEqual(args[0], email)
-                            self.assertEqual(args[1], "ide_fresh_at")
-                            mock_save.assert_called()
+            with patch("hub.server.CLI_OAUTH_TOKEN_PATH", ""):
+                with patch.object(self.engine, "load_accounts", return_value=fake_hub):
+                    with patch.object(self.engine, "save_accounts") as mock_save:
+                        with patch.object(self.engine, "sync_from_local_language_server", return_value=False):
+                            with patch("core.switcher.AntigravityPhysicalManager.sync_local_credentials") as mock_local_sync:
+                                em, is_new = self.engine.auto_ingest_system_account()
+                                self.assertEqual(em, email)
+                                self.assertFalse(is_new)
+                                self.assertEqual(fake_hub["accounts"][email]["access_token"], "ide_fresh_at")
+                                mock_local_sync.assert_called_once()
+                                args = mock_local_sync.call_args[0]
+                                self.assertEqual(args[0], email)
+                                self.assertEqual(args[1], "ide_fresh_at")
+                                mock_save.assert_called()
 
     def test_sync_from_local_language_server_captures_argon_and_ignores_carbon(self):
         """测试：sync_from_local_language_server 成功采集 gemini-4-argon 配额且忽略 gemini-4-carbon-disabled"""

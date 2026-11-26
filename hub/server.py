@@ -446,10 +446,11 @@ def clear_manual_override_lock() -> bool:
 
 def get_auto_rotation_config() -> Dict[str, Any]:
     """
-    【全局自动轮换配置】读取自动轮换五态模式配置。
-    五态模式:
+    【全局自动轮换配置】读取自动轮换六态模式配置。
+    六态模式:
       - 'gemini':    默认，全局 Gemini 轮转 (全池参与)
-      - 'paid_pro':  付费 PRO 轮转 (仅限黄金满血 PRO 账号参与)
+      - 'paid_pro':  付费 PRO 轮转 (仅限黄金满血 PRO 账号参与，按 Gemini 桶触发)
+      - 'opus_55':   Opus 5.5 轮转 (仅限具备 Opus 5.5 的 PRO 账号，专盯 Claude 桶并按周重置时间优先)
       - 'all_pro':   所有 PRO 轮转 (涵盖全部黄金满血 PRO 与普通免费 PRO，排除纯 FREE)
       - 'free_only': 仅限免费账号轮转 (仅限非黄金普通免费 PRO 与 FREE 账号参与)
       - 'off':       彻底关闭轮转功能 (看门狗完全冻结)
@@ -466,12 +467,14 @@ def get_auto_rotation_config() -> Dict[str, Any]:
             pass
 
     raw_mode = str(cfg.get("mode") or "").strip().lower()
-    if raw_mode in ("gemini", "paid_pro", "all_pro", "free_only", "off"):
+    if raw_mode in ("gemini", "paid_pro", "opus_55", "all_pro", "free_only", "off"):
         m = raw_mode
     elif not cfg.get("enabled", True):
         m = "off"
     elif cfg.get("policy") == "paid_pro_only":
         m = "paid_pro"
+    elif cfg.get("policy") == "opus_55_only":
+        m = "opus_55"
     elif cfg.get("policy") == "all_pro_only":
         m = "all_pro"
     elif cfg.get("policy") == "free_only":
@@ -483,6 +486,8 @@ def get_auto_rotation_config() -> Dict[str, Any]:
     cfg["enabled"] = (m != "off")
     if m == "paid_pro":
         cfg["policy"] = "paid_pro_only"
+    elif m == "opus_55":
+        cfg["policy"] = "opus_55_only"
     elif m == "all_pro":
         cfg["policy"] = "all_pro_only"
     elif m == "free_only":
@@ -494,14 +499,16 @@ def get_auto_rotation_config() -> Dict[str, Any]:
 
 def set_auto_rotation_config(mode: str = "gemini", enabled: Optional[bool] = None, policy: Optional[str] = None) -> Dict[str, Any]:
     """
-    【全局自动轮换配置】持久化原子保存自动轮换五态模式 ('gemini' | 'paid_pro' | 'all_pro' | 'free_only' | 'off')。
+    【全局自动轮换配置】持久化原子保存自动轮换六态模式 ('gemini' | 'paid_pro' | 'opus_55' | 'all_pro' | 'free_only' | 'off')。
     """
     norm_mode = str(mode or "").strip().lower()
-    if norm_mode not in ("gemini", "paid_pro", "all_pro", "free_only", "off"):
+    if norm_mode not in ("gemini", "paid_pro", "opus_55", "all_pro", "free_only", "off"):
         if enabled is False:
             norm_mode = "off"
         elif policy == "paid_pro_only":
             norm_mode = "paid_pro"
+        elif policy == "opus_55_only":
+            norm_mode = "opus_55"
         elif policy == "all_pro_only":
             norm_mode = "all_pro"
         elif policy == "free_only":
@@ -511,6 +518,8 @@ def set_auto_rotation_config(mode: str = "gemini", enabled: Optional[bool] = Non
 
     if norm_mode == "paid_pro":
         norm_policy = "paid_pro_only"
+    elif norm_mode == "opus_55":
+        norm_policy = "opus_55_only"
     elif norm_mode == "all_pro":
         norm_policy = "all_pro_only"
     elif norm_mode == "free_only":
@@ -2570,12 +2579,17 @@ def render_rotation_button_html(oob: bool = False) -> str:
         btn_cls = "btn-rotation-claude"
         btn_text = "付费 PRO"
         btn_icon = '<polygon points="5 3 19 12 5 21 5 3"/>'
-        btn_title = "轮转模式: 仅付费 PRO (只在黄金满血 PRO 账号间自动轮转，点击切换为所有 PRO 轮转)"
+        btn_title = "轮转模式: 仅付费 PRO (只在黄金满血 PRO 账号间按 Gemini 桶轮转，点击切换为 Opus 5.5 专属轮转)"
+    elif mode == "opus_55":
+        btn_cls = "btn-rotation-opus"
+        btn_text = "Opus 5.5"
+        btn_icon = '<polygon points="5 3 19 12 5 21 5 3"/>'
+        btn_title = "轮转模式: Opus 5.5 专属 (仅限 5.5 PRO，专盯 Claude 桶并按周重置时间优先，点击切换为所有 PRO)"
     elif mode == "all_pro":
         btn_cls = "btn-rotation-all-pro"
         btn_text = "所有 PRO"
         btn_icon = '<polygon points="5 3 19 12 5 21 5 3"/>'
-        btn_title = "轮转模式: 所有 PRO (1 至 7 号全部 PRO 账号参与轮转，严格排除纯 FREE 避免 503，点击切换为仅限免费)"
+        btn_title = "轮转模式: 所有 PRO (全部 PRO 账号动态参与轮转，严格排除纯 FREE 避免 503，点击切换为仅限免费)"
     elif mode == "free_only":
         btn_cls = "btn-rotation-free"
         btn_text = "仅限免费"
@@ -2955,6 +2969,8 @@ def render_dashboard_html() -> str:
         .btn-rotation-gemini:hover {{ background: #22C55E; }}
         .btn-rotation-claude {{ background: #F59E0B; color: #000000; font-weight: 900; }}
         .btn-rotation-claude:hover {{ background: #D97706; }}
+        .btn-rotation-opus {{ background: #FB7185; color: #000000; font-weight: 900; }}
+        .btn-rotation-opus:hover {{ background: #F43F5E; }}
         .btn-rotation-all-pro {{ background: #A78BFA; color: #000000; font-weight: 900; }}
         .btn-rotation-all-pro:hover {{ background: #8B5CF6; }}
         .btn-rotation-free {{ background: #38BDF8; color: #000000; font-weight: 900; }}
@@ -4642,7 +4658,8 @@ def render_dashboard_html() -> str:
                         <div class="cfg-field">
                             <select id="cfg-rot-mode" class="neo-select font-mono">
                                 <option value="gemini">全局 Gemini (全池耗尽自动切号)</option>
-                                <option value="paid_pro">付费 PRO (仅黄金满血 PRO 轮转)</option>
+                                <option value="paid_pro">付费 PRO (仅黄金满血 PRO 按 Gemini 轮转)</option>
+                                <option value="opus_55">Opus 5.5 专属 (按 Claude 桶 + 周恢复时间优先)</option>
                                 <option value="all_pro">所有 PRO (全部 PRO 轮转，排除纯 FREE)</option>
                                 <option value="free_only">仅限免费账号 (仅非黄金免费/普PRO轮转)</option>
                                 <option value="off">关闭自动轮换</option>
@@ -5600,7 +5617,7 @@ def render_dashboard_html() -> str:
                 }});
                 if (!resp.ok) throw new Error("HTTP " + resp.status);
                 const res = await resp.json();
-                const mode = res.mode || (res.enabled ? (res.policy === 'paid_pro_only' ? 'paid_pro' : (res.policy === 'all_pro_only' ? 'all_pro' : (res.policy === 'free_only' ? 'free_only' : 'gemini'))) : 'off');
+                const mode = res.mode || (res.enabled ? (res.policy === 'paid_pro_only' ? 'paid_pro' : (res.policy === 'opus_55_only' ? 'opus_55' : (res.policy === 'all_pro_only' ? 'all_pro' : (res.policy === 'free_only' ? 'free_only' : 'gemini')))) : 'off');
                 btn.setAttribute('data-mode', mode);
 
                 if (mode === 'gemini') {{
@@ -5611,8 +5628,13 @@ def render_dashboard_html() -> str:
                 }} else if (mode === 'paid_pro') {{
                     btn.className = "btn btn-top btn-rotation-claude font-mono";
                     btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1.5px; margin-right:3px;"><polygon points="5 3 19 12 5 21 5 3"/></svg>付费 PRO';
-                    btn.title = "当前模式：仅付费 PRO 轮转（只在黄金满血 PRO 账号间自动切号；点击切换为所有 PRO 轮转）";
-                    showToast("👑 已切换为【付费 PRO 轮转】：仅在黄金满血 PRO 账号间自动切号", "info");
+                    btn.title = "当前模式：仅付费 PRO 轮转（只在黄金满血 PRO 账号间按 Gemini 桶自动切号；点击切换为 Opus 5.5 专属轮转）";
+                    showToast("👑 已切换为【付费 PRO 轮转】：仅在黄金满血 PRO 账号间按 Gemini 桶自动切号", "info");
+                }} else if (mode === 'opus_55') {{
+                    btn.className = "btn btn-top btn-rotation-opus font-mono";
+                    btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1.5px; margin-right:3px;"><polygon points="5 3 19 12 5 21 5 3"/></svg>Opus 5.5';
+                    btn.title = "当前模式：Opus 5.5 专属轮转（专盯 Claude 5.5 桶，按周恢复时间越近越优先；点击切换为所有 PRO）";
+                    showToast("🎯 已切换为【Opus 5.5 专属轮转】：专盯 Claude 5.5 桶，优先消耗临近周重置账号", "success");
                 }} else if (mode === 'all_pro') {{
                     btn.className = "btn btn-top btn-rotation-all-pro font-mono";
                     btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1.5px; margin-right:3px;"><polygon points="5 3 19 12 5 21 5 3"/></svg>所有 PRO';
@@ -6654,12 +6676,14 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             except Exception:
                 pass
 
-            if req_mode in ("gemini", "paid_pro", "all_pro", "free_only", "off"):
+            if req_mode in ("gemini", "paid_pro", "opus_55", "all_pro", "free_only", "off"):
                 next_mode = req_mode
             else:
                 if cur_mode == "gemini":
                     next_mode = "paid_pro"
                 elif cur_mode == "paid_pro":
+                    next_mode = "opus_55"
+                elif cur_mode == "opus_55":
                     next_mode = "all_pro"
                 elif cur_mode == "all_pro":
                     next_mode = "free_only"

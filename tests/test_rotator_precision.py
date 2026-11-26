@@ -599,6 +599,116 @@ class TestRotatorPrecision(unittest.TestCase):
             "blue_free_pro@test.com", force_hot_switch=True, inject_recovery=True
         )
 
+    def test_opus_55_mode_tracks_claude_bucket_and_prioritizes_weekly_reset_and_quota(self):
+        """opus_55 模式专盯 Claude 5.5 桶：Opus 耗尽不受 Gemini 干扰立即切号，不受 Gemini=0% 误杀，按周恢复时间升序+同档剩余额度降序选号"""
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime.now(timezone.utc)
+        iso_in = lambda hours: (now + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        _write_json(
+            os.path.join(self.data_dir, "auto_rotation_config.json"),
+            {"mode": "opus_55", "enabled": True, "policy": "opus_55_only"},
+        )
+        _write_json(
+            os.path.join(self.data_dir, "data", "hub_settings.json"),
+            {"rotation_strategy": "highest-quota", "gemini_threshold": 0.02, "claude_threshold": 0.02},
+        )
+
+        accounts = {
+            # 当前活跃：Gemini 充裕 (27%/38%)，但 Opus 5H 已归 0% -> 必须立刻切走
+            "active_opus_empty@test.com": {
+                "email": "active_opus_empty@test.com",
+                "refresh_token": "rt0",
+                "tier": "PAID_PRO",
+                "has_5h": True,
+                "claude_version": "5.5",
+                "claude_models": ["claude-opus-5-5-high"],
+                "gemini": {"quota_5h": 0.27, "quota_weekly": 0.38},
+                "claude": {"quota_5h": 0.0, "quota_weekly": 0.07, "reset_time_weekly": iso_in(160)},
+            },
+            # 1d21h 后周重置 + 48% 剩余 -> 第 1 顺位
+            "soon_reset_48@test.com": {
+                "email": "soon_reset_48@test.com",
+                "refresh_token": "rt1",
+                "tier": "STUDENT_PRO",
+                "has_5h": True,
+                "claude_version": "5.5",
+                "claude_models": ["claude-opus-5-5-high"],
+                "gemini": {"quota_5h": 1.0, "quota_weekly": 0.10},
+                "claude": {"quota_5h": 1.0, "quota_weekly": 0.48, "reset_time_weekly": iso_in(45)},
+            },
+            # 同 6h 窗口内比 soon_reset_48 略早 1h，但剩余额度低 (20%) -> 同档被 48% 击败
+            "soon_reset_20@test.com": {
+                "email": "soon_reset_20@test.com",
+                "refresh_token": "rt2",
+                "tier": "PAID_PRO",
+                "has_5h": True,
+                "claude_version": "5.5",
+                "claude_models": ["claude-opus-5-5-high"],
+                "gemini": {"quota_5h": 1.0, "quota_weekly": 0.50},
+                "claude": {"quota_5h": 1.0, "quota_weekly": 0.20, "reset_time_weekly": iso_in(44)},
+            },
+            # Gemini 周为 0% 但 Opus 满血 (100%/100%)，6d17h 后重置 -> 绝不被 Gemini=0% 误杀，排在快过期之后
+            "gemini_zero_opus_full@test.com": {
+                "email": "gemini_zero_opus_full@test.com",
+                "refresh_token": "rt3",
+                "tier": "FREE_PRO",
+                "has_5h": True,
+                "claude_version": "5.5",
+                "claude_models": ["claude-opus-5-5-high"],
+                "gemini": {"quota_5h": 1.0, "quota_weekly": 0.0},
+                "claude": {"quota_5h": 1.0, "quota_weekly": 1.0, "reset_time_weekly": iso_in(161)},
+            },
+            # 仅 4.6 的 PAID_PRO：哪怕 10h 后重置且 100% 满额，也必须严格排除
+            "paid_46_only@test.com": {
+                "email": "paid_46_only@test.com",
+                "refresh_token": "rt4",
+                "tier": "PAID_PRO",
+                "has_5h": True,
+                "claude_version": "4.6",
+                "claude_models": ["claude-sonnet-4-6", "claude-opus-4-6-thinking"],
+                "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0},
+                "claude": {"quota_5h": 1.0, "quota_weekly": 1.0, "reset_time_weekly": iso_in(10)},
+            },
+            # Opus 周额度 0%：哪怕 12h 后重置且 5H=100%，也必须淘汰
+            "opus_wk_zero@test.com": {
+                "email": "opus_wk_zero@test.com",
+                "refresh_token": "rt5",
+                "tier": "PAID_PRO",
+                "has_5h": True,
+                "claude_version": "5.5",
+                "claude_models": ["claude-opus-5-5-high"],
+                "gemini": {"quota_5h": 0.0, "quota_weekly": 0.25},
+                "claude": {"quota_5h": 1.0, "quota_weekly": 0.0, "reset_time_weekly": iso_in(12)},
+            },
+        }
+        accounts_path = os.path.join(self.data_dir, "data", "accounts_hub.json")
+        _write_json(accounts_path, {"active_email": "active_opus_empty@test.com", "accounts": accounts})
+
+        rotator = AntigravityQuotaRotator(data_dir=self.data_dir)
+        rot_mode, thresh, _ = rotator._load_runtime_settings()
+        self.assertEqual(rot_mode, "opus_55")
+        self.assertAlmostEqual(thresh, 0.02)
+
+        # 1. check_and_rotate_once 发现 Opus 5H=0%（尽管 Gemini=27%）立即切往最快重置且同档额度更高的 soon_reset_48
+        rotator.switcher.ensure_fresh_token = MagicMock(return_value=(None, False))
+        rotator.switcher.switch_account = MagicMock(return_value=(True, "ok"))
+        self.assertTrue(rotator.check_and_rotate_once())
+        rotator.switcher.switch_account.assert_called_once_with(
+            "soon_reset_48@test.com", force_hot_switch=True, inject_recovery=True
+        )
+
+        # 2. 去掉两个快重置账号后，Gemini 周=0% 但 Opus 100%/100% 的 gemini_zero_opus_full 照样入选，绝不被误杀
+        only_gemini_zero = {
+            k: v for k, v in accounts.items()
+            if k not in ("soon_reset_48@test.com", "soon_reset_20@test.com")
+        }
+        self.assertEqual(
+            rotator.pick_best_standby_account(only_gemini_zero, "active_opus_empty@test.com", rot_mode="opus_55", depletion_thresh=0.02),
+            "gemini_zero_opus_full@test.com",
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
