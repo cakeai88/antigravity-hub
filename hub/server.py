@@ -1813,8 +1813,13 @@ class HubEngine:
                 except Exception:
                     pass
 
-            # 权威物理门禁：仅当官方 retrieveUserQuotaSummary 返回 gemini-5h 桶才具备 5h 窗口（过滤 FREE 幽灵 3p-5h 误判）
-            has_5h_bucket = ("gemini-5h" in quotas)
+            # 权威物理门禁：仅当官方完整返回 Gemini 分组时，依据 gemini-5h 桶存在性判定是否具备 5h 窗口（过滤 FREE 幽灵 3p-5h）；
+            # 若上游局部省略 Gemini 分组，则保留既有 5h 资格且绝不误清已有的 5h 额度或降级 FREE_PRO！
+            has_gemini_group = ("gemini-weekly" in quotas or "gemini-5h" in quotas)
+            if has_gemini_group:
+                has_5h_bucket = ("gemini-5h" in quotas)
+            else:
+                has_5h_bucket = bool(acc.get("has_5h") or resets.get("3p-5h"))
             acc["has_5h"] = has_5h_bucket
 
             acc["gemini"]["quota_weekly"] = quotas.get("gemini-weekly", acc["gemini"].get("quota_weekly", 1.0))
@@ -1822,13 +1827,13 @@ class HubEngine:
                 acc["gemini"]["reset_time_weekly"] = resets["gemini-weekly"]
                 acc["gemini"]["reset_time"] = resets["gemini-weekly"]
 
-            if has_5h_bucket:
+            if "gemini-5h" in quotas:
                 g_5h = quotas["gemini-5h"]
                 acc["gemini"]["quota_5h"] = g_5h
                 self._record_5h_clock_state(
                     email, "gemini", g_5h, resets.get("gemini-5h", ""), acc["gemini"], sched_entry=sched_entry
                 )
-            else:
+            elif has_gemini_group:
                 acc["gemini"]["quota_5h"] = None
                 acc["gemini"]["reset_time_5h"] = ""
                 acc["gemini"]["warmup_active"] = False
@@ -1838,7 +1843,7 @@ class HubEngine:
                 acc["claude"]["reset_time_weekly"] = resets["3p-weekly"]
                 acc["claude"]["reset_time"] = resets["3p-weekly"]
 
-            if has_5h_bucket and "3p-5h" in quotas:
+            if "3p-5h" in quotas and (has_5h_bucket or bool(resets.get("3p-5h"))):
                 c_5h = quotas["3p-5h"]
                 acc["claude"]["quota_5h"] = c_5h
                 self._record_5h_clock_state(

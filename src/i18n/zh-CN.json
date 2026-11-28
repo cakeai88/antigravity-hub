@@ -36,6 +36,7 @@
   "Prewarm": "预热",
   "Prewarm fleet (W)": "全池打散错峰预热 (快捷键: W)",
   "Refresh": "刷新",
+  "Refreshing...": "刷新中...",
   "Refresh quotas (R)": "立即并发刷新配额 (快捷键: R)",
   "Refreshing Quota...": "正在刷新配额...",
   "Import": "导入",

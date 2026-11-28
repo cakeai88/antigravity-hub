@@ -680,14 +680,41 @@ class TestWarmupAndMacSync(unittest.TestCase):
         }
         self.assertFalse(mgr.is_bucket_counting_down(idle_at_5h, now_ts))
 
-        # 4. 默认关闭 background_usage_polling，且 User-Agent 匹配宿主系统而非在 macOS 伪报 linux/amd64
+        # 4. 默认关闭 background_usage_polling，且 User-Agent 匹配当前实装版本 2.34.0 及宿主系统
         with patch.object(hub_server, "HUB_SETTINGS_PATH", os.path.join(self.data_dir, "missing_settings.json")):
             cfg = hub_server.get_hub_settings()
         self.assertFalse(cfg["background_usage_polling"])
         ua = sw_mod.get_client_platform_user_agent()
         expected_os = "darwin" if sys.platform == "darwin" else "linux"
+        self.assertIn("antigravity/2.34.0 ", ua)
         self.assertIn(expected_os, ua)
         self.assertNotIn("vscode/1.X.X", ua)
+
+        # 5. 若上游局部未返回 gemini-5h（缺省 Gemini 分组），refresh_single_account_quota 不得误清 5h 或降级 FREE_PRO
+        fp_email = "freepro_partial@example.com"
+        future_5h = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts + 12000))
+        fp_acc = {
+            "id": "fp_partial_1",
+            "email": fp_email,
+            "tier": "FREE_PRO",
+            "has_5h": True,
+            "claude_version": "4.6",
+            "claude_models": ["claude-opus-4-6-thinking", "claude-sonnet-4-6"],
+            "access_token": "at_fp_p",
+            "refresh_token": "rt_fp_p",
+            "expiry_timestamp": int(time.time()) + 3600,
+            "gemini": {"quota_5h": 0.85, "quota_weekly": 0.5, "reset_time_5h": future_5h},
+            "claude": {"quota_5h": 0.9, "quota_weekly": 0.4, "reset_time_5h": future_5h},
+            "_region_checked_ts": int(time.time()),
+        }
+        eng = hub_server.HubEngine()
+        with patch.object(eng, "ensure_fresh_token", return_value=("at_fp_p", False)), \
+             patch.object(eng, "fetch_live_quota", return_value=({"3p-5h": 0.99, "3p-weekly": 0.4}, {"3p-5h": future_5h}, None)):
+            self.assertTrue(eng.refresh_single_account_quota(fp_email, fp_acc))
+        self.assertTrue(fp_acc["has_5h"])
+        self.assertEqual(fp_acc["tier"], "FREE_PRO")
+        self.assertAlmostEqual(fp_acc["gemini"]["quota_5h"], 0.85)
+        self.assertAlmostEqual(fp_acc["claude"]["quota_5h"], 0.99)
 
 
 if __name__ == "__main__":

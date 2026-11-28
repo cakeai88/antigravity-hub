@@ -118,12 +118,12 @@ QNetworkRequest BackendController::createRequest(const QString &path) const
 {
     QUrl url(m_baseUrl + path);
     QNetworkRequest request(url);
-    // Qt 6 原生支持设置传输超时：切换账号/配额全量刷新等重操作给予 25 秒，轻量请求 10 秒，杜绝假超时与 BrokenPipe
+    // Qt 6 原生支持设置传输超时：全量刷新/预热受限于低并发错峰给予 90 秒，切号/解封给予 25 秒，轻量请求 10 秒
+    const bool isSlowBatchOp = path.startsWith(QStringLiteral("/api/refresh")) ||
+                               path.startsWith(QStringLiteral("/api/warmup"));
     const bool isLongOp = path.startsWith(QStringLiteral("/api/switch")) ||
-                          path.startsWith(QStringLiteral("/api/refresh")) ||
-                          path.startsWith(QStringLiteral("/api/unblock")) ||
-                          path.startsWith(QStringLiteral("/api/warmup"));
-    request.setTransferTimeout(isLongOp ? 25000 : 10000);
+                          path.startsWith(QStringLiteral("/api/unblock"));
+    request.setTransferTimeout(isSlowBatchOp ? 90000 : (isLongOp ? 25000 : 10000));
     return request;
 }
 
@@ -244,6 +244,8 @@ void BackendController::refreshQuota(bool force)
     // 契约: POST /api/refresh
     executePost(QStringLiteral("/api/refresh"), QByteArray(), QString(),
                 tr("Refresh Quotas"), [this](const QByteArray &, int) {
+        if (m_accountModel) m_accountModel->reload();
+        emit accountsReloadRequested();
         emit notificationRequested(tr("Refresh Quotas"),
                                   tr("All accounts quota refreshed from Google"), false);
     });

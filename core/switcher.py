@@ -44,7 +44,7 @@ def get_client_platform_user_agent() -> str:
         arch = "amd64"
     else:
         arch = mach or "amd64"
-    return f"antigravity/1.5.17 {os_name}/{arch}"
+    return f"antigravity/2.34.0 {os_name}/{arch}"
 
 
 # OAuth 与官方接口配置（支持环境变量覆盖）

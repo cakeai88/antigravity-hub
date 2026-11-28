@@ -298,10 +298,21 @@ Rectangle {
         // 0.5. Manual Refresh Capsule (手动刷新，按需查询避免后台轮询风控)
         Rectangle {
             id: refreshCapsule
+            property bool pendingRefresh: false
+            readonly property bool isRefreshing: pendingRefresh && backend && backend.busy
             height: 28
             implicitWidth: refreshText.implicitWidth + 12
             radius: 0
             Layout.alignment: Qt.AlignVCenter
+
+            Connections {
+                target: backend
+                function onBusyChanged() {
+                    if (backend && !backend.busy) {
+                        refreshCapsule.pendingRefresh = false;
+                    }
+                }
+            }
 
             color: refreshMouse.containsMouse ?
                    ((theme && theme.surface3) ? theme.surface3 : "#3c3836") :
@@ -315,7 +326,7 @@ Rectangle {
             Text {
                 id: refreshText
                 anchors.centerIn: parent
-                text: qsTr("Refresh")
+                text: refreshCapsule.isRefreshing ? qsTr("Refreshing...") : qsTr("Refresh")
                 font.family: theme.uiFont
                 font.pixelSize: 12
                 font.weight: Font.DemiBold
@@ -331,7 +342,10 @@ Rectangle {
                 ToolTip.visible: containsMouse
                 ToolTip.text: qsTr("Refresh quotas (R)")
                 onClicked: {
-                    if (backend && !backend.busy) backend.refreshQuota(true);
+                    if (backend && !backend.busy) {
+                        refreshCapsule.pendingRefresh = true;
+                        backend.refreshQuota(true);
+                    }
                 }
             }
         }
