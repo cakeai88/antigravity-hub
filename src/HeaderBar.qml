@@ -248,7 +248,7 @@ Rectangle {
         }
 
         // =====================================================================
-        // RIGHT GROUP: 4 Compact Action Capsules (Add Account, Mask, Settings, Rotation)
+        // RIGHT GROUP: 5 Compact Action Capsules (Add Account, Refresh, Mask, Settings, Rotation)
         // =====================================================================
 
         // 0. Add Account Capsule (+ 添加账户)
@@ -291,6 +291,47 @@ Rectangle {
                 onClicked: {
                     headerBarRoot.openAddAccount();
                     addAccountDialog.open();
+                }
+            }
+        }
+
+        // 0.5. Manual Refresh Capsule (手动刷新，按需查询避免后台轮询风控)
+        Rectangle {
+            id: refreshCapsule
+            height: 28
+            implicitWidth: refreshText.implicitWidth + 12
+            radius: 0
+            Layout.alignment: Qt.AlignVCenter
+
+            color: refreshMouse.containsMouse ?
+                   ((theme && theme.surface3) ? theme.surface3 : "#3c3836") :
+                   ((theme && theme.surface2) ? theme.surface2 : "#1c1c1c")
+            border.color: refreshMouse.containsMouse ?
+                          ((theme && theme.accent) ? theme.accent : "#7daea3") :
+                          ((theme && theme.controlBorder) ? theme.controlBorder : "#3dffffff")
+            border.width: 1
+            opacity: (backend && backend.busy) ? 0.65 : 1.0
+
+            Text {
+                id: refreshText
+                anchors.centerIn: parent
+                text: qsTr("Refresh")
+                font.family: theme.uiFont
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+                renderType: Text.NativeRendering
+                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
+            }
+
+            MouseArea {
+                id: refreshMouse
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                hoverEnabled: true
+                ToolTip.visible: containsMouse
+                ToolTip.text: qsTr("Refresh quotas (R)")
+                onClicked: {
+                    if (backend && !backend.busy) backend.refreshQuota(true);
                 }
             }
         }

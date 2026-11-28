@@ -478,12 +478,12 @@ class TestRotatorPrecision(unittest.TestCase):
         }
         self.assertIsNone(rotator.pick_best_standby_account(only_gold, "blue_free_pro@test.com", rot_mode="free_only"))
 
-        # 2. 当处于 free_only 模式且当前活跃账号是黄金 PRO 时，即使未耗尽也自动切走至免费池保护付费额度
+        # 2. 当处于 free_only 模式且当前活跃账号是黄金 PRO 时，即使未耗尽也自动切走至免费池保护付费额度（优先选免费 PRO）
         rotator.switcher.ensure_fresh_token = MagicMock(return_value=(None, False))
         rotator.switcher.switch_account = MagicMock(return_value=(True, "ok"))
         self.assertTrue(rotator.check_and_rotate_once())
         rotator.switcher.switch_account.assert_called_once_with(
-            "plain_free@test.com", force_hot_switch=True, inject_recovery=True
+            "blue_free_pro@test.com", force_hot_switch=True, inject_recovery=True
         )
 
     def test_two_percent_threshold_rotates_before_429_exhaustion(self):
@@ -708,6 +708,71 @@ class TestRotatorPrecision(unittest.TestCase):
             rotator.pick_best_standby_account(only_gemini_zero, "active_opus_empty@test.com", rot_mode="opus_55", depletion_thresh=0.02),
             "gemini_zero_opus_full@test.com",
         )
+
+    def test_silent_mode_zero_background_polling_and_rotate_on_429(self):
+        """静默防封默认态：看门狗不发起 Google usage checking；429 事件被动切号按最快到期+最高额度选择下一账号"""
+        from datetime import datetime, timedelta, timezone
+        from hub.server import HubEngine
+
+        now = datetime.now(timezone.utc)
+        iso_in = lambda hours: (now + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        _write_json(
+            os.path.join(self.data_dir, "auto_rotation_config.json"),
+            {"mode": "gemini", "enabled": True, "policy": "gemini_first"},
+        )
+        _write_json(
+            os.path.join(self.data_dir, "data", "hub_settings.json"),
+            {"rotation_strategy": "highest-quota", "gemini_threshold": 0.02},
+        )
+        accounts = {
+            "cur@test.com": {
+                "email": "cur@test.com",
+                "refresh_token": "rt0",
+                "tier": "PAID_PRO",
+                "has_5h": True,
+                "gemini": {"quota_5h": 0.60, "quota_weekly": 0.80, "reset_time_weekly": iso_in(100)},
+            },
+            "exp_soon_80@test.com": {
+                "email": "exp_soon_80@test.com",
+                "refresh_token": "rt1",
+                "tier": "PAID_PRO",
+                "has_5h": True,
+                "gemini": {"quota_5h": 1.0, "quota_weekly": 0.80, "reset_time_weekly": iso_in(20)},
+            },
+            "exp_later_100@test.com": {
+                "email": "exp_later_100@test.com",
+                "refresh_token": "rt2",
+                "tier": "PAID_PRO",
+                "has_5h": True,
+                "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0, "reset_time_weekly": iso_in(150)},
+            },
+        }
+        accounts_path = os.path.join(self.data_dir, "data", "accounts_hub.json")
+        _write_json(accounts_path, {"active_email": "cur@test.com", "accounts": accounts})
+
+        # 1. background_usage_polling 默认 False，独立无头巡检绝不调用 fetch_live_quota
+        rotator = AntigravityQuotaRotator(data_dir=self.data_dir)
+        self.assertFalse(rotator._is_background_usage_polling_enabled())
+        with patch.object(rotator.switcher, "fetch_live_quota") as mock_fetch, \
+             patch.object(rotator.switcher, "ensure_fresh_token", return_value=("at_0", False)):
+            self.assertFalse(rotator.check_and_rotate_once())
+            mock_fetch.assert_not_called()
+
+        # 2. 429 被动切号：不发送任何 usage checking，按马上到期优先选中 exp_soon_80
+        eng = HubEngine()
+        with patch.object(eng, "load_accounts", return_value={"active_email": "cur@test.com", "accounts": accounts}), \
+             patch.object(eng, "save_accounts") as mock_save, \
+             patch.object(eng, "fetch_live_quota") as mock_eng_fetch, \
+             patch("hub.server.AntigravityPhysicalManager.switch_account", return_value=(True, "ok")) if hasattr(__import__("hub.server"), "AntigravityPhysicalManager") else patch("core.switcher.AntigravityPhysicalManager.switch_account", return_value=(True, "ok")), \
+             patch("core.rotator.BASE_DATA_DIR", self.data_dir), \
+             patch("core.switcher.BASE_DATA_DIR", self.data_dir):
+            res = eng.rotate_on_429(exhausted_email="cur@test.com", bucket="gemini")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["to"], "exp_soon_80@test.com")
+        mock_eng_fetch.assert_not_called()
+        self.assertEqual(accounts["cur@test.com"]["gemini"]["quota_5h"], 0.0)
+        mock_save.assert_called()
 
 
 if __name__ == "__main__":

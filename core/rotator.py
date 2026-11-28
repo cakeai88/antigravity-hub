@@ -188,11 +188,7 @@ class AntigravityQuotaRotator:
 
         thresh = _safe_float(self.depletion_threshold, 0.0)
         strategy = "highest-quota"
-        settings_path = os.path.join(self.data_dir, "data", "hub_settings.json")
-        if not os.path.isfile(settings_path):
-            alt_path = os.path.join(self.data_dir, "hub_settings.json")
-            if os.path.isfile(alt_path):
-                settings_path = alt_path
+        settings_path = self._resolve_settings_path()
         if os.path.isfile(settings_path):
             try:
                 with open(settings_path, "r", encoding="utf-8") as f:
@@ -207,6 +203,27 @@ class AntigravityQuotaRotator:
                 logger.debug(f"读取 hub_settings.json 异常: {ex}")
 
         return rot_mode, max(0.0, thresh), strategy
+
+    def _resolve_settings_path(self) -> str:
+        settings_path = os.path.join(self.data_dir, "data", "hub_settings.json")
+        if not os.path.isfile(settings_path):
+            alt_path = os.path.join(self.data_dir, "hub_settings.json")
+            if os.path.isfile(alt_path):
+                return alt_path
+        return settings_path
+
+    def _is_background_usage_polling_enabled(self) -> bool:
+        """默认关闭后台主动 usage checking，防止无会话轮询触发风控"""
+        settings_path = self._resolve_settings_path()
+        if os.path.isfile(settings_path):
+            try:
+                with open(settings_path, "r", encoding="utf-8") as f:
+                    hub_cfg = json.load(f)
+                if isinstance(hub_cfg, dict):
+                    return bool(hub_cfg.get("background_usage_polling", False))
+            except Exception:
+                pass
+        return False
 
     def get_manual_lock(self) -> Optional[Dict[str, Any]]:
         """检查是否存在有效的人工干预保护锁"""
@@ -287,7 +304,14 @@ class AntigravityQuotaRotator:
                 k_5h = 1.0
             else:
                 k_5h = _safe_float(raw_5h, 1.0)
+                # 静默模式不主动轮询 Google 时，若记录的 5h 重置点已自然过期且账号不在冷却期，本地判定窗口已重置
+                r5_ts = _parse_reset_ts(quota_info.get("reset_time_5h"), now_ts=0.0)
+                if r5_ts < float("inf") and r5_ts <= now_ts:
+                    k_5h = 1.0
             k_wk = _safe_float(quota_info.get("quota_weekly", 1.0), 1.0)
+            rwk_raw = _parse_reset_ts(quota_info.get("reset_time_weekly") or quota_info.get("reset_time"), now_ts=0.0)
+            if rwk_raw < float("inf") and rwk_raw <= now_ts:
+                k_wk = max(k_wk, 1.0)
 
             # 周额度 < 1% 立刻判定彻底用尽短路；5H 已落入 1% (< 1.5%) 的账号禁止选作接力目标
             if k_wk < MIN_USABLE_WEEKLY:
@@ -318,10 +342,12 @@ class AntigravityQuotaRotator:
             else:
                 tier = 2
 
+            free_pro_rank = 0 if _is_any_pro_account(acc) else 1
             candidates.append({
                 "email": email,
                 "tier": tier,
                 "priority": priority,
+                "free_pro_rank": free_pro_rank,
                 "eff_quota": eff_quota,
                 "k_5h": k_5h,
                 "k_wk": k_wk,
@@ -394,22 +420,43 @@ class AntigravityQuotaRotator:
             )
             return pool[0]["email"]
 
-        # highest-quota / sticky / 默认：按 priority 与有效可用配额 min(5h, wk) 优先
+        if free_only:
+            # Hyd 4.6 专精（free_only）：优先使用 4.6 免费 PRO，全部耗尽后再降级至普通 FREE
+            pool.sort(
+                key=lambda c: (
+                    c["priority"],
+                    c["free_pro_rank"],
+                    -round(c["eff_quota"], 6),
+                    -round(c["k_wk"], 6),
+                    -round(c["k_5h"], 6),
+                )
+            )
+            return pool[0]["email"]
+
+        # highest-quota / sticky / 默认：优先选择马上到期的（距最早周重置 6 小时内归为同档），同档内额度最多的优先
+        finite_resets = [c["reset_wk_ts"] for c in pool if c["reset_wk_ts"] < float("inf")]
+        earliest_reset = min(finite_resets) if finite_resets else float("inf")
         pool.sort(
             key=lambda c: (
                 c["priority"],
+                int((c["reset_wk_ts"] - earliest_reset) // (6 * 3600))
+                if (c["reset_wk_ts"] < float("inf") and earliest_reset < float("inf"))
+                else 10**9,
                 -round(c["eff_quota"], 6),
                 -round(c["k_wk"], 6),
                 -round(c["k_5h"], 6),
+                c["reset_wk_ts"],
             )
         )
         return pool[0]["email"]
 
     def check_and_rotate_once(self) -> bool:
-        """执行单次配额检查与必要时的自动轮换 (支持毫秒级本地LS状态嗅探 + 两级隔离瀑布无缝接力)"""
+        """执行单次配额检查与必要时的自动轮换 (零额外 HTTP 本地 LS 感知 + 429 事件被动切号)"""
         rot_mode, depletion_thresh, rot_strategy = self._load_runtime_settings()
         if rot_mode == "off":
             return False
+
+        bg_usage_polling = self._is_background_usage_polling_enabled()
 
         ENGINE = None
         if self.data_dir == BASE_DATA_DIR:
@@ -430,19 +477,20 @@ class AntigravityQuotaRotator:
         if not active_email or active_email not in accounts:
             return False
 
-        # 1. 优先从运行中的本地 language_server 实时同步当前活跃账号配额 (毫秒级响应，0网络开销)
-        # 若处于 agy CLI 无头场景（无 IDE language_server），每 15 秒直连官方校准活跃账号实时配额，提前防 429
+        # 1. 优先从运行中的本地 language_server 实时同步当前活跃账号配额 (0 外部 HTTP 开销)
+        # 仅当用户显式开启 background_usage_polling 时才在后台轮询 Google；默认静默防封，不发任何定时 usage checking
         if ENGINE is not None:
             ls_synced = ENGINE.sync_from_local_language_server(hub_data)
-            now_ts = time.time()
-            poll_gap = 60.0 if ls_synced else 15.0
-            if now_ts - self.last_full_refresh_ts >= poll_gap:
-                active_acc = accounts[active_email]
-                ok_ref = ENGINE.refresh_single_account_quota(active_email, active_acc)
-                if ok_ref:
-                    ENGINE.save_accounts(hub_data)
-                self.last_full_refresh_ts = now_ts
-        else:
+            if bg_usage_polling:
+                now_ts = time.time()
+                poll_gap = 60.0 if ls_synced else 15.0
+                if now_ts - self.last_full_refresh_ts >= poll_gap:
+                    active_acc = accounts[active_email]
+                    ok_ref = ENGINE.refresh_single_account_quota(active_email, active_acc)
+                    if ok_ref:
+                        ENGINE.save_accounts(hub_data)
+                    self.last_full_refresh_ts = now_ts
+        elif bg_usage_polling:
             active_acc = accounts[active_email]
             at, was_ref = self.switcher.ensure_fresh_token(active_acc)
             if was_ref:

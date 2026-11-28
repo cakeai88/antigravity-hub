@@ -1440,6 +1440,10 @@ void AntigravityHubTests::accountListViewVisualDenoisingInvariants() {
              "v3.1.1 HeaderBar missing paid_pro auto-rotation mode");
     QVERIFY2(!headerContent.contains(QStringLiteral("currentMode === \"claude\"")),
              "v3.1.1 HeaderBar must not retain obsolete claude auto-rotation mode");
+    QVERIFY2(headerContent.contains(QStringLiteral("id: refreshCapsule")),
+             "HeaderBar must expose dedicated manual Refresh capsule button");
+    QVERIFY2(headerContent.contains(QStringLiteral("backend.refreshQuota(true)")),
+             "Refresh capsule must invoke backend.refreshQuota(true)");
 
     // 6. Verify SettingsDialog retains Auto Random Prewarm switch (hourly_warmup)
     QFile settingsFile(QStringLiteral(":/SettingsDialog.qml"));

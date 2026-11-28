@@ -340,5 +340,8 @@
   "Fetch Settings": "Fetch Settings",
   "Fetch Rotation": "Fetch Rotation",
   "Switch Account": "Switch Account",
-  "Cannot connect to hub daemon (127.0.0.1:18088). Is antigravity-hub.service running?": "Cannot connect to hub daemon (127.0.0.1:18088). Is antigravity-hub.service running?"
+  "Cannot connect to hub daemon (127.0.0.1:18088). Is antigravity-hub.service running?": "Cannot connect to hub daemon (127.0.0.1:18088). Is antigravity-hub.service running?",
+  "Opus 5.5": "Opus 5.5",
+  "Auto-rotation: Paid Pro Only (click for Opus 5.5)": "Auto-rotation: Paid Pro Only (click for Opus 5.5)",
+  "Auto-rotation: Opus 5.5 (Claude bucket + earliest weekly reset, click for All Pro)": "Auto-rotation: Opus 5.5 (Claude bucket + earliest weekly reset, click for All Pro)"
 }

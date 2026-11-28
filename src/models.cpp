@@ -281,7 +281,7 @@ void AccountModel::loadFromDisk() {
         // 底层满血能力 hasNeon 独立于来源标签：凡能用 Opus 5.5 / Claude 5.5 一律渲染黄金背景；明确仅 4.6 的账号强制青蓝
         const bool hasValidG4Field = (a.contains(QStringLiteral("gemini4")) && a.value(QStringLiteral("gemini4")).isObject()) ||
                                      (a.contains(QStringLiteral("gemini_4")) && a.value(QStringLiteral("gemini_4")).isObject());
-        const bool explicitNo55 = (!hasReal55 && (explicitVer == QStringLiteral("4.6") || !cModelsArr.isEmpty()));
+        const bool explicitNo55 = (!hasReal55 && (explicitVer == QStringLiteral("4.6") || !cModels.isEmpty()));
         bool hasNeon = false;
         if (explicitNo55) {
             hasNeon = false;

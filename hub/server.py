@@ -122,8 +122,9 @@ def build_region_change_url(email: str = "") -> str:
 
 SERVER_PORT = 18088
 
-# 严格对齐官方原生 Antigravity Tools (constants.rs#L197 与 oauth.rs#L707)
-NATIVE_OAUTH_USER_AGENT = "vscode/1.X.X (Antigravity/4.3.0)"
+# 严格对齐宿主机真实系统架构的统一客户端 User-Agent，杜绝三套互相冲突的跨平台伪造指纹
+from core.switcher import get_client_platform_user_agent
+NATIVE_OAUTH_USER_AGENT = get_client_platform_user_agent()
 TOKEN_REFRESH_SKEW_SECONDS = 900  # 15 分钟临期偏置，平时 100% 本地复用，杜绝高频轰炸
 ANTIGRAVITY_TOOLS_DIR = os.path.expanduser("~/.antigravity_tools")
 ANTIGRAVITY_TOOLS_ACCOUNTS_DIR = os.path.join(ANTIGRAVITY_TOOLS_DIR, "accounts")
@@ -550,6 +551,7 @@ def get_hub_settings() -> Dict[str, Any]:
         "hourly_warmup": True,
         "warmup_model": "dual",
         "warmup_stagger_sec": 60,
+        "background_usage_polling": False,
         "account_mask": False,
         "auto_refresh_sec": 5,
         "hide_exhausted": False,
@@ -1473,8 +1475,7 @@ class HubEngine:
             headers={
                 "Authorization": f"Bearer {access_token}",
                 "Content-Type": "application/json",
-                "User-Agent": "antigravity/2.31.0",
-                "X-Goog-Api-Client": "gl-go/1.22.0 gdcl/0.0.0"
+                "User-Agent": NATIVE_OAUTH_USER_AGENT,
             },
             method="POST",
             data=payload
@@ -1589,7 +1590,7 @@ class HubEngine:
             headers={
                 "Authorization": f"Bearer {access_token}",
                 "Content-Type": "application/json",
-                "User-Agent": "antigravity/1.19.6 linux/amd64",
+                "User-Agent": NATIVE_OAUTH_USER_AGENT,
             },
             method="POST",
             data=payload,
@@ -1756,7 +1757,7 @@ class HubEngine:
 
             return at, True
 
-    def refresh_single_account_quota(self, email: str, acc: Dict[str, Any]) -> bool:
+    def refresh_single_account_quota(self, email: str, acc: Dict[str, Any], probe_meta: bool = False) -> bool:
         acc_id = acc.get("id", "")
         rt = acc.get("refresh_token")
 
@@ -1860,16 +1861,19 @@ class HubEngine:
                 if resets.get("gemini4-weekly"):
                     acc["gemini4"]["reset_time_weekly"] = resets["gemini4-weekly"]
 
-        # 3. 探测模型矩阵并按权威四档规则校准（同时持久化独立 installation_id 与 has_neon 满血能力）
+        # 3. 仅在缺少模型矩阵或显式 probe_meta=True 时探测 fetchAvailableModels，消除每次手动刷新冗余请求
         try:
             proxy_url = str(acc.get("proxy_url") or "").strip()
             if not str(acc.get("installation_id") or "").strip():
                 acc["installation_id"] = str(uuid.uuid4())
             g4_from_summary = (quotas.get("gemini4-weekly") is not None) if quotas else False
-            c_ver, c_mods = self.fetch_available_models(at, proxy_url=proxy_url)
-            if c_mods:
-                acc["claude_models"] = c_mods
-                acc["claude_version"] = c_ver
+            c_mods = acc.get("claude_models") or []
+            c_ver = str(acc.get("claude_version") or "4.6")
+            if probe_meta or not c_mods:
+                c_ver, c_mods = self.fetch_available_models(at, proxy_url=proxy_url)
+                if c_mods:
+                    acc["claude_models"] = c_mods
+                    acc["claude_version"] = c_ver
             has_explicit_46 = bool(c_mods) and (c_ver != "5.5")
             has_neon = False if has_explicit_46 else (detect_account_has_neon(acc) or g4_from_summary)
             acc["has_neon"] = bool(has_neon)
@@ -1884,26 +1888,30 @@ class HubEngine:
         except Exception:
             pass
 
-        # 3.5 探测账号关联地区是否受限 (Google loadCodeAssist UNSUPPORTED_LOCATION)
+        # 3.5 仅在首次纳管未探测、当前处于地区受限状态等待解锁或显式 probe_meta=True 时探测 loadCodeAssist
         try:
-            proxy_url = str(acc.get("proxy_url") or "").strip()
-            is_reg_blocked, reg_code, reg_reason = self.check_account_region_eligibility(at, proxy_url=proxy_url)
-            if is_reg_blocked is True:
-                was_reg = bool(acc.get("region_restricted", False))
-                acc["region_restricted"] = True
-                acc["region_code"] = reg_code or "CN"
-                acc["region_reason"] = reg_reason or "UNSUPPORTED_LOCATION"
-                acc["region_change_url"] = build_region_change_url(email)
-                if not was_reg:
-                    logger.warning(f"🚩 [关联地区受限] 账号 {email} 被 Google 判定为 {acc['region_reason']}，已标注受限并开放解锁入口")
-            elif is_reg_blocked is False:
-                was_reg = bool(acc.get("region_restricted", False))
-                acc["region_restricted"] = False
-                acc["region_code"] = ""
-                acc["region_reason"] = ""
-                acc["region_change_url"] = ""
-                if was_reg:
-                    logger.info(f"🎉 [地区解锁成功] 账号 {email} 已通过地区审核，自动恢复可用状态！")
+            should_probe_region = bool(probe_meta or not acc.get("_region_checked_ts") or acc.get("region_restricted"))
+            if should_probe_region:
+                proxy_url = str(acc.get("proxy_url") or "").strip()
+                is_reg_blocked, reg_code, reg_reason = self.check_account_region_eligibility(at, proxy_url=proxy_url)
+                if is_reg_blocked is True:
+                    was_reg = bool(acc.get("region_restricted", False))
+                    acc["region_restricted"] = True
+                    acc["region_code"] = reg_code or "CN"
+                    acc["region_reason"] = reg_reason or "UNSUPPORTED_LOCATION"
+                    acc["region_change_url"] = build_region_change_url(email)
+                    acc["_region_checked_ts"] = int(time.time())
+                    if not was_reg:
+                        logger.warning(f"🚩 [关联地区受限] 账号 {email} 被 Google 判定为 {acc['region_reason']}，已标注受限并开放解锁入口")
+                elif is_reg_blocked is False:
+                    was_reg = bool(acc.get("region_restricted", False))
+                    acc["region_restricted"] = False
+                    acc["region_code"] = ""
+                    acc["region_reason"] = ""
+                    acc["region_change_url"] = ""
+                    acc["_region_checked_ts"] = int(time.time())
+                    if was_reg:
+                        logger.info(f"🎉 [地区解锁成功] 账号 {email} 已通过地区审核，自动恢复可用状态！")
         except Exception:
             pass
 
@@ -2070,6 +2078,68 @@ class HubEngine:
             logger.error(f"❌ 随机错峰预热调度异常: {e}")
             return 0
 
+    def rotate_on_429(self, exhausted_email: str = "", bucket: str = "") -> Dict[str, Any]:
+        """
+        无额外 usage checking HTTP 的 429 事件被动切号入口：
+        收到运行中 agy CLI / IDE 的 429 耗尽信号后，直接基于本地配额状态标记耗尽并切往下一顺位可用账号。
+        """
+        from core.rotator import AntigravityQuotaRotator
+        data = self.load_accounts()
+        accounts = data.get("accounts", {}) or {}
+        active_email = str(data.get("active_email") or "").strip()
+        target_exhausted = str(exhausted_email or active_email).strip().lower()
+
+        if active_email and target_exhausted and active_email.lower() != target_exhausted:
+            # 另一进程已提前将盘面切走，直接复用最新活跃账号，无需重复切号
+            return {"ok": True, "rotated": True, "from": target_exhausted, "to": active_email, "already_rotated": True}
+
+        cur_email = active_email or target_exhausted
+        cur_acc = accounts.get(cur_email) if cur_email else None
+        bkt = "claude" if str(bucket or "").strip().lower() == "claude" else "gemini"
+        if isinstance(cur_acc, dict):
+            has_5h = bool(cur_acc.get("has_5h", True))
+            b_dict = cur_acc.setdefault(bkt, {})
+            if isinstance(b_dict, dict):
+                if has_5h:
+                    b_dict["quota_5h"] = 0.0
+                    # 若当前周额度已跌破阈值也标记为 0，否则仅消耗掉当前 5H 窗口
+                    if float(b_dict.get("quota_weekly", 1.0) or 0.0) < 0.02:
+                        b_dict["quota_weekly"] = 0.0
+                else:
+                    b_dict["quota_weekly"] = 0.0
+            self.save_accounts(data)
+
+        rotator = AntigravityQuotaRotator()
+        rot_mode, depletion_thresh, rot_strategy = rotator._load_runtime_settings()
+        if cur_email:
+            rotator.exhausted_cooldown_map[cur_email] = time.time() + 1800.0
+        next_email = rotator.pick_best_standby_account(
+            accounts,
+            cur_email,
+            rot_mode=rot_mode,
+            depletion_thresh=depletion_thresh,
+            strategy=rot_strategy,
+            accounts_order=data.get("accounts_order") or list(accounts.keys()),
+        )
+        if not next_email:
+            logger.warning(f"⛔ [429 被动轮换] 账号 {cur_email} 触及 429，但本地候选池无可用备用账号")
+            return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": "pool_exhausted"}
+
+        logger.warning(f"⚡ [429 事件驱动切号] 账号 {cur_email} ({bkt}) 触及 429，0 额外探测直切 -> {next_email}")
+        ok, msg = rotator.switcher.switch_account(next_email, force_hot_switch=True, inject_recovery=True)
+        if not ok:
+            return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": msg}
+
+        latest = self.load_accounts()
+        latest_accs = latest.get("accounts", {})
+        now_ep = int(time.time())
+        if next_email in latest_accs and isinstance(latest_accs[next_email], dict):
+            latest_accs[next_email]["last_used_time"] = now_ep
+        latest["active_email"] = next_email
+        latest["last_updated"] = now_ep
+        self.save_accounts(latest)
+        return {"ok": True, "rotated": True, "from": cur_email, "to": next_email}
+
     def switch_account(self, target_email: str) -> Tuple[bool, str]:
         # 物理中枢无缝接入：与额度用尽自动轮换 100% 共享完全一致的底层物理切换与脱壳接力唤醒
         # 注意：不设置人工锁定，看门狗依旧正常监控额度，额度用完后自动切换不受阻碍
@@ -2107,7 +2177,8 @@ class HubEngine:
                 data["last_updated"] = now_epoch
                 self.save_accounts(data)
 
-                threading.Thread(target=_async_post_refresh, args=(old_active, target_email), daemon=True).start()
+                if get_hub_settings().get("background_usage_polling", False):
+                    threading.Thread(target=_async_post_refresh, args=(old_active, target_email), daemon=True).start()
 
                 # 用户手动点击切换账号：建立 15 分钟人工保护锁，绝不永久关闭全局自动轮换模式！
                 set_manual_override_lock(target_email, duration_sec=900, reason="用户手动切换")
@@ -4517,7 +4588,7 @@ def render_dashboard_html() -> str:
                 {rot_btn_html}
                 <button class="btn btn-top btn-refresh-all font-mono"
                         onclick="doRefreshQuota(this); event.preventDefault(); event.stopPropagation();"
-                        title="立即并发刷新最新配额 (快捷键: R)">
+                        title="手动向 Google 刷新全池最新配额 (快捷键: R · 后台已默认关闭定时探测防封号)">
                     <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px; margin-right:2px;"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
                     刷新
                 </button>
@@ -4687,6 +4758,15 @@ def render_dashboard_html() -> str:
                                 <option value="claude_5h_desc">Claude 5h 降序</option>
                                 <option value="default">默认原始导入顺序</option>
                             </select>
+                        </div>
+                    </div>
+                    <div class="cfg-row">
+                        <div class="cfg-label">后台自动查额度</div>
+                        <div class="cfg-field">
+                            <label class="toggle-wrap">
+                                <input type="checkbox" id="cfg-background-usage" class="neo-checkbox">
+                                <span>开启后台定时配额探测 (默认关闭以防封号，需实时查看请点顶栏「刷新」)</span>
+                            </label>
                         </div>
                     </div>
                 </div>
@@ -5045,6 +5125,8 @@ def render_dashboard_html() -> str:
                 if (warmupModel && cfg.warmup_model) warmupModel.value = (cfg.warmup_model === 'gemini_first' ? 'dual' : cfg.warmup_model);
                 const warmupStagger = document.getElementById('cfg-warmup-stagger');
                 if (warmupStagger && cfg.warmup_stagger_sec !== undefined) warmupStagger.value = String(cfg.warmup_stagger_sec);
+                const bgUsageCb = document.getElementById('cfg-background-usage');
+                if (bgUsageCb) bgUsageCb.checked = !!cfg.background_usage_polling;
             }}).catch(() => {{}});
         }}
 
@@ -5091,6 +5173,7 @@ def render_dashboard_html() -> str:
             const hourlyWarmup = document.getElementById('cfg-hourly-warmup')?.checked ?? true;
             const warmupModel = document.getElementById('cfg-warmup-model')?.value || 'dual';
             const warmupStagger = parseInt(document.getElementById('cfg-warmup-stagger')?.value || '60', 10);
+            const bgUsagePolling = document.getElementById('cfg-background-usage')?.checked ?? false;
 
             localStorage.setItem('hub_default_sort', defaultSort);
 
@@ -5105,6 +5188,7 @@ def render_dashboard_html() -> str:
                         hourly_warmup: hourlyWarmup,
                         warmup_model: warmupModel,
                         warmup_stagger_sec: warmupStagger,
+                        background_usage_polling: bgUsagePolling,
                         account_mask: isMasked,
                         table_density: localStorage.getItem('hub_table_density') || 'standard',
                         auto_refresh_sec: parseInt(localStorage.getItem('hub_refresh_sec') || '5', 10),
@@ -6706,13 +6790,33 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                 ENGINE.auto_ingest_system_account()
             except Exception as e:
                 logger.warning(f"刷新前嗅探活跃账号异常: {e}")
-            # 同步并发拉取全池官方最新配额 (6线程耗时仅 ~1.2s)，确保返回的数据绝对最新！
+            # 手动点击刷新按钮时按需向 Google 同步最新配额，日常后台彻底静默零轮询
             ENGINE.refresh_all_quotas()
             html = render_table_rows(include_oob=True)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
             self.wfile.write(html.encode("utf-8"))
+
+        elif parsed.path == "/api/rotate-on-429":
+            ex_email = ""
+            bkt = ""
+            try:
+                if post_data.strip().startswith("{"):
+                    req_j = json.loads(post_data)
+                    ex_email = str(req_j.get("exhausted_email") or req_j.get("email") or "").strip()
+                    bkt = str(req_j.get("bucket") or "").strip()
+                else:
+                    ex_email = (params.get("exhausted_email", params.get("email", [""]))[0] or "").strip()
+                    bkt = (params.get("bucket", [""])[0] or "").strip()
+            except Exception:
+                pass
+            res_j = ENGINE.rotate_on_429(exhausted_email=ex_email, bucket=bkt)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(json.dumps(res_j, ensure_ascii=False).encode("utf-8"))
+            return
 
         elif parsed.path == "/api/reorder":
             # 拖拽排序保存：接收新的账号顺序列表并持久化 (复用 do_POST 已读取解析的 params)
@@ -7178,14 +7282,17 @@ def start_background_workers():
                 logger.error(f"后台新账号热维护异常: {e}")
 
     def quota_worker():
-        logger.info("后台状态同步已启动 (15s 本地 language_server 实时同步 + 3m 全池配额校准)")
+        logger.info("后台状态同步已启动 (静默安全模式: 15s 仅读取本地 language_server，默认关闭后台全池/活跃号 Google 用量探测)")
         initial_sync_completed = False
         try:
             net_ready = wait_for_upstream_network_ready(timeout_sec=30.0, poll_interval=1.0)
-            if net_ready:
+            if net_ready and get_hub_settings().get("background_usage_polling", False):
                 ok_cnt = ENGINE.refresh_all_quotas()
                 total_cnt = len(ENGINE.load_accounts().get("accounts", {}))
                 initial_sync_completed = (ok_cnt > 0 or total_cnt == 0)
+            else:
+                ENGINE.sync_from_local_language_server()
+                initial_sync_completed = True
         except Exception as e:
             logger.warning(f"启动初始配额同步异常: {e}")
         finally:
@@ -7195,6 +7302,8 @@ def start_background_workers():
             try:
                 time.sleep(15)
                 ENGINE.sync_from_local_language_server()
+                if not get_hub_settings().get("background_usage_polling", False):
+                    continue
                 now_t = time.time()
                 if not initial_sync_completed:
                     if wait_for_upstream_network_ready(timeout_sec=2.0, poll_interval=1.0):

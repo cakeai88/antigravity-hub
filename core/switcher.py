@@ -28,9 +28,24 @@ import ssl
 import fcntl
 import math
 import datetime
+import platform
 from typing import Dict, Any, List, Optional, Tuple
 
 logger = logging.getLogger("AntigravitySwitcher")
+
+
+def get_client_platform_user_agent() -> str:
+    """生成与当前宿主机系统架构一致的统一 Antigravity 客户端 User-Agent，杜绝多头冲突指纹"""
+    os_name = "darwin" if sys.platform == "darwin" else ("windows" if sys.platform.startswith("win") else "linux")
+    mach = (platform.machine() or "").lower()
+    if mach in ("arm64", "aarch64"):
+        arch = "arm64"
+    elif mach in ("x86_64", "amd64", "x64"):
+        arch = "amd64"
+    else:
+        arch = mach or "amd64"
+    return f"antigravity/1.5.17 {os_name}/{arch}"
+
 
 # OAuth 与官方接口配置（支持环境变量覆盖）
 GOOGLE_CLIENT_ID = os.environ.get(
@@ -46,7 +61,7 @@ QUOTA_ENDPOINT = "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveU
 MODELS_ENDPOINT = "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels"
 
 TOKEN_REFRESH_SKEW_SECONDS = 900  # 15分钟安全偏置
-NATIVE_OAUTH_USER_AGENT = "vscode/1.X.X (Antigravity/4.4.0)"
+NATIVE_OAUTH_USER_AGENT = get_client_platform_user_agent()
 INSTALLATION_ID_PATH = os.path.expanduser("~/.gemini/antigravity/installation_id")
 
 
@@ -988,24 +1003,38 @@ class AntigravityPhysicalManager:
         last_warmup_ts: int = 0
     ) -> bool:
         """
-        判断单个 5h 桶是否已处于 Google 真实锁定的倒计时中（免打扰保护）。
+        严格判断单个 5h 桶是否「无需预热」（已预热或已不在 5 小时闲置满额态）：
+        - 过去 5 小时内已有真实成功预热记录（除非显式新重置时刻已跨过该次预热）-> 跳过；
+        - 正在运行 5h 倒计时（< 4h 57m 30s）或已有配额消耗 (< 99.9%) 且窗口尚未到期 -> 跳过；
+        - 仅当账号当前处于「停留在 5 小时未激活满额闲置态」（无活动倒计时或旧窗口已到期，且距离上次预热 >= 5h）时返回 False 放行随机预热。
         """
         if not isinstance(bucket_dict, dict):
             return False
         reset_ts = self._parse_iso_to_ts(str(bucket_dict.get("reset_time_5h") or ""))
-        if reset_ts <= now_ts:
-            return False
-        rem = reset_ts - now_ts
-        if rem > 18060:
-            return False
         q5h = _safe_float(bucket_dict.get("quota_5h"), 1.0)
-        if q5h < 0.999:
-            return True
-        if rem <= 17850:
-            return True
         w_ts = max(int(last_warmup_ts or 0), int(bucket_dict.get("warmup_ts") or 0))
-        if w_ts > 0 and 0 <= (now_ts - w_ts) <= 300 and abs(reset_ts - (w_ts + 18000)) <= 180:
+
+        # 1. 先检查账号 5 小时内是否已经预热过（除非存在比该次预热更晚的重置点且已到期）
+        if w_ts > 0 and 0 <= (now_ts - w_ts) < 18000:
+            if not (w_ts < reset_ts <= now_ts):
+                return True
+
+        # 2. 若当前窗口尚未到期，只要额度已被消耗或倒计时已启动 (< 4h57m30s)，绝不重复预热
+        if reset_ts > now_ts:
+            rem = reset_ts - now_ts
+            if rem <= 18060:
+                if q5h < 0.999:
+                    return True
+                if rem <= 17850:
+                    return True
+                if w_ts > 0 and (now_ts - w_ts) < 18000:
+                    return True
+            return False
+
+        # 3. 无有效倒计时时间戳时，若已知额度已被消耗 (<99.9%)，也不在“停留在 5 小时满额”态
+        if reset_ts <= 0 and q5h < 0.999:
             return True
+
         return False
 
     def send_real_warmup_ping(
@@ -1154,6 +1183,8 @@ class AntigravityPhysicalManager:
             if "gemini" in warmed_buckets:
                 if "gemini-5h" in live_quotas:
                     g_d["quota_5h"] = live_quotas["gemini-5h"]
+                elif _safe_float(g_d.get("quota_5h"), 1.0) < 0.999:
+                    g_d["quota_5h"] = 1.0
                 g_d["reset_time_5h"] = g_iso
                 g_d["warmup_ts"] = now_sec
                 g_d["warmup_active"] = True
@@ -1165,6 +1196,8 @@ class AntigravityPhysicalManager:
             if "claude" in warmed_buckets:
                 if "3p-5h" in live_quotas:
                     c_d["quota_5h"] = live_quotas["3p-5h"]
+                elif _safe_float(c_d.get("quota_5h"), 1.0) < 0.999:
+                    c_d["quota_5h"] = 1.0
                 c_d["reset_time_5h"] = c_iso
                 c_d["warmup_ts"] = now_sec
                 c_d["warmup_active"] = True
@@ -1203,7 +1236,8 @@ class AntigravityPhysicalManager:
         force: bool = False,
         model_override: str = "",
         warmup_mode: str = "dual",
-        stagger_sec: int = 60
+        stagger_sec: int = 60,
+        probe_quota_after: bool = False
     ) -> Dict[str, Any]:
         """
         单账号官方原生 1-token 真实生成预热：
@@ -1278,8 +1312,11 @@ class AntigravityPhysicalManager:
                 "error": last_error,
             }
 
-        time.sleep(1.0)
-        live_quotas, live_resets, _ = self.fetch_live_quota(at)
+        if probe_quota_after:
+            time.sleep(1.0)
+            live_quotas, live_resets, _ = self.fetch_live_quota(at)
+        else:
+            live_quotas, live_resets = {}, {}
         g_ts, g_iso, c_ts, c_iso = self._write_warmed_account_state(
             email=email,
             warmed_buckets=warmed_buckets,

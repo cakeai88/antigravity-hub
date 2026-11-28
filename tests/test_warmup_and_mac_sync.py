@@ -653,6 +653,42 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertEqual(refreshed_emails, ["expired@example.com"])
         mock_save.assert_called_once()
 
+    def test_strict_idle_5h_only_warmup_and_zero_bg_polling_defaults(self):
+        """验证预热仅触发停留在 5h 闲置满额态（5h 内已预热或已有消耗坚决跳过），且默认关闭后台定时用量探测并统一系统 UA"""
+        import core.switcher as sw_mod
+        mgr = AntigravityPhysicalManager(data_dir=self.data_dir)
+        now_ts = int(time.time())
+
+        # 1. 过去 2 小时已预热过，哪怕 reset_time_5h 字段遗失或仍在 5h 窗口内，也绝不重复预热
+        warmed_2h_ago = {"quota_5h": 1.0, "quota_weekly": 0.9, "warmup_ts": now_ts - 7200, "reset_time_5h": ""}
+        self.assertTrue(mgr.is_bucket_counting_down(warmed_2h_ago, now_ts))
+
+        # 2. 已有配额消耗 (85%) 且未过重置点，绝对无需预热
+        partially_used = {
+            "quota_5h": 0.85,
+            "quota_weekly": 0.9,
+            "reset_time_5h": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts + 12000)),
+        }
+        self.assertTrue(mgr.is_bucket_counting_down(partially_used, now_ts))
+
+        # 3. 无消耗历史、停留在 5h 满额态（已过旧窗口且距上次预热超过 5h），才允许触发随机预热
+        idle_at_5h = {
+            "quota_5h": 1.0,
+            "quota_weekly": 0.9,
+            "warmup_ts": now_ts - 20000,
+            "reset_time_5h": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts - 600)),
+        }
+        self.assertFalse(mgr.is_bucket_counting_down(idle_at_5h, now_ts))
+
+        # 4. 默认关闭 background_usage_polling，且 User-Agent 匹配宿主系统而非在 macOS 伪报 linux/amd64
+        with patch.object(hub_server, "HUB_SETTINGS_PATH", os.path.join(self.data_dir, "missing_settings.json")):
+            cfg = hub_server.get_hub_settings()
+        self.assertFalse(cfg["background_usage_polling"])
+        ua = sw_mod.get_client_platform_user_agent()
+        expected_os = "darwin" if sys.platform == "darwin" else "linux"
+        self.assertIn(expected_os, ua)
+        self.assertNotIn("vscode/1.X.X", ua)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
