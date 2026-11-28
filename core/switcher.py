@@ -250,8 +250,16 @@ class AntigravityPhysicalManager:
         """
         now = int(time.time())
         tok_sub = account.get("token", {}) if isinstance(account.get("token"), dict) else {}
-        access_token = account.get("access_token") or tok_sub.get("access_token") or ""
-        expiry_ts = int(account.get("expiry_timestamp") or account.get("expires_at") or tok_sub.get("expiry_timestamp") or 0)
+        top_at = str(account.get("access_token") or "")
+        sub_at = str(tok_sub.get("access_token") or "")
+        top_exp = int(account.get("expiry_timestamp") or account.get("expires_at") or 0)
+        sub_exp = int(tok_sub.get("expiry_timestamp") or 0)
+        if sub_at and sub_exp > top_exp:
+            access_token = sub_at
+            expiry_ts = sub_exp
+        else:
+            access_token = top_at or sub_at
+            expiry_ts = max(top_exp, sub_exp) if (top_at or sub_at) else 0
         rt = account.get("refresh_token") or tok_sub.get("refresh_token") or ""
         email = account.get("email", "")
 
@@ -276,12 +284,11 @@ class AntigravityPhysicalManager:
                 tok_sub["expiry_timestamp"] = new_exp
                 tok_sub["expires_in"] = expires_in
 
-            # 核心机制：若为当前活跃账号，立即无感同步至系统钥匙串与 ~/.gemini/ 凭据池
+            # 核心机制：若为当前活跃账号，仅无感同步更新令牌凭据（绝不在会话途中覆写稳定中的 installation_id）
             try:
                 hub_data = self.load_hub_accounts()
                 if email and email == hub_data.get("active_email"):
-                    inst_id = ensure_account_installation_id(account)
-                    self.sync_all_active_credentials(email, new_at, rt, new_exp, installation_id=inst_id)
+                    self.sync_all_active_credentials(email, new_at, rt, new_exp, installation_id="")
             except Exception as se:
                 logger.warning(f"同步活跃账号凭据至系统异常 ({email}): {se}")
 
@@ -679,15 +686,20 @@ class AntigravityPhysicalManager:
         except Exception as e:
             logger.warning(f"⚠️ 同步 app_storage.json 登录指针异常: {e}")
 
-        # 5. 写入该账号专属独立 installation_id（36 字节 UUID，隔离跨账号设备指纹，保留对话缓存）
+        # 5. 写入该账号专属独立 installation_id（内容一致则跳过写入，避免会话中途不必要触碰磁盘文件）
         inst_id = str(installation_id or "").strip()
         if inst_id:
             inst_targets = [INSTALLATION_ID_PATH]
             cli_dir = os.path.expanduser("~/.gemini/antigravity-cli")
             if os.path.isdir(cli_dir):
                 inst_targets.append(os.path.join(cli_dir, "installation_id"))
+            wrote_any_inst = False
             for inst_path in inst_targets:
                 try:
+                    if os.path.isfile(inst_path):
+                        with open(inst_path, "r", encoding="utf-8") as rf:
+                            if rf.read().strip() == inst_id:
+                                continue
                     os.makedirs(os.path.dirname(inst_path), exist_ok=True)
                     tmp_inst = f"{inst_path}.tmp.{os.getpid()}.{time.time()}"
                     with open(tmp_inst, "w", encoding="utf-8") as f:
@@ -699,9 +711,11 @@ class AntigravityPhysicalManager:
                         os.chmod(inst_path, 0o600)
                     except Exception:
                         pass
+                    wrote_any_inst = True
                 except Exception as e:
                     logger.warning(f"⚠️ 同步账号专属 installation_id ({inst_path}) 异常: {e}")
-            logger.info(f"🛡️ [独立设备指纹] 已原子切换账号专属 installation_id: {inst_id[:8]}...")
+            if wrote_any_inst:
+                logger.info(f"🛡️ [独立设备指纹] 已原子切换账号专属 installation_id: {inst_id[:8]}...")
 
     def fetch_available_models(self, access_token: str) -> Tuple[str, List[str], Optional[Dict[str, Any]]]:
         """
@@ -815,11 +829,11 @@ class AntigravityPhysicalManager:
 
                 if new_pid_found:
                     logger.info(f"✨ [Hot Switch] 新 language_server 进程已成功拉起 (PID {new_pid_found})！")
+                    self._wait_for_language_server_ready(new_pid_found, target_email=(target_account or {}).get("email", ""))
                 else:
                     logger.info("✨ [Hot Switch] language_server 重启信号已发送完成！")
+                    time.sleep(2.0)
 
-                # 沉淀等待内部 gRPC/HTTP 端口完全开启并加载系统凭据
-                time.sleep(2.0)
                 return True
             else:
                 logger.warning("⚠️ 未发现正在运行的 language_server 进程，可能 IDE 处于关闭状态")
@@ -827,6 +841,50 @@ class AntigravityPhysicalManager:
         except Exception as e:
             logger.error(f"❌ 执行 Hot Switch 异常: {e}")
             return False
+
+    def _wait_for_language_server_ready(self, new_pid: str, target_email: str = "", max_wait_sec: float = 8.0) -> bool:
+        """等待新 language_server (含 Antigravity 2.36.0 State refresh) 完成认证后再收尾"""
+        import glob
+        daemon_dir = os.path.expanduser("~/.gemini/antigravity/daemon")
+        if not os.path.isdir(daemon_dir):
+            time.sleep(2.0)
+            return False
+        try:
+            pid_int = int(str(new_pid).strip())
+        except Exception:
+            time.sleep(2.0)
+            return False
+        deadline = time.time() + max_wait_sec
+        seen_daemon = False
+        while time.time() < deadline:
+            for jf in glob.glob(os.path.join(daemon_dir, "*.json")):
+                try:
+                    with open(jf, "r", encoding="utf-8") as f:
+                        d = json.load(f)
+                    if int(d.get("pid") or 0) != pid_int:
+                        continue
+                    port = d.get("httpPort")
+                    csrf = d.get("csrfToken")
+                    if not port or not csrf:
+                        continue
+                    seen_daemon = True
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/GetUserStatus",
+                        data=b"{}",
+                        headers={"Content-Type": "application/json", "x-codeium-csrf-token": str(csrf)},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=2) as resp:
+                        u_email = ((json.loads(resp.read().decode("utf-8", errors="ignore"))).get("userStatus") or {}).get("email") or ""
+                    if u_email and (not target_email or u_email.strip().lower() == target_email.strip().lower()):
+                        logger.info(f"✅ [Hot Switch Ready] 新 language_server (PID {pid_int}) 已确认完成状态认证: {u_email}")
+                        return True
+                except Exception:
+                    pass
+            time.sleep(0.35)
+        if not seen_daemon:
+            time.sleep(1.0)
+        return False
 
     def switch_account(self, target_email: str, force_hot_switch: bool = True, relay_prompt: str = DEFAULT_RELAY_PROMPT, inject_recovery: bool = True) -> Tuple[bool, str]:
         """完整账号切换流：快照 -> 刷新 Token -> 写入 Keychain -> 同步文件 -> 原生热切号 -> 异步精准接力"""
@@ -847,31 +905,51 @@ class AntigravityPhysicalManager:
         if not target_acc:
             return False, f"未在 Hub 账号池中找到目标账号: {target_email}"
 
-        tok = target_acc.get("token") or {}
-        rt = tok.get("refresh_token") or target_acc.get("refresh_token", "")
-        at = tok.get("access_token") or target_acc.get("access_token", "")
-        exp = tok.get("expiry_timestamp") or target_acc.get("expiry_timestamp", 0)
+        tok = target_acc.get("token") if isinstance(target_acc.get("token"), dict) else {}
+        rt = target_acc.get("refresh_token") or tok.get("refresh_token", "")
+        top_at = target_acc.get("access_token") or ""
+        sub_at = tok.get("access_token") or ""
+        top_exp = int(target_acc.get("expiry_timestamp") or target_acc.get("expires_at") or 0)
+        sub_exp = int(tok.get("expiry_timestamp") or 0)
+        if sub_at and sub_exp > top_exp:
+            at, exp = sub_at, sub_exp
+        else:
+            at = top_at or sub_at
+            exp = max(top_exp, sub_exp) if (top_at or sub_at) else 0
 
         # 确保每个账号拥有永久专属的独立 installation_id
         inst_id = ensure_account_installation_id(target_acc)
         proxy_url = str(target_acc.get("proxy_url") or "").strip()
 
-        # 确保 Token 新鲜
+        # 确保 Token 新鲜并回写更新账本，杜绝 Post-Kill Re-assert 或账本滞后回吐旧令牌
         fresh_acc = {
             "email": target_email,
             "access_token": at,
             "refresh_token": rt,
             "expiry_timestamp": exp,
+            "expires_at": exp,
             "installation_id": inst_id,
             "proxy_url": proxy_url,
         }
         live_at, refreshed = self.ensure_fresh_token(fresh_acc)
         final_at = live_at or at
+        final_exp = int(fresh_acc.get("expiry_timestamp") or fresh_acc.get("expires_at") or exp)
 
         if not final_at or not rt:
             return False, f"目标账号 {target_email} 缺少有效凭据"
 
-        exp_rfc = format_rfc3339(fresh_acc.get("expiry_timestamp", 0) or exp)
+        target_acc["access_token"] = final_at
+        if final_exp > 0:
+            target_acc["expiry_timestamp"] = final_exp
+            target_acc["expires_at"] = final_exp
+        if isinstance(target_acc.get("token"), dict):
+            target_acc["token"]["access_token"] = final_at
+            if rt:
+                target_acc["token"]["refresh_token"] = rt
+            if final_exp > 0:
+                target_acc["token"]["expiry_timestamp"] = final_exp
+
+        exp_rfc = format_rfc3339(final_exp)
 
         # 1. 写入系统钥匙串/密钥环 (100% 对齐 RFC3339 纳秒时间戳)
         if sys.platform == "darwin":
@@ -880,7 +958,7 @@ class AntigravityPhysicalManager:
             self.write_to_linux_secret(final_at, rt, email=target_email, expiry_str=exp_rfc)
 
         # 2. 同步本地凭据文件与账号专属 installation_id（绝不清理对话缓存）
-        self.sync_local_credentials(target_email, final_at, rt, fresh_acc.get("expiry_timestamp", 0), installation_id=inst_id)
+        self.sync_local_credentials(target_email, final_at, rt, final_exp, installation_id=inst_id)
 
         # 3. 更新 Hub 活跃标记与最近使用时间戳 (供 least-used 策略排序)
         now_epoch = int(time.time())

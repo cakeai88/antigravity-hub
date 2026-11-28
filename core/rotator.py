@@ -478,24 +478,28 @@ class AntigravityQuotaRotator:
             return False
 
         # 1. 优先从运行中的本地 language_server 实时同步当前活跃账号配额 (0 外部 HTTP 开销)
-        # 仅当用户显式开启 background_usage_polling 时才在后台轮询 Google；默认静默防封，不发任何定时 usage checking
+        # 即使静默模式关闭了 Google usage checking，仍每 60s 检查活跃账号 OAuth2 access_token 临期自动续签，绝不让令牌挂掉导致掉登录页
+        now_ts = time.time()
         if ENGINE is not None:
             ls_synced = ENGINE.sync_from_local_language_server(hub_data)
-            if bg_usage_polling:
-                now_ts = time.time()
-                poll_gap = 60.0 if ls_synced else 15.0
-                if now_ts - self.last_full_refresh_ts >= poll_gap:
-                    active_acc = accounts[active_email]
+            poll_gap = 60.0 if (ls_synced or not bg_usage_polling) else 15.0
+            if now_ts - self.last_full_refresh_ts >= poll_gap:
+                active_acc = accounts[active_email]
+                if bg_usage_polling:
                     ok_ref = ENGINE.refresh_single_account_quota(active_email, active_acc)
                     if ok_ref:
                         ENGINE.save_accounts(hub_data)
-                    self.last_full_refresh_ts = now_ts
-        elif bg_usage_polling:
+                else:
+                    _, was_ref = ENGINE.ensure_fresh_token(active_acc)
+                    if was_ref:
+                        ENGINE.save_accounts(hub_data)
+                self.last_full_refresh_ts = now_ts
+        else:
             active_acc = accounts[active_email]
             at, was_ref = self.switcher.ensure_fresh_token(active_acc)
             if was_ref:
                 self.switcher.save_hub_accounts(hub_data)
-            if at:
+            if bg_usage_polling and at:
                 quotas, resets, val_url = self.switcher.fetch_live_quota(at)
                 if val_url:
                     active_acc["validation_blocked"] = True

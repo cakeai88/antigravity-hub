@@ -751,15 +751,45 @@ class TestRotatorPrecision(unittest.TestCase):
         accounts_path = os.path.join(self.data_dir, "data", "accounts_hub.json")
         _write_json(accounts_path, {"active_email": "cur@test.com", "accounts": accounts})
 
-        # 1. background_usage_polling 默认 False，独立无头巡检绝不调用 fetch_live_quota
+        # 1. background_usage_polling 默认 False，独立无头巡检绝不调用 fetch_live_quota，但仍保持活跃账号 OAuth Token 临期保活
         rotator = AntigravityQuotaRotator(data_dir=self.data_dir)
         self.assertFalse(rotator._is_background_usage_polling_enabled())
         with patch.object(rotator.switcher, "fetch_live_quota") as mock_fetch, \
-             patch.object(rotator.switcher, "ensure_fresh_token", return_value=("at_0", False)):
+             patch.object(rotator.switcher, "ensure_fresh_token", return_value=("at_0", False)) as mock_fresh:
             self.assertFalse(rotator.check_and_rotate_once())
             mock_fetch.assert_not_called()
+            mock_fresh.assert_called_once()
 
-        # 2. 429 被动切号：不发送任何 usage checking，按马上到期优先选中 exp_soon_80
+        # 2. switch_account 遇到过期子 token.expiry_timestamp 时刷新新令牌并同步回写 accounts_hub.json 账本
+        import time as _t
+        sw_acc = {
+            "email": "exp_soon_80@test.com",
+            "refresh_token": "rt1",
+            "access_token": "old_at",
+            "expiry_timestamp": int(_t.time()) - 100,
+            "token": {"access_token": "very_old_at", "refresh_token": "rt1", "expiry_timestamp": 1000},
+            "gemini": {"quota_5h": 1.0, "quota_weekly": 0.8},
+        }
+        _write_json(accounts_path, {"active_email": "cur@test.com", "accounts": {"exp_soon_80@test.com": sw_acc}})
+        from core.switcher import AntigravityPhysicalManager
+        sw_mgr = AntigravityPhysicalManager(data_dir=self.data_dir)
+        new_exp = int(_t.time()) + 3600
+        with patch.object(sw_mgr, "refresh_google_token", return_value={"access_token": "brand_new_at", "expires_in": 3600}), \
+             patch.object(sw_mgr, "write_to_linux_secret", return_value=True), \
+             patch.object(sw_mgr, "write_to_macos_keychain", return_value=True), \
+             patch.object(sw_mgr, "sync_local_credentials"), \
+             patch.object(sw_mgr, "execute_hot_switch", return_value=True):
+            ok, _ = sw_mgr.switch_account("exp_soon_80@test.com", force_hot_switch=True, inject_recovery=False)
+        self.assertTrue(ok)
+        saved_hd = json.load(open(accounts_path, "r", encoding="utf-8"))
+        saved_entry = saved_hd["accounts"]["exp_soon_80@test.com"]
+        self.assertEqual(saved_entry["access_token"], "brand_new_at")
+        self.assertGreaterEqual(saved_entry["expiry_timestamp"], new_exp - 5)
+        self.assertEqual(saved_entry["token"]["access_token"], "brand_new_at")
+        self.assertGreaterEqual(saved_entry["token"]["expiry_timestamp"], new_exp - 5)
+
+        # 3. 429 被动切号：不发送任何 usage checking，按马上到期优先选中 exp_soon_80
+        _write_json(accounts_path, {"active_email": "cur@test.com", "accounts": accounts})
         eng = HubEngine()
         with patch.object(eng, "load_accounts", return_value={"active_email": "cur@test.com", "accounts": accounts}), \
              patch.object(eng, "save_accounts") as mock_save, \

@@ -1697,9 +1697,17 @@ class HubEngine:
         now = int(time.time())
         acc_id = acc.get("id", "")
         email = acc.get("email", "")
-        at = acc.get("access_token")
-        exp = acc.get("expires_at", 0) or acc.get("expiry_timestamp", 0)
-        rt = acc.get("refresh_token")
+        tok_sub = acc.get("token", {}) if isinstance(acc.get("token"), dict) else {}
+        top_at = acc.get("access_token")
+        sub_at = tok_sub.get("access_token")
+        top_exp = int(acc.get("expires_at", 0) or acc.get("expiry_timestamp", 0) or 0)
+        sub_exp = int(tok_sub.get("expiry_timestamp", 0) or 0)
+        if sub_at and sub_exp > top_exp:
+            at, exp = sub_at, sub_exp
+        else:
+            at = top_at or sub_at
+            exp = max(top_exp, sub_exp) if (top_at or sub_at) else 0
+        rt = acc.get("refresh_token") or tok_sub.get("refresh_token")
 
         # 只要现有 access_token 存在且距离过期 > 15 分钟且非强制刷新，直接复用本地缓存 Token，0 次 OAuth 请求！
         if not force and at and exp > (now + TOKEN_REFRESH_SKEW_SECONDS):
@@ -1738,11 +1746,17 @@ class HubEngine:
             acc["access_token"] = at
             acc["expires_at"] = exp
             acc["expiry_timestamp"] = exp
+            if isinstance(acc.get("token"), dict):
+                acc["token"]["access_token"] = at
+                acc["token"]["expiry_timestamp"] = exp
             if email and self._cached_accounts_data and email in self._cached_accounts_data.get("accounts", {}):
                 ca = self._cached_accounts_data["accounts"][email]
                 ca["access_token"] = at
                 ca["expires_at"] = exp
                 ca["expiry_timestamp"] = exp
+                if isinstance(ca.get("token"), dict):
+                    ca["token"]["access_token"] = at
+                    ca["token"]["expiry_timestamp"] = exp
             if acc_id:
                 self._sync_antigravity_tools_cache(acc_id, access_token=at, refresh_token=rt, expiry_ts=exp)
 
