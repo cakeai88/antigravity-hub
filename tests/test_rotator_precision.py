@@ -46,7 +46,7 @@ class TestRotatorPrecision(unittest.TestCase):
         self.tmpdir.cleanup()
 
     def test_zero_threshold_keeps_residual_until_exhausted(self):
-        """5H 用到 1% (< 1.5%) 立即触发切号防 429；周额度 < 1% (< 0.01) 立刻判定彻底用尽并破锁"""
+        """周额度必须彻底用尽 (<= 0.0001) 才允许因周耗尽切号或破锁；0% 阈值下 0.9%/1.2% 绝不提前切走"""
         _write_json(
             os.path.join(self.data_dir, "auto_rotation_config.json"),
             {"mode": "gemini", "enabled": True, "policy": "gemini_first"},
@@ -55,7 +55,7 @@ class TestRotatorPrecision(unittest.TestCase):
             os.path.join(self.data_dir, "data", "hub_settings.json"),
             {
                 "rotation_strategy": "highest-quota",
-                "gemini_threshold": 0.01,
+                "gemini_threshold": 0.0,
                 "claude_threshold": 0.0,
             },
         )
@@ -63,7 +63,7 @@ class TestRotatorPrecision(unittest.TestCase):
             "active@test.com": {
                 "email": "active@test.com",
                 "refresh_token": "rt_active",
-                "gemini": {"quota_5h": 0.02, "quota_weekly": 0.02},
+                "gemini": {"quota_5h": 0.012, "quota_weekly": 0.012},
                 "claude": {"quota_5h": 1.0, "quota_weekly": 1.0},
                 "priority": None,
                 "token": None,
@@ -84,26 +84,32 @@ class TestRotatorPrecision(unittest.TestCase):
         rotator.switcher.ensure_fresh_token = MagicMock(return_value=(None, False))
         rotator.switcher.switch_account = MagicMock(return_value=(True, "ok"))
 
-        # Case 1: 5H=2.0% 且周=2.0% -> 仍高于 1% 门禁，不提前切走
+        # Case 1: 5H=1.2% 且周=1.2% (0% 阈值) -> 不提前切走，继续烧穿
         self.assertFalse(rotator.check_and_rotate_once())
         rotator.switcher.switch_account.assert_not_called()
 
-        # Case 2: 5H 跌入 1% (0.012, UI 显示 1%) + 有未过期人工锁 -> 立即防 429 破锁切走至 standby
+        # Case 2: 周=0.9% (5H=100%) + 有未过期人工锁 -> 周额度尚未归零，绝不提前切走
         _write_json(
             os.path.join(self.data_dir, "manual_override_lock.json"),
             {"manual_account": "active@test.com", "locked_until": int(time.time()) + 600},
         )
-        accounts["active@test.com"]["gemini"] = {"quota_5h": 0.012, "quota_weekly": 0.30}
+        accounts["active@test.com"]["gemini"] = {"quota_5h": 1.0, "quota_weekly": 0.009}
+        _write_json(accounts_path, {"active_email": "active@test.com", "accounts": accounts})
+        self.assertFalse(rotator.check_and_rotate_once())
+        rotator.switcher.switch_account.assert_not_called()
+
+        # Case 3: 周额度真正归零 (<= 0.0001) -> 立刻破锁切换至 standby
+        accounts["active@test.com"]["gemini"] = {"quota_5h": 1.0, "quota_weekly": 0.0001}
         _write_json(accounts_path, {"active_email": "active@test.com", "accounts": accounts})
         self.assertTrue(rotator.check_and_rotate_once())
         rotator.switcher.switch_account.assert_called_once_with(
             "standby@test.com", force_hot_switch=True, inject_recovery=True
         )
 
-        # Case 3: 周额度 < 1% (0.009, agy 显示 0%) 即使 5H=100% -> 立刻判定彻底用尽并破锁切走
+        # Case 4: 5H 真正归零 (0.0) 且周仍有额度 -> 正常切换避免卡死 5 小时
         rotator.switcher.switch_account.reset_mock()
         rotator.exhausted_cooldown_map.clear()
-        accounts["active@test.com"]["gemini"] = {"quota_5h": 1.0, "quota_weekly": 0.009}
+        accounts["active@test.com"]["gemini"] = {"quota_5h": 0.0, "quota_weekly": 0.30}
         _write_json(accounts_path, {"active_email": "active@test.com", "accounts": accounts})
         self.assertTrue(rotator.check_and_rotate_once())
         rotator.switcher.switch_account.assert_called_once_with(
@@ -286,8 +292,8 @@ class TestRotatorPrecision(unittest.TestCase):
         badge_55 = render_tier_badge_html("PAID_PRO", "付费 PRO", has_neon=True, email="paid_55_gold@test.com")
         self.assertIn("#FEF3C7", badge_55)
 
-    def test_one_percent_weekly_accounts_never_hijack_any_strategy(self):
-        """核心防呆：1% 周额度 (0.0073) 与 0% 周额度 (0.004) 账号在所有策略下均绝不抢占健康账号"""
+    def test_one_percent_weekly_accounts_swept_cleanly_and_zero_skipped(self):
+        """1% 至 2% 残余周额度且 5H>=15% 优先清零收口（不堆积 1% 或 2% 残号）；低 5H 残丝不抢占，0% 账号永久屏蔽"""
         accounts = {
             "active@test.com": {
                 "email": "active@test.com",
@@ -295,15 +301,30 @@ class TestRotatorPrecision(unittest.TestCase):
                 "priority": None,
                 "gemini": {"quota_5h": 0.0, "quota_weekly": 0.0},
             },
-            # 位于 active 紧邻下一位、且 5h=100%、但周额度仅 1.2% (展示 1%) 的干扰账号
-            "onepct_next@test.com": {
-                "email": "onepct_next@test.com",
+            # 1% 至 2% 残余且 5H 充沛，应优先被选中并烧至 0%
+            "scrap_1_2@test.com": {
+                "email": "scrap_1_2@test.com",
                 "refresh_token": "rt1",
                 "priority": None,
                 "last_used_time": 100,
-                "gemini": {"quota_5h": 1.0, "quota_weekly": 0.012},
+                "gemini": {"quota_5h": 0.88, "quota_weekly": 0.012},
             },
-            # 另一枚周额度 0.9% (<1%，agy 显示 0%，彻底用尽) 但 5h=100% 的残丝干扰账号
+            "scrap_1_8@test.com": {
+                "email": "scrap_1_8@test.com",
+                "refresh_token": "rt1b",
+                "priority": None,
+                "last_used_time": 200,
+                "gemini": {"quota_5h": 0.87, "quota_weekly": 0.018},
+            },
+            # 1.2% 周额度但 5H 也只剩 2% (<15%)：避免切换即卡 5H，排在健康池后面
+            "low_5h_scrap@test.com": {
+                "email": "low_5h_scrap@test.com",
+                "refresh_token": "rt1c",
+                "priority": None,
+                "last_used_time": 40,
+                "gemini": {"quota_5h": 0.02, "quota_weekly": 0.012},
+            },
+            # 周额度 0.9% (<1%，agy 显示 0%，用尽状态) 不应被选作新目标
             "zeropct@test.com": {
                 "email": "zeropct@test.com",
                 "refresh_token": "rt2",
@@ -311,7 +332,7 @@ class TestRotatorPrecision(unittest.TestCase):
                 "last_used_time": 50,
                 "gemini": {"quota_5h": 1.0, "quota_weekly": 0.009},
             },
-            # 虽非 5h=100%，但周额度健康 (45%) 的真实可用账号
+            # 健康主力账号
             "healthy_a@test.com": {
                 "email": "healthy_a@test.com",
                 "refresh_token": "rt3",
@@ -319,7 +340,6 @@ class TestRotatorPrecision(unittest.TestCase):
                 "last_used_time": 500,
                 "gemini": {"quota_5h": 0.87, "quota_weekly": 0.45},
             },
-            # 最充沛健康账号
             "healthy_top@test.com": {
                 "email": "healthy_top@test.com",
                 "refresh_token": "rt4",
@@ -327,7 +347,6 @@ class TestRotatorPrecision(unittest.TestCase):
                 "last_used_time": 900,
                 "gemini": {"quota_5h": 0.98, "quota_weekly": 0.90},
             },
-            # 无 Token 或被风控的健康配额假号也必须被跳过
             "blocked_fake@test.com": {
                 "email": "blocked_fake@test.com",
                 "refresh_token": "rt5",
@@ -344,7 +363,7 @@ class TestRotatorPrecision(unittest.TestCase):
         order = [
             "healthy_top@test.com",
             "active@test.com",
-            "onepct_next@test.com",
+            "scrap_1_2@test.com",
             "zeropct@test.com",
             "blocked_fake@test.com",
             "notoken_fake@test.com",
@@ -353,35 +372,39 @@ class TestRotatorPrecision(unittest.TestCase):
 
         rotator = AntigravityQuotaRotator(depletion_threshold=0.0, data_dir=self.data_dir)
 
-        # 1. highest-quota: healthy_top 胜出，1%/0% 残丝绝不靠 5h=100% 抢位
+        # 1. 有 >=15% 5H 的 1% 至 2% 残余号时，优先清掉最小的 1.2% 残余号
         self.assertEqual(
             rotator.pick_best_standby_account(accounts, "active@test.com", strategy="highest-quota", accounts_order=order),
+            "scrap_1_2@test.com",
+        )
+
+        # 2. 残余号清零并排除低 5H 残余后，四大策略严格在健康主力池内按策略选号（绝不被 low_5h_scrap/zeropct 抢占）
+        no_healthy_scraps = {
+            k: v for k, v in accounts.items()
+            if k not in ("scrap_1_2@test.com", "scrap_1_8@test.com")
+        }
+        self.assertEqual(
+            rotator.pick_best_standby_account(no_healthy_scraps, "active@test.com", strategy="highest-quota", accounts_order=order),
+            "healthy_top@test.com",
+        )
+        self.assertEqual(
+            rotator.pick_best_standby_account(no_healthy_scraps, "active@test.com", strategy="round-robin", accounts_order=order),
+            "healthy_a@test.com",
+        )
+        self.assertEqual(
+            rotator.pick_best_standby_account(no_healthy_scraps, "active@test.com", strategy="least-used", accounts_order=order),
+            "healthy_a@test.com",
+        )
+        self.assertEqual(
+            rotator.pick_best_standby_account(no_healthy_scraps, "active@test.com", strategy="sticky", accounts_order=order),
             "healthy_top@test.com",
         )
 
-        # 2. round-robin: 从 active 后顺延，自动跳过相邻的 onepct_next / zeropct / blocked / notoken，选中 healthy_a
-        self.assertEqual(
-            rotator.pick_best_standby_account(accounts, "active@test.com", strategy="round-robin", accounts_order=order),
-            "healthy_a@test.com",
-        )
-
-        # 3. least-used: 尽管 onepct_next (100) / zeropct (50) 的 last_used 更早，仍只从 Tier 0 最早使用的 healthy_a (500) 中挑选
-        self.assertEqual(
-            rotator.pick_best_standby_account(accounts, "active@test.com", strategy="least-used", accounts_order=order),
-            "healthy_a@test.com",
-        )
-
-        # 4. sticky: 不崩 priority=None，同样选 Tier 0 最优
-        self.assertEqual(
-            rotator.pick_best_standby_account(accounts, "active@test.com", strategy="sticky", accounts_order=order),
-            "healthy_top@test.com",
-        )
-
-        # 5. 全池仅剩 1% 与 0% 残丝时：允许兜底选中 1% (onepct_next)，而 0% (zeropct < 0.005) 仍被屏蔽
-        residual_only = {k: v for k, v in accounts.items() if k in ("active@test.com", "onepct_next@test.com", "zeropct@test.com")}
+        # 3. 仅剩低 5H 1% 账号与 0% 账号时：兜底选中 low_5h_scrap，绝不选 zeropct
+        residual_only = {k: v for k, v in accounts.items() if k in ("active@test.com", "low_5h_scrap@test.com", "zeropct@test.com")}
         self.assertEqual(
             rotator.pick_best_standby_account(residual_only, "active@test.com", strategy="highest-quota"),
-            "onepct_next@test.com",
+            "low_5h_scrap@test.com",
         )
         zero_only = {k: v for k, v in accounts.items() if k in ("active@test.com", "zeropct@test.com")}
         self.assertIsNone(
@@ -412,7 +435,7 @@ class TestRotatorPrecision(unittest.TestCase):
         missing_cfg_path = os.path.join(self.data_dir, "nonexistent_hub_settings.json")
         with patch.object(hub_server, "HUB_SETTINGS_PATH", missing_cfg_path):
             defaults = get_hub_settings()
-        self.assertEqual(defaults["gemini_threshold"], 0.01)
+        self.assertEqual(defaults["gemini_threshold"], 0.0)
         self.assertEqual(defaults["claude_threshold"], 0.0)
         self.assertEqual(defaults["rotation_strategy"], "highest-quota")
 
@@ -521,12 +544,14 @@ class TestRotatorPrecision(unittest.TestCase):
         rotator.switcher.ensure_fresh_token = MagicMock(return_value=(None, False))
         rotator.switcher.switch_account = MagicMock(return_value=(True, "ok"))
 
-        # 2.5% >= 2% 阈值 -> 继续稳态运行不切号
+        # 5H=2.5% >= 2% 阈值，且周额度即使=1.5% (< 2%) 也绝不提前弃号 -> 继续使用
+        accounts["free_active@test.com"]["gemini"] = {"quota_5h": 0.025, "quota_weekly": 0.015}
+        _write_json(accounts_path, {"active_email": "free_active@test.com", "accounts": accounts})
         self.assertFalse(rotator.check_and_rotate_once())
         rotator.switcher.switch_account.assert_not_called()
 
-        # 跌至 1.9% (< 2%) -> 在撞上 Google 429 余额墙之前立刻提前轮换至下一满额免费账号
-        accounts["free_active@test.com"]["gemini"]["quota_5h"] = 0.019
+        # 5H 跌至 1.9% (< 2%) -> 仅在 5H 触及防 429 阈值时切换；周额度绝不会在 1% 至 2% 提前触发切换
+        accounts["free_active@test.com"]["gemini"] = {"quota_5h": 0.019, "quota_weekly": 0.65}
         _write_json(accounts_path, {"active_email": "free_active@test.com", "accounts": accounts})
         self.assertTrue(rotator.check_and_rotate_once())
         rotator.switcher.switch_account.assert_called_once_with(

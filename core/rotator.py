@@ -29,11 +29,11 @@ from .recovery import AntigravitySessionRecoveryManager
 
 logger = logging.getLogger("QuotaRotator")
 
-EXHAUSTED_EPS = 0.0001          # 零值浮点容差
-MIN_USABLE_WEEKLY = 0.01        # 周额度 < 1% 立刻判定彻底用尽（agy 中 < 1% 显示 0%），严禁自动选中
-FIVE_HOUR_SWITCH_FLOOR = 0.015  # 5H 用到 1% (四舍五入显示 <= 1%) 立即触发切号，彻底避免撞 429
-HEALTHY_WEEKLY_MIN = 0.015      # >= 1.5% 四舍五入 >= 2%，隔离 1% 周额度账号
-HEALTHY_5H_MIN = 0.015          # >= 1.5% 四舍五入 >= 2%，避免 1% 残丝 5h 抢占健康候选
+EXHAUSTED_EPS = 0.0001          # 周额度与 5H 彻底耗尽物理门禁 (<= 0.01% -> 0%)
+MIN_USABLE_WEEKLY = 0.01        # 备用选号池最低可见周额度 (UI < 1% 显示 0%，不选作新目标；但在用账号必须烧穿至 <= EXHAUSTED_EPS)
+LOW_WEEKLY_SWEEP_MAX = 0.025    # 1% 至 2% 周残余清零优先阈值 (< 2.5% 即 UI 显示 <= 2%)
+SWEEP_MIN_5H = 0.15             # 扫尾清零所需最低 5H (>= 15%)，确保切换过去即可一次烧至 0%
+HEALTHY_5H_MIN = 0.015          # >= 1.5% 避免残丝 5H 抢占健康候选
 
 
 def _has_usable_refresh_token(acc: Dict[str, Any]) -> bool:
@@ -147,7 +147,7 @@ class AntigravityQuotaRotator:
     def __init__(
         self,
         check_interval: int = 10,
-        depletion_threshold: float = 0.01,
+        depletion_threshold: float = 0.0,
         data_dir: str = BASE_DATA_DIR
     ):
         self.check_interval = check_interval
@@ -252,15 +252,13 @@ class AntigravityQuotaRotator:
         accounts_order: Optional[List[str]] = None,
     ) -> Optional[str]:
         """
-        两级隔离瀑布选号算法（兼容 highest-quota / round-robin / least-used / sticky）：
+        三级清零瀑布选号算法（兼容 highest-quota / round-robin / least-used / sticky）：
         1. 硬性过滤：当前账号、30m 冷却期、风控锁定(validation_blocked)、禁用(disabled)、无可用 refresh_token、
-           以及 5h <= 0.0001 或 周额度 < 0.005（四舍五入显示 0% 周耗尽）的账号；
-        2. 分级隔离池：
-           - Tier 0 (主力健康池): 周额度 >= 1.5% (显示 >= 2%) 且 5h >= 1.5%，且超过告急阈值；
-           - Tier 1 (次健康池):   周额度 >= 1.5% 且 5h >= 1.5%（低于软阈值但未到 1% 残丝）；
-           - Tier 2 (1% 残丝兜底池): 仅剩 0.5%~1.49% (1%) 周额度或极低 5h 残丝时才最后动用；
-           只要存在任何 Tier 0/1 账号，1% 周额度账号绝不参与任何策略选号竞争；
-        3. 在选定层级内严格按 rotation_strategy 挑选下一接力账号。
+           以及 5H 已触底 (<= EXHAUSTED_EPS 或低于 5H 阈值) 或 周额度 < 1% (< MIN_USABLE_WEEKLY) 的账号；
+        2. 分级池：
+           - Tier 0 (1% 至 2% 周残余清零优先池): 0.01 <= 周额度 < 2.5% 且 5H >= 15% (含无 5H 限制账号)，优先切回彻底烧穿至 0%，杜绝留一堆 1% 至 2% 残号；
+           - Tier 1 (健康主力池): 周额度 >= 2.5% 且 5H 健康，按 rotation_strategy / 周重置优先挑选；
+           - Tier 2 (低 5H 残丝兜底池): 仅剩 5H 偏低 (< 15% 但未耗尽) 账号时作为最终兜底。
         """
         now_ts = time.time()
         thresh = _safe_float(
@@ -313,10 +311,10 @@ class AntigravityQuotaRotator:
             if rwk_raw < float("inf") and rwk_raw <= now_ts:
                 k_wk = max(k_wk, 1.0)
 
-            # 周额度 < 1% 立刻判定彻底用尽短路；5H 已落入 1% (< 1.5%) 的账号禁止选作接力目标
+            # 周额度 < 1% (UI 显示 0% 用尽) 不作为自动选号新目标；5H 需未触底且不低于设定 5H 软阈值
             if k_wk < MIN_USABLE_WEEKLY:
                 k_5h = 0.0
-            if k_5h < FIVE_HOUR_SWITCH_FLOOR or k_wk < MIN_USABLE_WEEKLY:
+            if k_5h <= EXHAUSTED_EPS or (thresh > EXHAUSTED_EPS and k_5h < thresh) or k_wk < MIN_USABLE_WEEKLY:
                 continue
 
             prio_raw = acc.get("priority")
@@ -334,10 +332,12 @@ class AntigravityQuotaRotator:
                 else 10**9
             )
 
-            is_healthy_reserves = (k_wk >= HEALTHY_WEEKLY_MIN and k_5h >= HEALTHY_5H_MIN)
-            if is_healthy_reserves and (thresh <= EXHAUSTED_EPS or eff_quota > thresh):
+            is_sweep_scrap = (k_wk < LOW_WEEKLY_SWEEP_MAX) and (
+                has_5h is False or raw_5h is None or k_5h >= SWEEP_MIN_5H
+            )
+            if is_sweep_scrap:
                 tier = 0
-            elif is_healthy_reserves:
+            elif k_wk >= LOW_WEEKLY_SWEEP_MAX and k_5h >= HEALTHY_5H_MIN and (thresh <= EXHAUSTED_EPS or k_5h > thresh):
                 tier = 1
             else:
                 tier = 2
@@ -361,8 +361,22 @@ class AntigravityQuotaRotator:
 
         best_tier = min(c["tier"] for c in candidates)
         pool = [c for c in candidates if c["tier"] == best_tier]
+        if best_tier == 0:
+            pool.sort(
+                key=lambda c: (
+                    c["priority"],
+                    c["free_pro_rank"] if free_only else 0,
+                    round(c["k_wk"], 6),
+                    c["reset_wk_ts"],
+                )
+            )
+            logger.info(
+                f"🧹 [周残余清零优先] 优先切往 {pool[0]['email']} "
+                f"(周={round(pool[0]['k_wk'] * 100, 1)}%, 5h={round(pool[0]['k_5h'] * 100, 1)}%) 烧穿至 0%"
+            )
+            return pool[0]["email"]
         if best_tier == 2:
-            logger.info("⚠️ [残丝兜底选号] 全池无 >=2% 健康账号，仅剩 1% 低额度池进入最终兜底挑选")
+            logger.info("⚠️ [低 5H 残丝兜底选号] 无更高健康账号，低 5H 候选进入最终兜底挑选")
 
         if strategy == "round-robin":
             pool_emails = {c["email"] for c in pool}
@@ -531,19 +545,16 @@ class AntigravityQuotaRotator:
         else:
             check_5h = _safe_float(raw_5h, 1.0)
         check_wk = _safe_float(bucket_info.get("quota_weekly", 1.0), 1.0)
-        if check_wk < MIN_USABLE_WEEKLY:
+        if check_wk <= EXHAUSTED_EPS:
             check_5h = 0.0
 
-        # 2. 物理用尽与防 429 门禁：周额度 < 1% 立刻判定彻底用尽；5H 用到 1% (< 1.5%) 立刻触发更换
-        is_truly_exhausted = (check_5h < FIVE_HOUR_SWITCH_FLOOR or check_wk < MIN_USABLE_WEEKLY)
+        # 2. 物理用尽门禁：周额度必须彻底烧穿至 0% (<= EXHAUSTED_EPS) 才算用尽，绝不在 1% 至 2% 时提前切号；
+        #    仅当 5H 彻底归 0 或触及用户设置的 5H 软阈值时才轮换至备用账号
+        is_truly_exhausted = (check_5h <= EXHAUSTED_EPS or check_wk <= EXHAUSTED_EPS)
         if depletion_thresh <= EXHAUSTED_EPS:
             is_depleted = is_truly_exhausted
         else:
-            is_depleted = (
-                is_truly_exhausted
-                or check_5h < depletion_thresh
-                or check_wk < depletion_thresh
-            )
+            is_depleted = is_truly_exhausted or (check_5h < depletion_thresh)
 
         tier_mismatch_free_only = (rot_mode == "free_only" and _is_paid_pro_account(active_acc))
         tier_mismatch_all_pro = (rot_mode == "all_pro" and not _is_any_pro_account(active_acc))

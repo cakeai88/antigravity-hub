@@ -545,7 +545,7 @@ def get_hub_settings() -> Dict[str, Any]:
     """
     defaults = {
         "rotation_strategy": "highest-quota",
-        "gemini_threshold": 0.01,
+        "gemini_threshold": 0.0,
         "claude_threshold": 0.0,
         "default_sort": "gemini_5h_desc",
         "hourly_warmup": True,
@@ -2119,10 +2119,12 @@ class HubEngine:
             has_5h = bool(cur_acc.get("has_5h", True))
             b_dict = cur_acc.setdefault(bkt, {})
             if isinstance(b_dict, dict):
+                prev_5h = float(b_dict.get("quota_5h", 1.0) or 0.0)
+                prev_wk = float(b_dict.get("quota_weekly", 1.0) or 0.0)
                 if has_5h:
                     b_dict["quota_5h"] = 0.0
-                    # 若当前周额度已跌破阈值也标记为 0，否则仅消耗掉当前 5H 窗口
-                    if float(b_dict.get("quota_weekly", 1.0) or 0.0) < 0.02:
+                    # 仅当 5H 尚充沛却撞 429 且周额度已近底 (<=2.5%) 或本身 <=0.5% 时归零周额度，防止误清 1% 至 2% 残余
+                    if (prev_5h >= 0.05 and prev_wk <= 0.025) or prev_wk <= 0.005:
                         b_dict["quota_weekly"] = 0.0
                 else:
                     b_dict["quota_weekly"] = 0.0
@@ -4760,11 +4762,12 @@ def render_dashboard_html() -> str:
                         <div class="cfg-label">Gemini 切号触发水位</div>
                         <div class="cfg-field">
                             <select id="cfg-gemini-threshold" class="neo-select font-mono">
-                                <option value="0.01">1% (5H 用到 1% 立即换号防 429)</option>
-                                <option value="0.02">2% (Mac/CLI 提前接力防 429)</option>
-                                <option value="0.05">5% (剩余 5% 提前接力)</option>
-                                <option value="0.10">10% (高并发保活)</option>
-                                <option value="0.15">15% (安全水位预备)</option>
+                                <option value="0">0% (周额度与 5H 彻底耗尽至 0% 再切号，不留残余)</option>
+                                <option value="0.01">1% (5H 用到 1% 提前换号防 429，周额度仍用尽)</option>
+                                <option value="0.02">2% (5H 提前 2% 接力防 429，周额度仍用尽)</option>
+                                <option value="0.05">5% (5H 剩余 5% 提前接力)</option>
+                                <option value="0.10">10% (5H 高并发保活)</option>
+                                <option value="0.15">15% (5H 安全水位预备)</option>
                             </select>
                         </div>
                     </div>
