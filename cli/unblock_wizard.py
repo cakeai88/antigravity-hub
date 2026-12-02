@@ -123,7 +123,7 @@ def fetch_fresh_validation_url(access_token: str) -> Tuple[bool, str]:
             "User-Agent": NATIVE_OAUTH_USER_AGENT
         },
         method="POST",
-        data=b"{}"
+        data=json.dumps({"project": "aicode-consumers"}).encode("utf-8")
     )
     ctx = ssl.create_default_context()
     try:

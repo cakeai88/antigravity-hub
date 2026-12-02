@@ -35,10 +35,10 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "4.4.4"
-__canonical_version_tag__ = "20261202-v4.4.4-COMPACT_MAC_WINDOW_LIVE_QUOTA_HDY_TIER"
-__last_updated__ = "2026-12-02 11:20:00"
-__canonical_doctrine__ = "Antigravity Hub v4.4.4：Mac 端固定最紧凑不可调窗(820x804)、fetchAvailableModels 回退补全真实恢复额度、仅 HDY 账号(claude-*-5-5-disabled)独立天蓝分层与禁用预热"
+__version__ = "4.4.5"
+__canonical_version_tag__ = "20261202-v4.4.5-LS_5H_SYNC_NO_WEEKLY_CLOBBER_429_LOG_HARDEN"
+__last_updated__ = "2026-12-02 12:15:00"
+__canonical_doctrine__ = "Antigravity Hub v4.4.5：修复省略 Gemini 分组时 5H 误覆盖周额度、本地 LS 实时同步 5H/Hydrogen 与过滤 disabled、Go 429 日志匹配及 FREE 配额 403 回退"
 
 # 纳管并注册导入引擎兼容别名，彻底根除跨平台模块丢失隐患
 from hub import importer as import_accounts_hub
@@ -677,6 +677,129 @@ class HubEngine:
             bkt_dict["reset_time_5h"] = ""
             bkt_dict["warmup_active"] = False
 
+    def _apply_gemini_model_fallback(
+        self,
+        email: str,
+        acc: Dict[str, Any],
+        g_model_rem: float,
+        g_model_rst: str,
+        has_5h_bucket: bool,
+        sched_entry: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """
+        当 RetrieveUserQuotaSummary / retrieveUserQuotaSummary 省略 Gemini 分组时，
+        用 fetchAvailableModels 或 GetUserStatus 的 Gemini 实时分数安全回填：
+        - 若 resetTime 属于 5H 窗口 (<= 6h)，仅更新 quota_5h 与 5H 倒计时，严禁压低覆写 quota_weekly 或清空 reset_time_weekly；
+        - 若 resetTime 属于周窗口 (> 6h) 或无 5H 窗口，再同步 quota_weekly 与 reset_time_weekly。
+        """
+        g_d = acc.setdefault("gemini", {})
+        rem_val = float(g_model_rem)
+        rst_str = str(g_model_rst or "").strip()
+        rst_ts = _parse_iso_to_epoch(rst_str)
+        now_ep = int(time.time())
+        is_5h_win = bool(has_5h_bucket and rst_ts > 0 and (now_ep - 3600) <= rst_ts <= (now_ep + 6 * 3600))
+        changed = False
+
+        if is_5h_win:
+            if g_d.get("quota_5h") != rem_val:
+                g_d["quota_5h"] = rem_val
+                changed = True
+            prev_wk = g_d.get("quota_weekly")
+            if prev_wk is None:
+                g_d["quota_weekly"] = 1.0 if rem_val < 0.999 else rem_val
+                changed = True
+            elif rem_val > float(prev_wk):
+                g_d["quota_weekly"] = rem_val
+                changed = True
+            prev_rst5 = g_d.get("reset_time_5h", "")
+            self._record_5h_clock_state(
+                email, "gemini", rem_val, rst_str, g_d, sched_entry=sched_entry
+            )
+            if g_d.get("reset_time_5h", "") != prev_rst5:
+                changed = True
+            old_rw_ts = _parse_iso_to_epoch(str(g_d.get("reset_time_weekly") or ""))
+            if old_rw_ts > now_ep and (old_rw_ts - now_ep) <= 6 * 3600:
+                g_d["reset_time_weekly"] = ""
+                g_d["reset_time"] = ""
+                changed = True
+        else:
+            if g_d.get("quota_weekly") != rem_val:
+                g_d["quota_weekly"] = rem_val
+                changed = True
+            if rst_str and (g_d.get("reset_time_weekly") != rst_str or g_d.get("reset_time") != rst_str):
+                g_d["reset_time_weekly"] = rst_str
+                g_d["reset_time"] = rst_str
+                changed = True
+            if not has_5h_bucket:
+                if g_d.get("quota_5h") is not None or g_d.get("reset_time_5h") or g_d.get("warmup_active"):
+                    g_d["quota_5h"] = None
+                    g_d["reset_time_5h"] = ""
+                    g_d["warmup_active"] = False
+                    changed = True
+            else:
+                prev_g5h = g_d.get("quota_5h")
+                if prev_g5h is None or rem_val >= 0.999 or rem_val > float(prev_g5h):
+                    if prev_g5h != rem_val:
+                        g_d["quota_5h"] = rem_val
+                        changed = True
+                if rem_val >= 0.999 and (g_d.get("reset_time_5h") or g_d.get("warmup_active")):
+                    g_d["reset_time_5h"] = ""
+                    g_d["warmup_active"] = False
+                    changed = True
+        return changed
+
+    def _apply_gemini4_model_fallback(
+        self,
+        acc: Dict[str, Any],
+        g4_rem: float,
+        g4_rst: str,
+    ) -> bool:
+        """
+        当 Summary 未单独返回 gemini4-weekly 桶时，用模型级 Gemini 4 配额安全回填：
+        若 resetTime 属于 5H 窗口 (<= 6h)，严禁把 5H 残值或 5H 重置时间写入 gemini4.quota_weekly / reset_time_weekly。
+        """
+        rem_val = float(g4_rem)
+        rst_str = str(g4_rst or "").strip()
+        rst_ts = _parse_iso_to_epoch(rst_str)
+        now_ep = int(time.time())
+        has_5h_bucket = bool(acc.get("has_5h", True))
+        is_5h_win = bool(has_5h_bucket and rst_ts > 0 and (now_ep - 3600) <= rst_ts <= (now_ep + 6 * 3600))
+        g_d = acc.get("gemini") or {}
+        changed = False
+
+        g4_d = acc.get("gemini4")
+        if not isinstance(g4_d, dict):
+            g4_d = {}
+            acc["gemini4"] = g4_d
+            changed = True
+
+        if is_5h_win:
+            raw_g_wk = g_d.get("quota_weekly")
+            fallback_wk = float(raw_g_wk) if raw_g_wk is not None else 1.0
+            fallback_rst = str(g_d.get("reset_time_weekly") or "")
+            fb_rst_ts = _parse_iso_to_epoch(fallback_rst)
+            if fb_rst_ts > 0 and (now_ep - 3600) <= fb_rst_ts <= (now_ep + 6 * 3600):
+                fallback_rst = ""
+            if g4_d.get("quota_weekly") is None:
+                g4_d["quota_weekly"] = fallback_wk
+                changed = True
+            elif rem_val > float(g4_d["quota_weekly"]):
+                g4_d["quota_weekly"] = rem_val
+                changed = True
+            old_rw = str(g4_d.get("reset_time_weekly") or "")
+            old_rw_ts = _parse_iso_to_epoch(old_rw)
+            if old_rw_ts > 0 and (now_ep - 3600) <= old_rw_ts <= (now_ep + 6 * 3600):
+                g4_d["reset_time_weekly"] = fallback_rst
+                changed = True
+        else:
+            if g4_d.get("quota_weekly") != rem_val:
+                g4_d["quota_weekly"] = rem_val
+                changed = True
+            if rst_str and g4_d.get("reset_time_weekly") != rst_str:
+                g4_d["reset_time_weekly"] = rst_str
+                changed = True
+        return changed
+
     def _ensure_storage(self):
         os.makedirs(HUB_DIR, exist_ok=True)
         # 若主存储不存在或有效数据极小，优先执行多源容灾恢复
@@ -1064,6 +1187,9 @@ class HubEngine:
                 # 🚀【第一真源：本地原生 RetrieveUserQuotaSummary 直连】
                 # 100% 对齐 IDE "Models & Usage" 弹窗核心接口，读取物理隔离的 5 大配额分组
                 g4_from_ls_summary = False
+                ls_has_gemini_group = False
+                ls_has_gemini_5h = False
+                ls_pending_5h: Dict[str, Tuple[float, str]] = {}
                 try:
                     q_url = f"http://127.0.0.1:{http_port}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
                     q_req = urllib.request.Request(
@@ -1079,8 +1205,6 @@ class HubEngine:
                         q_res = json.loads(q_resp.read().decode("utf-8", errors="ignore"))
                         q_groups = q_res.get("response", {}).get("groups", [])
                         ls_seen_any_bucket = False
-                        ls_seen_5h_bucket = False
-                        ls_pending_5h: Dict[str, Tuple[float, str]] = {}
                         for grp in q_groups:
                             grp_name = grp.get("displayName", "")
                             is_g4_grp = ("gemini 4" in grp_name.lower() or "argon" in grp_name.lower())
@@ -1092,6 +1216,7 @@ class HubEngine:
                                     ls_seen_any_bucket = True
                                     val = float(rem)
                                     if bid == "gemini-weekly":
+                                        ls_has_gemini_group = True
                                         g_d = acc.setdefault("gemini", {})
                                         g_d["quota_weekly"] = val
                                         if rst:
@@ -1099,7 +1224,8 @@ class HubEngine:
                                             g_d["reset_time"] = str(rst)
                                         updated_any = True
                                     elif bid == "gemini-5h":
-                                        ls_seen_5h_bucket = True
+                                        ls_has_gemini_group = True
+                                        ls_has_gemini_5h = True
                                         ls_pending_5h["gemini"] = (val, str(rst or ""))
                                     elif bid == "3p-weekly":
                                         c_d = acc.setdefault("claude", {})
@@ -1118,37 +1244,52 @@ class HubEngine:
                                         g4_from_ls_summary = True
                                         updated_any = True
                         if ls_seen_any_bucket:
-                            acc["has_5h"] = ls_seen_5h_bucket
-                            if ls_seen_5h_bucket:
-                                if "gemini" in ls_pending_5h:
-                                    g_val, g_rst = ls_pending_5h["gemini"]
-                                    g_d = acc.setdefault("gemini", {})
-                                    g_d["quota_5h"] = g_val
-                                    self._record_5h_clock_state(email, "gemini", g_val, g_rst, g_d)
-                                if "claude" in ls_pending_5h:
-                                    c_val, c_rst = ls_pending_5h["claude"]
+                            if ls_has_gemini_group:
+                                acc["has_5h"] = ls_has_gemini_5h
+                                if ls_has_gemini_5h:
+                                    if "gemini" in ls_pending_5h:
+                                        g_val, g_rst = ls_pending_5h["gemini"]
+                                        g_d = acc.setdefault("gemini", {})
+                                        g_d["quota_5h"] = g_val
+                                        self._record_5h_clock_state(email, "gemini", g_val, g_rst, g_d)
+                                    if "claude" in ls_pending_5h:
+                                        c_val, c_rst = ls_pending_5h["claude"]
+                                        c_d = acc.setdefault("claude", {})
+                                        c_d["quota_5h"] = c_val
+                                        self._record_5h_clock_state(email, "claude", c_val, c_rst, c_d)
+                                else:
+                                    acc.setdefault("gemini", {})["quota_5h"] = None
+                                    acc["gemini"]["reset_time_5h"] = ""
+                                    acc["gemini"]["warmup_active"] = False
+                                    acc.setdefault("claude", {})["quota_5h"] = None
+                                    acc["claude"]["reset_time_5h"] = ""
+                                    acc["claude"]["warmup_active"] = False
+                            elif "claude" in ls_pending_5h:
+                                # 官方省略 Gemini Models 分组时绝不可误删 has_5h / gemini.quota_5h；仅同步 3p-5h
+                                c_val, c_rst = ls_pending_5h["claude"]
+                                if acc.get("has_5h") or c_rst:
+                                    acc["has_5h"] = True
                                     c_d = acc.setdefault("claude", {})
                                     c_d["quota_5h"] = c_val
                                     self._record_5h_clock_state(email, "claude", c_val, c_rst, c_d)
-                            else:
-                                acc.setdefault("gemini", {})["quota_5h"] = None
-                                acc["gemini"]["reset_time_5h"] = ""
-                                acc["gemini"]["warmup_active"] = False
-                                acc.setdefault("claude", {})["quota_5h"] = None
-                                acc["claude"]["reset_time_5h"] = ""
-                                acc["claude"]["warmup_active"] = False
                             updated_any = True
                 except Exception as qe:
                     logger.debug(f"本地 language_server RetrieveUserQuotaSummary 直连探测跳过: {qe}")
 
-                # 🎯【第二真源：GetUserStatus 提取可用模型矩阵与精确 Argon 判定】
+                # 🎯【第二真源：GetUserStatus 提取可用模型矩阵与 Gemini/HDY 实时 5H 兜底】
                 configs = u_status.get("cascadeModelConfigData", {}).get("clientModelConfigs", [])
                 if not configs:
                     continue
 
                 argon_found = None
                 argon_disabled = False
+                has_hydrogen = False
+                saw_disabled_claude = False
+                has_55 = False
+                has_46 = False
                 c_models = []
+                g_pairs: List[Tuple[float, str]] = []
+                g4_pairs: List[Tuple[float, str]] = []
                 for m in configs:
                     m_id = str(m.get("modelId") or "")
                     m_lbl = str(m.get("label") or "")
@@ -1159,38 +1300,120 @@ class HubEngine:
                     m_lbl_low = m_lbl.lower()
 
                     if "claude" in m_id_low:
-                        c_models.append(m_id)
+                        if "disabled" in m_id_low:
+                            saw_disabled_claude = True
+                        else:
+                            c_models.append(m_id)
+                            if "5-5" in m_id_low or "5.5" in m_id_low:
+                                has_55 = True
+                            elif "4-6" in m_id_low or "4.6" in m_id_low:
+                                has_46 = True
 
-                    # 严格聚焦 Argon 模型，彻底忽略内部未发布的 gemini-4-carbon-disabled 干扰！
-                    if "argon" in m_id_low or "argon" in m_lbl_low:
+                    is_g4_model = (
+                        "gemini-4" in m_id_low
+                        or "hydrogen" in m_id_low
+                        or "argon" in m_id_low
+                        or "carbon" in m_id_low
+                        or "argon" in m_lbl_low
+                        or "hydrogen" in m_lbl_low
+                    )
+                    if is_g4_model:
                         if "disabled" in m_id_low or rem is None:
-                            argon_disabled = True
-                        elif rem is not None and argon_found is None:
-                            argon_found = {
-                                "quota_weekly": float(rem),
-                                "reset_time_weekly": reset
-                            }
+                            if "argon" in m_id_low or "argon" in m_lbl_low:
+                                argon_disabled = True
+                        else:
+                            g4_pairs.append((float(rem), reset))
+                            if "hydrogen" in m_id_low or "hydrogen" in m_lbl_low:
+                                has_hydrogen = True
+                            if argon_found is None and ("argon" in m_id_low or "argon" in m_lbl_low):
+                                argon_found = {
+                                    "quota_weekly": float(rem),
+                                    "reset_time_weekly": reset
+                                }
 
-                ls_has_55 = any(("5-5" in cm or "5.5" in cm) for cm in c_models)
-                # 只有在 RetrieveUserQuotaSummary 未明确抓取到 Argon 时，才采用 GetUserStatus 进行兜底判定
+                    if "gemini" in m_id_low and "tab_" not in m_id_low and "disabled" not in m_id_low and rem is not None:
+                        g_pairs.append((float(rem), reset))
+
+                # 当 RetrieveUserQuotaSummary 省略 Gemini Models 分组时，从 clientModelConfigs 读取 gemini-* 实时分数更新 5H
+                if not ls_has_gemini_group and g_pairs:
+                    g_model_rem, g_model_rst = min(
+                        g_pairs,
+                        key=lambda p: (p[0], _parse_iso_to_epoch(p[1]) or 10**18),
+                    )
+                    g_rst_ts = _parse_iso_to_epoch(g_model_rst)
+                    now_ep = int(time.time())
+                    g_model_is_5h = bool(g_rst_ts > now_ep and (g_rst_ts - now_ep) <= 6 * 3600)
+                    has_5h_bucket = bool(
+                        acc.get("has_5h")
+                        or (ls_pending_5h.get("claude", (0, ""))[1])
+                        or g_model_is_5h
+                        or has_55
+                    )
+                    if acc.get("has_5h") != has_5h_bucket:
+                        acc["has_5h"] = has_5h_bucket
+                        updated_any = True
+                    if has_5h_bucket and "claude" in ls_pending_5h:
+                        c_val, c_rst = ls_pending_5h["claude"]
+                        c_d = acc.setdefault("claude", {})
+                        if c_d.get("quota_5h") != c_val:
+                            c_d["quota_5h"] = c_val
+                            updated_any = True
+                        self._record_5h_clock_state(email, "claude", c_val, c_rst, c_d)
+                    if self._apply_gemini_model_fallback(email, acc, g_model_rem, g_model_rst, has_5h_bucket):
+                        updated_any = True
+
+                # 只有在 RetrieveUserQuotaSummary 未明确抓取到 Gemini 4 时，才采用 GetUserStatus 进行兜底判定
                 if not g4_from_ls_summary:
-                    if (argon_disabled and argon_found is None) or (c_models and not ls_has_55 and argon_found is None):
+                    if (argon_disabled and argon_found is None and not has_hydrogen) or (c_models and not has_55 and argon_found is None and not has_hydrogen):
                         if acc.get("gemini4") is not None:
                             acc["gemini4"] = None
                             updated_any = True
                     elif argon_found is not None:
-                        # 发现有效 Argon 周配额，更新账号独立周额度
-                        prev_g4 = acc.get("gemini4")
-                        if prev_g4 != argon_found:
-                            acc["gemini4"] = argon_found
+                        if self._apply_gemini4_model_fallback(acc, argon_found["quota_weekly"], argon_found["reset_time_weekly"]):
+                            updated_any = True
+                    elif g4_pairs:
+                        g4_min_rem, g4_min_rst = min(
+                            g4_pairs,
+                            key=lambda p: (p[0], _parse_iso_to_epoch(p[1]) or 10**18),
+                        )
+                        if self._apply_gemini4_model_fallback(acc, g4_min_rem, g4_min_rst):
                             updated_any = True
 
-                if c_models:
-                    has_55 = any(("5-5" in cm or "5.5" in cm) for cm in c_models)
-                    new_ver = "5.5" if has_55 else "4.6"
-                    if acc.get("claude_models") != c_models or acc.get("claude_version") != new_ver:
+                if c_models or saw_disabled_claude:
+                    new_ver = "5.5" if (c_models and has_55) else ("4.6" if c_models else "hdy")
+                    is_c_disabled = bool(saw_disabled_claude and not c_models)
+                    new_hdy_only = bool(is_c_disabled and (has_hydrogen or g4_from_ls_summary or acc.get("has_5h")))
+                    if (
+                        acc.get("claude_models") != c_models
+                        or acc.get("claude_version") != new_ver
+                        or bool(acc.get("claude_disabled")) != is_c_disabled
+                        or bool(acc.get("hdy_only")) != new_hdy_only
+                    ):
                         acc["claude_models"] = c_models
                         acc["claude_version"] = new_ver
+                        acc["claude_disabled"] = is_c_disabled
+                        acc["hdy_only"] = new_hdy_only
+                        updated_any = True
+                    has_explicit_no_55 = bool(is_c_disabled) or (bool(c_models) and not has_55)
+                    new_has_neon = False if has_explicit_no_55 else (detect_account_has_neon(acc) or g4_from_ls_summary)
+                    if "has_neon" not in acc or bool(acc.get("has_neon")) != bool(new_has_neon):
+                        acc["has_neon"] = bool(new_has_neon)
+                        updated_any = True
+                    tier, tier_display, is_pro, _ = classify_account_tier(acc)
+                    g4_sup = bool(new_has_neon or has_hydrogen or g4_from_ls_summary or tier in ("PAID_PRO", "STUDENT_PRO"))
+                    if (
+                        acc.get("tier") != tier
+                        or acc.get("tier_display") != tier_display
+                        or bool(acc.get("pro")) != bool(is_pro)
+                        or bool(acc.get("gemini4_supported")) != g4_sup
+                    ):
+                        acc["tier"] = tier
+                        acc["tier_display"] = tier_display
+                        acc["pro"] = is_pro
+                        acc["gemini4_supported"] = g4_sup
+                        updated_any = True
+                    if not g4_sup and acc.get("gemini4") is not None:
+                        acc["gemini4"] = None
                         updated_any = True
             except Exception as e:
                 logger.debug(f"本地 language_server 状态同步跳过 ({jf}): {e}")
@@ -1481,34 +1704,57 @@ class HubEngine:
             logger.error(f"Google Token 刷新失败: {e}")
             return None
 
-    def fetch_live_quota(self, access_token: str, proxy_url: str = "") -> Tuple[Dict[str, float], Dict[str, str], Optional[str]]:
+    def fetch_live_quota(self, access_token: str, proxy_url: str = "", project: str = "aicode-consumers") -> Tuple[Dict[str, float], Dict[str, str], Optional[str]]:
         """
         拉取配额，返回: (quotas, resets, validation_url)
-        若触发 403 VALIDATION_REQUIRED，validation_url 会携带解封链接
+        若触发 403 VALIDATION_REQUIRED，validation_url 会携带解封链接；
+        兼容 FREE 账号在空请求体返回 403 SUBSCRIPTION_REQUIRED 时自动回退携带 {"project": "aicode-consumers"}。
         """
-        payload = json.dumps({"project": "aicode-consumers"}).encode("utf-8")
-        req = urllib.request.Request(
-            QUOTA_ENDPOINT,
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "Content-Type": "application/json",
-                "User-Agent": NATIVE_OAUTH_USER_AGENT,
-            },
-            method="POST",
-            data=payload
-        )
         ctx = ssl.create_default_context()
-        quotas: Dict[str, float] = {}
-        resets: Dict[str, str] = {}
-        try:
+
+        def _do_quota_req(proj_val: Optional[str]) -> Dict[str, Any]:
+            body_obj = {"project": proj_val} if proj_val else {}
+            payload = json.dumps(body_obj).encode("utf-8")
+            req = urllib.request.Request(
+                QUOTA_ENDPOINT,
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Content-Type": "application/json",
+                    "User-Agent": NATIVE_OAUTH_USER_AGENT,
+                },
+                method="POST",
+                data=payload,
+            )
             if proxy_url:
                 opener = build_account_opener(proxy_url, ctx)
                 resp_cm = opener.open(req, timeout=10)
             else:
                 resp_cm = urllib.request.urlopen(req, timeout=10, context=ctx)
             with resp_cm as resp:
-                body_str = _safe_decode_resp(resp.read())
-                data = json.loads(body_str)
+                return json.loads(_safe_decode_resp(resp.read()))
+
+        quotas: Dict[str, float] = {}
+        resets: Dict[str, str] = {}
+        proj_arg = str(project).strip() if project is not None else "aicode-consumers"
+        try:
+            try:
+                data = _do_quota_req(proj_arg or None)
+            except urllib.error.HTTPError as he:
+                body = _safe_decode_resp(he.read())
+                if he.code == 403 and "SUBSCRIPTION_REQUIRED" in body and proj_arg != "aicode-consumers":
+                    data = _do_quota_req("aicode-consumers")
+                else:
+                    logger.warning(f"获取官方配额 HTTP 异常 {he.code}: {body}")
+                    val_url = None
+                    if he.code == 403:
+                        try:
+                            err_j = json.loads(body)
+                            for det in err_j.get("error", {}).get("details", []):
+                                if det.get("reason") == "VALIDATION_REQUIRED":
+                                    val_url = det.get("metadata", {}).get("validation_url", "")
+                        except Exception:
+                            pass
+                    return {}, {}, val_url
             for group in data.get("groups", []):
                 grp_name = group.get("displayName", "")
                 is_g4_grp = ("gemini 4" in grp_name.lower() or "gemini-4" in grp_name.lower() or "argon" in grp_name.lower())
@@ -1556,7 +1802,7 @@ class HubEngine:
                 "User-Agent": NATIVE_OAUTH_USER_AGENT
             },
             method="POST",
-            data=b"{}"
+            data=json.dumps({"project": "aicode-consumers"}).encode("utf-8")
         )
         ctx = ssl.create_default_context()
         result: Dict[str, Any] = {
@@ -1602,12 +1848,9 @@ class HubEngine:
                             elif "4-6" in ml or "4.6" in ml:
                                 has_46 = True
 
-            g_rems: List[float] = []
-            g_rsts: List[str] = []
-            g4_rems: List[float] = []
-            g4_rsts: List[str] = []
-            c_rems: List[float] = []
-            c_rsts: List[str] = []
+            g_pairs: List[Tuple[float, str]] = []
+            g4_pairs: List[Tuple[float, str]] = []
+            c_pairs: List[Tuple[float, str]] = []
 
             for m_id, m_obj in models_dict.items():
                 if not isinstance(m_obj, dict):
@@ -1627,20 +1870,14 @@ class HubEngine:
                         elif "4-6" in ml or "4.6" in ml:
                             has_46 = True
                     if rem_raw is not None:
-                        c_rems.append(float(rem_raw))
-                        if rst_raw:
-                            c_rsts.append(rst_raw)
-                elif "gemini" in ml and "tab_" not in ml:
+                        c_pairs.append((float(rem_raw), rst_raw))
+                elif "gemini" in ml and "tab_" not in ml and "disabled" not in ml:
                     if "gemini-4" in ml or "hydrogen" in ml or "argon" in ml or "carbon" in ml:
                         if rem_raw is not None:
                             result["has_hydrogen"] = True
-                            g4_rems.append(float(rem_raw))
-                            if rst_raw:
-                                g4_rsts.append(rst_raw)
+                            g4_pairs.append((float(rem_raw), rst_raw))
                     if rem_raw is not None:
-                        g_rems.append(float(rem_raw))
-                        if rst_raw:
-                            g_rsts.append(rst_raw)
+                        g_pairs.append((float(rem_raw), rst_raw))
 
             if c_models:
                 ver = "5.5" if has_55 else ("4.6" if has_46 else "4.6")
@@ -1653,15 +1890,18 @@ class HubEngine:
             result["claude_version"] = ver
             result["claude_models"] = c_models
             result["claude_disabled"] = bool(saw_disabled_claude and not c_models)
-            if g_rems:
-                result["gemini_rem"] = min(g_rems)
-                result["gemini_rst"] = min(g_rsts) if g_rsts else ""
-            if g4_rems:
-                result["gemini4_rem"] = min(g4_rems)
-                result["gemini4_rst"] = min(g4_rsts) if g4_rsts else ""
-            if c_rems:
-                result["claude_rem"] = min(c_rems)
-                result["claude_rst"] = min(c_rsts) if c_rsts else ""
+            if g_pairs:
+                g_rem, g_rst = min(g_pairs, key=lambda p: (p[0], _parse_iso_to_epoch(p[1]) or 10**18))
+                result["gemini_rem"] = g_rem
+                result["gemini_rst"] = g_rst
+            if g4_pairs:
+                g4_rem, g4_rst = min(g4_pairs, key=lambda p: (p[0], _parse_iso_to_epoch(p[1]) or 10**18))
+                result["gemini4_rem"] = g4_rem
+                result["gemini4_rst"] = g4_rst
+            if c_pairs:
+                c_rem, c_rst = min(c_pairs, key=lambda p: (p[0], _parse_iso_to_epoch(p[1]) or 10**18))
+                result["claude_rem"] = c_rem
+                result["claude_rst"] = c_rst
             return result
         except Exception as e:
             logger.debug(f"探测模型矩阵失败: {e}")
@@ -1984,30 +2224,10 @@ class HubEngine:
                     acc["gemini"]["reset_time_5h"] = ""
                     acc["gemini"]["warmup_active"] = False
             elif g_model_rem is not None:
-                # Google retrieveUserQuotaSummary 省略 Gemini 分组时，直接以 fetchAvailableModels 实时分数对齐真额度（消除恢复后滞留旧残值）
-                acc["gemini"]["quota_weekly"] = float(g_model_rem)
-                if g_model_is_5h:
-                    acc["gemini"]["quota_5h"] = float(g_model_rem)
-                    self._record_5h_clock_state(
-                        email, "gemini", float(g_model_rem), g_model_rst, acc["gemini"], sched_entry=sched_entry
-                    )
-                    acc["gemini"]["reset_time_weekly"] = ""
-                    acc["gemini"]["reset_time"] = ""
-                else:
-                    if g_model_rst:
-                        acc["gemini"]["reset_time_weekly"] = g_model_rst
-                        acc["gemini"]["reset_time"] = g_model_rst
-                    if not has_5h_bucket:
-                        acc["gemini"]["quota_5h"] = None
-                        acc["gemini"]["reset_time_5h"] = ""
-                        acc["gemini"]["warmup_active"] = False
-                    else:
-                        prev_g5h = acc["gemini"].get("quota_5h")
-                        if prev_g5h is None or float(g_model_rem) >= 0.999 or float(g_model_rem) > float(prev_g5h):
-                            acc["gemini"]["quota_5h"] = float(g_model_rem)
-                        if float(g_model_rem) >= 0.999:
-                            acc["gemini"]["reset_time_5h"] = ""
-                            acc["gemini"]["warmup_active"] = False
+                # Google retrieveUserQuotaSummary 省略 Gemini 分组时，通过受控回填仅更新 5H 或周额度，绝不以 5H 残值压低真实周配额
+                self._apply_gemini_model_fallback(
+                    email, acc, float(g_model_rem), g_model_rst, has_5h_bucket, sched_entry=sched_entry
+                )
 
             if "3p-weekly" in quotas:
                 acc["claude"]["quota_weekly"] = quotas["3p-weekly"]
@@ -2031,18 +2251,19 @@ class HubEngine:
                 if not has_5h_bucket:
                     acc["claude"]["warmup_active"] = False
 
-            # Gemini 4 周配额专属提取 (优先 retrieveUserQuotaSummary，省略时回落 fetchAvailableModels 实时 Gemini 4 配额)
+            # Gemini 4 周配额专属提取 (优先 retrieveUserQuotaSummary，省略时安全回落 fetchAvailableModels，绝不以 5H 残值覆写周额度)
             g4_weekly_quota = quotas.get("gemini4-weekly")
             g4_weekly_reset = resets.get("gemini4-weekly", "")
-            if g4_weekly_quota is None and model_meta.get("ok") and model_meta.get("gemini4_rem") is not None:
-                g4_weekly_quota = float(model_meta["gemini4_rem"])
-                g4_weekly_reset = str(model_meta.get("gemini4_rst") or "")
             if g4_weekly_quota is not None:
                 if "gemini4" not in acc or not isinstance(acc.get("gemini4"), dict):
                     acc["gemini4"] = {}
                 acc["gemini4"]["quota_weekly"] = g4_weekly_quota
                 if g4_weekly_reset:
                     acc["gemini4"]["reset_time_weekly"] = g4_weekly_reset
+            elif model_meta.get("ok") and model_meta.get("gemini4_rem") is not None:
+                self._apply_gemini4_model_fallback(
+                    acc, float(model_meta["gemini4_rem"]), str(model_meta.get("gemini4_rst") or "")
+                )
 
         # 3. 更新模型矩阵与四档/仅 HDY 天蓝分层判定
         try:
@@ -2505,7 +2726,7 @@ def render_tier_badge_html(tier: str, tier_display: str, has_neon: bool = False,
         else:
             tip = f"{tier_display}（无 Opus 5.5，仅 Claude 4.6 + 5H/周双限，归入天蓝色 PRO 组；点击切换来源类别）"
         return f'<span class="badge font-mono" style="background:#E0F2FE;color:#0369A1;border:2px solid #0284C7;padding:1px 6px;font-weight:900;{cursor_css}" title="{tip}"{click_attr}>{tier_display}</span>'
-    return f'<span class="badge font-mono" style="background:#F3F4F6;color:#4B5563;border:2px solid #9CA3AF;padding:1px 6px;font-weight:700;" title="FREE 免费账号：仅周限制（无 5H 滑动限制）">{tier_display}</span>'
+    return f'<span class="badge font-mono" style="background:#F3F4F6;color:#4B5563;border:2px solid #9CA3AF;padding:1px 6px;font-weight:700;" title="FREE 免费账号：仅周限制（无 5H 滑动限制）；Google 家庭组不继承 AI Pro 开发者配额，且高峰期 FREE 账号请求 HDY 易遇 503/429 拥堵，建议切往 PRO 池">{tier_display}</span>'
 
 
 def render_quota_cell(h5_pct: Optional[float], weekly_pct: float, reset_5h_info: str = "", reset_weekly_info: str = "", model_type: str = "gemini", claude_ver: str = "", has_5h: bool = True, claude_disabled: bool = False) -> str:

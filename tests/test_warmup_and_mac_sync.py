@@ -857,6 +857,298 @@ class TestWarmupAndMacSync(unittest.TestCase):
             self.assertAlmostEqual(acc["claude"]["quota_5h"], 0.99)
             self.assertEqual(acc["claude_version"], "5.5")
 
+    def test_v445_5h_fallback_never_clobbers_weekly_quota_or_reset(self):
+        """v4.4.5 fetchAvailableModels 返回 5H 窗口 (<=6h) 时仅更新 quota_5h，严禁压低覆写 quota_weekly 或清空 reset_time_weekly"""
+        from datetime import datetime, timedelta, timezone
+        from hub.server import HubEngine
+
+        class _FakeResp:
+            def __init__(self, payload: dict):
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return self._raw
+
+        now = datetime.now(timezone.utc)
+        rst_5h = (now + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rst_wk = (now + timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        with tempfile.TemporaryDirectory() as td:
+            with patch.object(HubEngine, "_ensure_storage", lambda self: None):
+                eng = HubEngine()
+            em = "dunova888@example.com"
+            acc = {
+                "id": "acc-d888",
+                "email": em,
+                "tier": "STUDENT_PRO",
+                "has_5h": True,
+                "claude_version": "5.5",
+                "refresh_token": "rt-dummy",
+                "gemini": {
+                    "quota_5h": 0.12,
+                    "quota_weekly": 0.495,
+                    "reset_time_weekly": rst_wk,
+                    "reset_time": rst_wk,
+                },
+                "gemini4": {
+                    "quota_weekly": 0.495,
+                    "reset_time_weekly": rst_wk,
+                },
+                "claude": {"quota_5h": 0.99, "quota_weekly": 0.99, "reset_time_weekly": rst_wk},
+            }
+            fake_models = {
+                "models": {
+                    "gemini-3-flash": {
+                        "quotaInfo": {"remainingFraction": 0.017279267, "resetTime": rst_5h}
+                    },
+                    "gemini-4-hydrogen-sonar": {
+                        "quotaInfo": {"remainingFraction": 0.017279267, "resetTime": rst_5h}
+                    },
+                    "claude-opus-5-5-high": {
+                        "quotaInfo": {"remainingFraction": 1.0, "resetTime": rst_5h}
+                    },
+                }
+            }
+            with patch("hub.server.HUB_DIR", td), \
+                 patch.object(eng, "ensure_fresh_token", return_value=("at-valid", False)), \
+                 patch.object(eng, "fetch_live_quota", return_value=({"3p-5h": 0.999, "3p-weekly": 0.999}, {"3p-5h": rst_5h, "3p-weekly": rst_wk}, None)), \
+                 patch.object(eng, "_sync_antigravity_tools_cache", lambda *a, **kw: None), \
+                 patch("urllib.request.urlopen", return_value=_FakeResp(fake_models)):
+                ok = eng.refresh_single_account_quota(em, acc, probe_meta=True)
+            self.assertTrue(ok)
+            self.assertAlmostEqual(acc["gemini"]["quota_5h"], 0.017279267, places=6)
+            self.assertEqual(acc["gemini"]["reset_time_5h"], rst_5h)
+            self.assertAlmostEqual(acc["gemini"]["quota_weekly"], 0.495, places=4)
+            self.assertEqual(acc["gemini"]["reset_time_weekly"], rst_wk)
+            self.assertEqual(acc["gemini"]["reset_time"], rst_wk)
+            self.assertAlmostEqual(acc["gemini4"]["quota_weekly"], 0.495, places=4)
+            self.assertEqual(acc["gemini4"]["reset_time_weekly"], rst_wk)
+
+    def test_v445_ls_sync_omitted_gemini_group_and_disabled_claude_filter(self):
+        """v4.4.5 LS 同步：省略 Gemini 分组时从 GetUserStatus 更新 5H 且不擦除 has_5h，并过滤 *-disabled 且识别 hydrogen"""
+        from datetime import datetime, timedelta, timezone
+        from hub.server import HubEngine
+
+        class _FakeResp:
+            def __init__(self, payload: dict):
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return self._raw
+
+        now = datetime.now(timezone.utc)
+        rst_5h = (now + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rst_wk = (now + timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        with patch.object(HubEngine, "_ensure_storage", lambda self: None):
+            eng = HubEngine()
+
+        # Case A: PRO 账号被官方省略 Gemini Models 分组
+        em_pro = "pro7@example.com"
+        hub_pro = {
+            "active_email": em_pro,
+            "accounts": {
+                em_pro: {
+                    "email": em_pro,
+                    "tier": "STUDENT_PRO",
+                    "has_5h": True,
+                    "gemini": {"quota_5h": 0.60, "quota_weekly": 0.495, "reset_time_weekly": rst_wk, "reset_time": rst_wk},
+                    "gemini4": {"quota_weekly": 0.495, "reset_time_weekly": rst_wk},
+                    "claude": {"quota_5h": 0.99, "quota_weekly": 0.99, "reset_time_weekly": rst_wk},
+                }
+            },
+        }
+        us_pro = {
+            "userStatus": {
+                "email": em_pro,
+                "cascadeModelConfigData": {
+                    "clientModelConfigs": [
+                        {"modelId": "gemini-3-flash", "label": "Gemini 3 Flash", "quotaInfo": {"remainingFraction": 0.017, "resetTime": rst_5h}},
+                        {"modelId": "gemini-4-hydrogen-sonar", "label": "Gemini 4 Hydrogen", "quotaInfo": {"remainingFraction": 0.017, "resetTime": rst_5h}},
+                        {"modelId": "claude-opus-5-5-high", "label": "Claude Opus 5.5", "quotaInfo": {"remainingFraction": 0.99, "resetTime": rst_5h}},
+                    ]
+                },
+            }
+        }
+        qs_pro = {
+            "response": {
+                "groups": [
+                    {
+                        "displayName": "Claude and GPT models",
+                        "buckets": [
+                            {"bucketId": "3p-weekly", "remainingFraction": 0.99, "resetTime": rst_wk},
+                            {"bucketId": "3p-5h", "remainingFraction": 0.99, "resetTime": rst_5h},
+                        ],
+                    }
+                ]
+            }
+        }
+        with patch("glob.glob", return_value=["/fake/daemon/hub.json"]), \
+             patch("builtins.open", unittest.mock.mock_open(read_data=json.dumps({"pid": 123, "httpPort": 33563, "csrfToken": "tok"}))), \
+             patch("os.kill"), \
+             patch("urllib.request.urlopen", side_effect=[_FakeResp(us_pro), _FakeResp(qs_pro)]):
+            updated = eng.sync_from_local_language_server(hub_pro)
+        self.assertTrue(updated)
+        acc_p = hub_pro["accounts"][em_pro]
+        self.assertTrue(acc_p["has_5h"])
+        self.assertAlmostEqual(acc_p["gemini"]["quota_5h"], 0.017, places=4)
+        self.assertAlmostEqual(acc_p["gemini"]["quota_weekly"], 0.495, places=4)
+        self.assertEqual(acc_p["gemini"]["reset_time_weekly"], rst_wk)
+        self.assertAlmostEqual(acc_p["gemini4"]["quota_weekly"], 0.495, places=4)
+        self.assertEqual(acc_p["gemini4"]["reset_time_weekly"], rst_wk)
+
+        # Case B: 仅 HDY 账号 (claude-*-5-5-disabled) 不得把 disabled 模型放进 claude_models
+        em_hdy = "cakeai88@example.com"
+        hub_hdy = {
+            "active_email": em_hdy,
+            "accounts": {
+                em_hdy: {
+                    "email": em_hdy,
+                    "tier": "FREE_PRO",
+                    "has_5h": True,
+                    "gemini": {"quota_5h": 0.80, "quota_weekly": 0.90, "reset_time_weekly": rst_wk},
+                    "claude": {"quota_5h": 1.0, "quota_weekly": 1.0},
+                }
+            },
+        }
+        us_hdy = {
+            "userStatus": {
+                "email": em_hdy,
+                "cascadeModelConfigData": {
+                    "clientModelConfigs": [
+                        {"modelId": "gemini-4-hydrogen-high", "label": "Gemini 4 Hydrogen (High)", "quotaInfo": {"remainingFraction": 0.45, "resetTime": rst_5h}},
+                        {"modelId": "claude-opus-5-5-disabled", "label": "Claude Opus 5.5", "quotaInfo": {}},
+                        {"modelId": "claude-sonnet-5-5-disabled", "label": "Claude Sonnet 5.5", "quotaInfo": {}},
+                    ]
+                },
+            }
+        }
+        qs_hdy = {
+            "response": {
+                "groups": [
+                    {
+                        "displayName": "Gemini Models",
+                        "buckets": [
+                            {"bucketId": "gemini-weekly", "remainingFraction": 0.83, "resetTime": rst_wk},
+                            {"bucketId": "gemini-5h", "remainingFraction": 0.50, "resetTime": rst_5h},
+                        ],
+                    }
+                ]
+            }
+        }
+        with patch("glob.glob", return_value=["/fake/daemon/hub.json"]), \
+             patch("builtins.open", unittest.mock.mock_open(read_data=json.dumps({"pid": 123, "httpPort": 33563, "csrfToken": "tok"}))), \
+             patch("os.kill"), \
+             patch("urllib.request.urlopen", side_effect=[_FakeResp(us_hdy), _FakeResp(qs_hdy)]):
+            updated_hdy = eng.sync_from_local_language_server(hub_hdy)
+        self.assertTrue(updated_hdy)
+        acc_h = hub_hdy["accounts"][em_hdy]
+        self.assertEqual(acc_h["claude_models"], [])
+        self.assertEqual(acc_h["claude_version"], "hdy")
+        self.assertTrue(acc_h["claude_disabled"])
+        self.assertTrue(acc_h["hdy_only"])
+        self.assertFalse(acc_h["has_neon"])
+        self.assertEqual(acc_h["tier_display"], "仅 HDY")
+
+    def test_v445_fetch_live_quota_403_subscription_required_fallback(self):
+        """v4.4.5 当空/自定义 project 返回 403 SUBSCRIPTION_REQUIRED 时，自动回退携带 aicode-consumers 并成功解析"""
+        import urllib.error
+        from io import BytesIO
+        from hub.server import HubEngine
+
+        class _OkResp:
+            def __init__(self, payload: dict):
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return self._raw
+
+        with patch.object(HubEngine, "_ensure_storage", lambda self: None):
+            eng = HubEngine()
+
+        seen_bodies = []
+
+        def fake_urlopen(req, timeout=10, context=None):
+            body = json.loads(req.data.decode("utf-8"))
+            seen_bodies.append(body)
+            if not body.get("project"):
+                err_payload = b'{"error":{"code":403,"message":"SUBSCRIPTION_REQUIRED","details":[{"reason":"SUBSCRIPTION_REQUIRED"}]}}'
+                raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, BytesIO(err_payload))
+            return _OkResp({
+                "groups": [
+                    {
+                        "displayName": "Gemini Models",
+                        "buckets": [{"bucketId": "gemini-weekly", "remainingFraction": 0.99}],
+                    }
+                ]
+            })
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            quotas, resets, val_url = eng.fetch_live_quota("at_free", project="")
+        self.assertIsNone(val_url)
+        self.assertAlmostEqual(quotas["gemini-weekly"], 0.99)
+        self.assertEqual(len(seen_bodies), 2)
+        self.assertEqual(seen_bodies[0], {})
+        self.assertEqual(seen_bodies[1], {"project": "aicode-consumers"})
+
+    def test_v445_fallback_edge_cases_zero_weekly_free_last_6h_and_just_expired_5h(self):
+        """v4.4.5 边界守护: 0.0 周额度不被 falsy-or 变成 1.0、FREE 临近周重置不写 5H、刚过点 5H 不覆写周额度"""
+        from datetime import datetime, timedelta, timezone
+        from hub.server import HubEngine
+
+        with patch.object(HubEngine, "_ensure_storage", lambda self: None):
+            eng = HubEngine()
+
+        now = datetime.now(timezone.utc)
+        rst_5h = (now + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rst_5h_just_past = (now - timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rst_wk = (now + timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        # 1. gemini.quota_weekly == 0.0 时，gemini4 回退不得将其 falsy-or 成 1.0
+        acc_zero = {
+            "has_5h": True,
+            "gemini": {"quota_5h": 0.0, "quota_weekly": 0.0, "reset_time_weekly": rst_wk},
+            "gemini4": None,
+        }
+        eng._apply_gemini4_model_fallback(acc_zero, 0.0, rst_5h)
+        self.assertAlmostEqual(acc_zero["gemini4"]["quota_weekly"], 0.0)
+
+        # 2. FREE 账号 (has_5h=False) 周重置仅剩 2 小时时，绝不能写入 quota_5h
+        acc_free = {
+            "has_5h": False,
+            "gemini": {"quota_5h": None, "quota_weekly": 0.80, "reset_time_weekly": rst_5h},
+        }
+        eng._apply_gemini_model_fallback("free@example.com", acc_free, 0.75, rst_5h, has_5h_bucket=False)
+        self.assertIsNone(acc_free["gemini"]["quota_5h"])
+        self.assertAlmostEqual(acc_free["gemini"]["quota_weekly"], 0.75)
+
+        # 3. PRO 账号 5H 重置时间刚过期 60s（服务端尚未清零）时，不得误判周窗口压低 quota_weekly
+        acc_skew = {
+            "has_5h": True,
+            "gemini": {"quota_5h": 0.02, "quota_weekly": 0.65, "reset_time_weekly": rst_wk, "reset_time": rst_wk},
+        }
+        eng._apply_gemini_model_fallback("pro@example.com", acc_skew, 0.02, rst_5h_just_past, has_5h_bucket=True)
+        self.assertAlmostEqual(acc_skew["gemini"]["quota_weekly"], 0.65)
+        self.assertEqual(acc_skew["gemini"]["reset_time_weekly"], rst_wk)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

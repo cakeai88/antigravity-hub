@@ -777,13 +777,13 @@ class AntigravityPhysicalManager:
 
             for m_id, m_obj in models.items():
                 m_id_low = m_id.lower()
-                if "claude" in m_id_low:
+                if "claude" in m_id_low and "disabled" not in m_id_low:
                     c_models.append(m_id)
                     if "5-5" in m_id_low or "5.5" in m_id_low:
                         has_55 = True
                     elif "4-6" in m_id_low or "4.6" in m_id_low:
                         has_46 = True
-                if "gemini-4" in m_id_low or "argon" in m_id_low:
+                if ("gemini-4" in m_id_low or "hydrogen" in m_id_low or "argon" in m_id_low) and "disabled" not in m_id_low:
                     qi = m_obj.get("quotaInfo", {})
                     if qi and qi.get("remainingFraction") is not None:
                         g4_info = {

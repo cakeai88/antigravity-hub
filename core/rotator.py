@@ -38,7 +38,13 @@ SWEEP_MIN_5H = 0.15             # 扫尾清零所需最低 5H (>= 15%)，确保�
 HEALTHY_5H_MIN = 0.015          # >= 1.5% 避免残丝 5H 抢占健康候选
 
 _LOG_429_RE = re.compile(
-    r"(?:transport error \(ResourceExhausted,\s*HTTP\s*429\)|RESOURCE_EXHAUSTED\s*\(code\s*429\)|HTTP\s*429.*?(?:quota|exhausted))",
+    r"(?:"
+    r"transport error \(ResourceExhausted,\s*HTTP\s*429\)"
+    r"|RESOURCE_EXHAUSTED"
+    r"|code\s*=\s*ResourceExhausted"
+    r"|\bHTTP\s*429\b.*?(?:quota|exhausted|capacity)"
+    r"|exhausted your capacity"
+    r")",
     re.I,
 )
 
@@ -608,6 +614,7 @@ class AntigravityQuotaRotator:
         now_ts = time.time()
         if ENGINE is not None:
             ls_synced = ENGINE.sync_from_local_language_server(hub_data)
+            saved_sync = False
             poll_gap = 60.0 if (ls_synced or not bg_usage_polling) else 15.0
             if now_ts - self.last_full_refresh_ts >= poll_gap:
                 active_acc = accounts[active_email]
@@ -615,11 +622,15 @@ class AntigravityQuotaRotator:
                     ok_ref = ENGINE.refresh_single_account_quota(active_email, active_acc)
                     if ok_ref:
                         ENGINE.save_accounts(hub_data)
+                        saved_sync = True
                 else:
                     _, was_ref = ENGINE.ensure_fresh_token(active_acc)
                     if was_ref:
                         ENGINE.save_accounts(hub_data)
+                        saved_sync = True
                 self.last_full_refresh_ts = now_ts
+            if ls_synced and not saved_sync:
+                ENGINE.save_accounts(hub_data)
         else:
             active_acc = accounts[active_email]
             at, was_ref = self.switcher.ensure_fresh_token(active_acc)
