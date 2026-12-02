@@ -1225,6 +1225,8 @@ class AntigravityPhysicalManager:
             return []
         pending = []
         for bkt in self._buckets_for_warmup_mode(warmup_mode, model_override=model_override):
+            if bkt == "claude" and (acc.get("claude_disabled") or acc.get("hdy_only")):
+                continue
             bkt_dict = acc.get(bkt) or {}
             w_q = _safe_float(bkt_dict.get("quota_weekly", 1.0), 1.0)
             if w_q < 0.01:

@@ -264,8 +264,9 @@ class TestRecoveryPrecision(unittest.TestCase):
         with patch.object(AntigravitySessionRecoveryManager, "pre_switch_snapshot", return_value=[]):
             with patch.object(AntigravitySessionRecoveryManager, "batch_recover_all_working_sessions", return_value=0) as mock_batch:
                 with patch.object(mgr, "write_to_linux_secret", return_value=True):
-                    with patch.object(mgr, "sync_local_credentials"):
-                        ok, _ = mgr.switch_account(email, force_hot_switch=False, inject_recovery=True)
+                    with patch.object(mgr, "write_to_macos_keychain", return_value=True):
+                        with patch.object(mgr, "sync_local_credentials"):
+                            ok, _ = mgr.switch_account(email, force_hot_switch=False, inject_recovery=True)
         self.assertTrue(ok)
         mock_batch.assert_called_once()
         self.assertEqual(mock_batch.call_args.kwargs.get("preloaded_sessions"), [])

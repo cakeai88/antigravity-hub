@@ -771,6 +771,92 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertGreaterEqual(sched_after[em]["next_warmup_ts"], now_before + 72000)
         self.assertEqual(sched_after[em]["status"], "rate_limited_cooldown")
 
+    def test_v444_hdy_only_claude_disabled_sky_blue_tier(self):
+        """v4.4.4 仅 HDY (claude-*-5-5-disabled) 必须分类为 仅 HDY + 天蓝(#E0F2FE)，不得标黄且禁 Claude 预热"""
+        from hub.server import classify_account_tier, detect_account_has_neon, render_tier_badge_html
+        from core.rotator import _is_paid_pro_account
+        from core.switcher import AntigravityPhysicalManager
+
+        hdy_acc = {
+            "email": "hdyonly@example.com",
+            "tier": "FREE_PRO",
+            "has_5h": True,
+            "claude_models": ["claude-opus-5-5-disabled", "claude-sonnet-5-5-disabled"],
+            "claude_disabled": True,
+            "hdy_only": True,
+            "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0},
+            "claude": {"quota_5h": 0.99, "quota_weekly": 0.99},
+        }
+        self.assertEqual(classify_account_tier(hdy_acc)[:2], ("FREE_PRO", "仅 HDY"))
+        self.assertFalse(detect_account_has_neon(hdy_acc))
+        self.assertFalse(_is_paid_pro_account(hdy_acc))
+
+        badge_html = render_tier_badge_html("FREE_PRO", "仅 HDY", has_neon=False, email="hdyonly@example.com")
+        self.assertIn("#E0F2FE", badge_html)
+        self.assertNotIn("#FEF3C7", badge_html)
+        self.assertIn("仅 HDY", badge_html)
+
+        with tempfile.TemporaryDirectory() as td:
+            mgr = AntigravityPhysicalManager(data_dir=td)
+            pending = mgr._account_pending_warmup_buckets(hdy_acc, {}, int(time.time()), warmup_mode="dual")
+            self.assertNotIn("claude", pending)
+
+    def test_v444_fetch_available_models_quota_fallback(self):
+        """v4.4.4 当 retrieveUserQuotaSummary 省略 Gemini 分组时，通过 fetchAvailableModels 回退更新恢复后真实额度"""
+        from hub.server import HubEngine
+
+        class _FakeResp:
+            def __init__(self, payload: dict):
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return self._raw
+
+        with tempfile.TemporaryDirectory() as td:
+            with patch.object(HubEngine, "_ensure_storage", lambda self: None):
+                eng = HubEngine()
+            em = "restored@example.com"
+            acc = {
+                "id": "acc-restored",
+                "email": em,
+                "tier": "FREE_PRO",
+                "has_5h": True,
+                "claude_version": "5.5",
+                "refresh_token": "rt-dummy",
+                "gemini": {"quota_5h": 0.02, "quota_weekly": 0.03},
+                "claude": {"quota_5h": 0.50, "quota_weekly": 0.50},
+            }
+            fake_models = {
+                "models": {
+                    "gemini-4-hydrogen-sonar": {
+                        "quotaInfo": {"remainingFraction": 1.0, "resetTime": "2026-12-03T00:00:00Z"}
+                    },
+                    "gemini-2.5-pro": {
+                        "quotaInfo": {"remainingFraction": 1.0, "resetTime": "2026-12-03T00:00:00Z"}
+                    },
+                    "claude-opus-5-5": {
+                        "quotaInfo": {"remainingFraction": 0.99, "resetTime": "2026-12-03T00:00:00Z"}
+                    },
+                }
+            }
+            with patch("hub.server.HUB_DIR", td), \
+                 patch.object(eng, "ensure_fresh_token", return_value=("at-valid", False)), \
+                 patch.object(eng, "fetch_live_quota", return_value=({"3p-5h": 0.99, "3p-weekly": 0.99}, {"3p-5h": "2026-12-03T00:00:00Z"}, None)), \
+                 patch.object(eng, "_sync_antigravity_tools_cache", lambda *a, **kw: None), \
+                 patch("urllib.request.urlopen", return_value=_FakeResp(fake_models)):
+                ok = eng.refresh_single_account_quota(em, acc, probe_meta=True)
+            self.assertTrue(ok)
+            self.assertAlmostEqual(acc["gemini"]["quota_5h"], 1.0)
+            self.assertAlmostEqual(acc["gemini"]["quota_weekly"], 1.0)
+            self.assertAlmostEqual(acc["claude"]["quota_5h"], 0.99)
+            self.assertEqual(acc["claude_version"], "5.5")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -150,17 +150,20 @@ def _parse_reset_ts(raw_iso: Any, now_ts: Optional[float] = None) -> float:
 
 
 def _has_explicit_no_opus55(acc: Dict[str, Any]) -> bool:
-    """账号已实测返回模型清单且明确仅有 Claude 4.6（不具备 Opus/Sonnet 5.5 权限）"""
+    """账号已实测返回模型清单且明确仅有 Claude 4.6 或 Claude 已禁用（不具备 Opus/Sonnet 5.5 权限）"""
     if not isinstance(acc, dict):
         return False
-    c_mods = acc.get("claude_models") or []
+    if acc.get("claude_disabled") or acc.get("hdy_only"):
+        return True
+    c_mods = [m for m in (acc.get("claude_models") or []) if "disabled" not in str(m).lower()]
     if c_mods:
         return not any(("5-5" in str(m) or "5.5" in str(m)) for m in c_mods)
-    return str(acc.get("claude_version") or "").strip() == "4.6"
+    ver = str(acc.get("claude_version") or "").strip().lower()
+    return ver in ("4.6", "hdy", "disabled")
 
 
 def _is_paid_pro_account(acc: Dict[str, Any]) -> bool:
-    """判断账号是否为黄金满血 PRO 账号（能用 Opus/Sonnet 5.5：涵盖满血付费 PRO、学生 PRO、满血免费 PRO；明确仅 4.6 的账号排除）"""
+    """判断账号是否为黄金满血 PRO 账号（能用 Opus/Sonnet 5.5：涵盖满血付费 PRO、学生 PRO、满血免费 PRO；明确仅 4.6 或仅 HDY 的账号排除）"""
     if not isinstance(acc, dict):
         return False
     if _has_explicit_no_opus55(acc):
@@ -184,7 +187,7 @@ def _is_paid_pro_account(acc: Dict[str, Any]) -> bool:
         has_5h = (g_q5h is not None) or (c_q5h is not None)
     if not has_5h:
         return False
-    c_mods = acc.get("claude_models") or []
+    c_mods = [m for m in (acc.get("claude_models") or []) if "disabled" not in str(m).lower()]
     if c_mods:
         has_55 = any(("5-5" in str(m) or "5.5" in str(m) or "neon" in str(m).lower()) for m in c_mods)
     else:

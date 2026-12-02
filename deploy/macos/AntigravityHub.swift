@@ -50,15 +50,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     }
 
     private func setupWindow() {
-        let rect = NSRect(x: 0, y: 0, width: 920, height: 760)
+        let compactSize = NSSize(width: 820, height: 804)
+        let rect = NSRect(origin: .zero, size: compactSize)
         window = NSWindow(
             contentRect: rect,
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
         window.title = "Antigravity Hub"
-        window.minSize = NSSize(width: 720, height: 560)
+        window.collectionBehavior = [.fullScreenNone]
+        window.standardWindowButton(.zoomButton)?.isEnabled = false
+        window.contentMinSize = compactSize
+        window.contentMaxSize = compactSize
+        window.setContentSize(compactSize)
         window.center()
 
         let config = WKWebViewConfiguration()
