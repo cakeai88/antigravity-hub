@@ -31,6 +31,17 @@ import datetime
 import platform
 from typing import Dict, Any, List, Optional, Tuple
 
+from core.warmup_guard import (
+    WarmupDedupGuard,
+    build_warmup_payload,
+    classify_warmup_http_error,
+    extract_refresh_token as _guard_extract_refresh_token,
+    get_warmup_ineligible_reason,
+    is_account_eligible_for_warmup,
+    pick_bucket_warmup_models,
+    verify_warmup_response,
+)
+
 logger = logging.getLogger("AntigravitySwitcher")
 
 
@@ -255,6 +266,7 @@ class AntigravityPhysicalManager:
             if os.path.abspath(os.path.expanduser(self.data_dir)) == os.path.abspath(os.path.expanduser(BASE_DATA_DIR))
             else os.path.join(self.hub_dir, "warmup_schedule.json")
         )
+        self._warmup_dedup_guard = WarmupDedupGuard()
         os.makedirs(self.hub_dir, exist_ok=True)
 
     def load_hub_accounts(self) -> Dict[str, Any]:
@@ -1109,14 +1121,7 @@ class AntigravityPhysicalManager:
     @staticmethod
     def _pick_bucket_warmup_models(acc: Dict[str, Any], bucket: str) -> List[str]:
         """根据账号可用模型矩阵返回触发指定 5h 桶的最小消耗现役模型候选列表"""
-        if bucket == "claude":
-            c_mods = acc.get("claude_models") or []
-            if c_mods:
-                has_55 = any(("5-5" in str(m) or "5.5" in str(m)) for m in c_mods)
-            else:
-                has_55 = (str(acc.get("claude_version") or "").strip() == "5.5")
-            return ["claude-sonnet-5-5-low"] if has_55 else ["claude-sonnet-4-6"]
-        return ["gemini-4-hydrogen-sonar"]
+        return pick_bucket_warmup_models(acc, bucket)
 
     @staticmethod
     def _buckets_for_warmup_mode(warmup_mode: str, model_override: str = "") -> List[str]:
@@ -1130,8 +1135,7 @@ class AntigravityPhysicalManager:
 
     @staticmethod
     def _extract_refresh_token(acc: Dict[str, Any]) -> str:
-        tok = acc.get("token") if isinstance(acc.get("token"), dict) else {}
-        return str(acc.get("refresh_token") or tok.get("refresh_token") or "").strip()
+        return _guard_extract_refresh_token(acc)
 
     def is_bucket_counting_down(
         self,
@@ -1189,17 +1193,10 @@ class AntigravityPhysicalManager:
         proxy_url: str = "",
     ) -> Dict[str, Any]:
         """
-        单账号官方原生 1-token 真实生成预热（严格携带 project 字段与指定模型 ID，支持单账号独立代理出口）。
+        单账号官方原生 1-token 真实生成预热（严格携带 project 字段、标准 session_id 与指定模型 ID，支持单账号独立代理出口）。
         """
         target_model = str(model or "gemini-4-hydrogen-sonar").strip()
-        payload = {
-            "project": str(project or "aicode-consumers"),
-            "model": target_model,
-            "request": {
-                "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
-                "generationConfig": {"maxOutputTokens": 1, "temperature": 0.0}
-            }
-        }
+        payload = build_warmup_payload(target_model, project=project)
         body = json.dumps(payload).encode("utf-8")
         ctx = ssl.create_default_context()
         last_err = ""
@@ -1223,19 +1220,25 @@ class AntigravityPhysicalManager:
                     resp_cm = urllib.request.urlopen(req, timeout=12, context=ctx)
                 with resp_cm as resp:
                     if resp.status == 200:
-                        resp_data = json.loads(_safe_decode_resp(resp.read()) or "{}")
-                        tokens = resp_data.get("response", {}).get("usageMetadata", {})
-                        logger.info(f"🎉 [真实预热成功] 模型: {target_model}, 端点: {ep}, 消耗Tokens: {tokens}")
-                        return {"status": "success", "endpoint": ep, "model": target_model, "tokens": tokens}
+                        raw_txt = _safe_decode_resp(resp.read()) or "{}"
+                        resp_data = json.loads(raw_txt)
+                        ok, tokens, err_reason = verify_warmup_response(resp_data)
+                        if ok:
+                            logger.info(f"🎉 [真实预热成功] 模型: {target_model}, 端点: {ep}, 消耗Tokens: {tokens}")
+                            return {"status": "success", "endpoint": ep, "model": target_model, "tokens": tokens}
+                        last_err = err_reason
+                        logger.warning(f"⚠️ 预热 HTTP 200 响应无效 ({target_model} @ {ep}): {err_reason}")
             except urllib.error.HTTPError as he:
                 err_body = _safe_decode_resp(he.read())
                 last_err = f"HTTP {he.code}: {err_body[:200]}"
                 logger.warning(f"⚠️ 预热请求 HTTP {he.code} ({target_model} @ {ep}): {err_body[:200]}")
-                if he.code == 403 and "VALIDATION_REQUIRED" in err_body:
-                    return {"status": "validation_blocked", "error": err_body}
-                if he.code == 404:
+                classified = classify_warmup_http_error(he.code, err_body)
+                cst = classified.get("status")
+                if cst in ("validation_blocked", "region_restricted", "banned"):
+                    return classified
+                if cst == "model_not_found":
                     return {"status": "model_not_found", "endpoint": ep, "model": target_model, "error": err_body}
-                if he.code == 429:
+                if cst == "rate_limited":
                     return {
                         "status": "rate_limited",
                         "error": err_body,
@@ -1258,6 +1261,10 @@ class AntigravityPhysicalManager:
         """计算账号当前需要执行真实 1-token 预热的 5h 桶列表"""
         if not self._account_has_5h(acc):
             return []
+        if not is_account_eligible_for_warmup(acc, now_ts, require_refresh_token=False):
+            return []
+        email = str(acc.get("email") or "").strip()
+        dedup_guard = getattr(self, "_warmup_dedup_guard", None)
         pending = []
         for bkt in self._buckets_for_warmup_mode(warmup_mode, model_override=model_override):
             if bkt == "claude" and (acc.get("claude_disabled") or acc.get("hdy_only")):
@@ -1275,6 +1282,8 @@ class AntigravityPhysicalManager:
                 continue
             last_bkt_ts = int(sched_entry.get(f"{bkt}_warmup_ts", 0) or 0)
             if self.is_bucket_counting_down(bkt_dict, now_ts, last_warmup_ts=last_bkt_ts):
+                continue
+            if dedup_guard is not None and email and dedup_guard.is_duplicate(email, bkt, now_ts, reset_ts=r5_ts):
                 continue
             pending.append(bkt)
         return pending
@@ -1386,6 +1395,16 @@ class AntigravityPhysicalManager:
         self.save_warmup_schedule(sched)
         return g_ts, g_iso, c_ts, c_iso
 
+    def _persist_warmup_account_fields(self, email: str, updates: Dict[str, Any]) -> None:
+        """将预热分诊产生的风控/冷却字段安全持久化至 accounts_hub.json"""
+        if not email or not updates:
+            return
+        hd = self.load_hub_accounts()
+        acc_entry = (hd.get("accounts") or {}).get(email)
+        if isinstance(acc_entry, dict):
+            acc_entry.update(updates)
+            self.save_hub_accounts(hd)
+
     def warmup_single_account(
         self,
         acc: Dict[str, Any],
@@ -1405,17 +1424,14 @@ class AntigravityPhysicalManager:
             return {"email": "", "status": "invalid_email"}
         if not self._account_has_5h(acc):
             return {"email": email, "status": "skipped_no_5h"}
-        if acc.get("disabled"):
-            return {"email": email, "status": "disabled"}
-        if acc.get("validation_blocked") or acc.get("region_restricted"):
-            logger.warning(f"🛡️ [预热拦截] 账号 {email} 处于风控或地区受限态，跳过预热")
-            return {"email": email, "status": "region_restricted" if acc.get("region_restricted") else "validation_blocked"}
-
-        rt = self._extract_refresh_token(acc)
-        if not rt:
-            return {"email": email, "status": "no_refresh_token"}
 
         now_sec = int(time.time())
+        ineligible_reason = get_warmup_ineligible_reason(acc, now_ts=now_sec)
+        if ineligible_reason:
+            if ineligible_reason in ("validation_blocked", "validation_cooldown", "region_restricted", "banned", "is_forbidden"):
+                logger.warning(f"🛡️ [预热拦截] 账号 {email} 处于风控/受限态 ({ineligible_reason})，跳过预热")
+            return {"email": email, "status": ineligible_reason}
+
         sched = self.load_warmup_schedule()
         sched_entry = sched.get(email, {})
 
@@ -1438,9 +1454,13 @@ class AntigravityPhysicalManager:
         warmed_models: Dict[str, str] = {}
         last_error = ""
         rate_limited = False
+        dedup_guard = getattr(self, "_warmup_dedup_guard", None)
 
         for bkt in pending_buckets:
-            models = [model_override] if model_override else self._pick_bucket_warmup_models(acc, bkt)
+            models = pick_bucket_warmup_models(acc, bkt, model_override=model_override)
+            if not models:
+                last_error = f"no_active_warmup_model:{bkt}"
+                continue
             for candidate_model in models:
                 logger.info(f"🔥 [单账号真实生成预热] 正在为 {email} 激活 {bkt} 5h 窗口 (模型: {candidate_model})...")
                 res = self.send_real_warmup_ping(at, model=candidate_model)
@@ -1448,9 +1468,39 @@ class AntigravityPhysicalManager:
                 if st == "success":
                     warmed_buckets.append(bkt)
                     warmed_models[bkt] = str(res.get("model") or candidate_model)
+                    if dedup_guard is not None:
+                        r5_ts = self._parse_iso_to_ts(str((acc.get(bkt) or {}).get("reset_time_5h") or ""))
+                        dedup_guard.record_sent(email, bkt, now_sec, reset_ts=r5_ts)
                     break
                 if st == "validation_blocked":
-                    return {"email": email, "status": "validation_blocked", "error": res.get("error", "")}
+                    cd_sec = int(res.get("cooldown_sec") or 600)
+                    until_ts = now_sec + cd_sec
+                    val_url = str(res.get("validation_url") or "").strip()
+                    updates: Dict[str, Any] = {"validation_cooldown_until": until_ts}
+                    if val_url:
+                        updates["validation_url"] = val_url
+                    acc.update(updates)
+                    self._persist_warmup_account_fields(email, updates)
+                    sched_latest = self.load_warmup_schedule()
+                    se = sched_latest.setdefault(email, {"email": email})
+                    se["next_warmup_ts"] = max(int(se.get("next_warmup_ts") or 0), until_ts)
+                    se["status"] = "validation_cooldown"
+                    self.save_warmup_schedule(sched_latest)
+                    return {
+                        "email": email,
+                        "status": "validation_blocked",
+                        "validation_url": val_url,
+                        "validation_cooldown_until": until_ts,
+                        "error": res.get("error", ""),
+                    }
+                if st == "region_restricted":
+                    acc["region_restricted"] = True
+                    self._persist_warmup_account_fields(email, {"region_restricted": True})
+                    return {"email": email, "status": "region_restricted", "error": res.get("error", "")}
+                if st == "banned":
+                    acc["banned"] = True
+                    self._persist_warmup_account_fields(email, {"banned": True})
+                    return {"email": email, "status": "banned", "error": res.get("error", "")}
                 if st == "rate_limited":
                     rate_limited = True
                     last_error = str(res.get("error") or "HTTP 429")
@@ -1463,7 +1513,7 @@ class AntigravityPhysicalManager:
                     se["next_warmup_ts"] = max(int(se.get("next_warmup_ts") or 0), until_ts)
                     se["status"] = "rate_limited_cooldown"
                     self.save_warmup_schedule(sched_latest)
-                    # 0 额外 HTTP 校准本地配额缓存，防止后续重复预热已耗尽桶
+                    # 0 额外 HTTP 校准本地 5h 冷却缓存, 绝不污染周配额
                     if ("quota reached" in last_error.lower()) or ("resource has been exhausted" in last_error.lower()):
                         hd_cal = self.load_hub_accounts()
                         acc_cal = (hd_cal.get("accounts") or {}).get(email)
@@ -1471,8 +1521,6 @@ class AntigravityPhysicalManager:
                             bd_cal = acc_cal.setdefault(bkt, {})
                             bd_cal["quota_5h"] = 0.0
                             bd_cal["cooldown_until"] = until_ts
-                            if reset_sec > 18000:
-                                bd_cal["quota_weekly"] = 0.0
                             self.save_hub_accounts(hd_cal)
                     break
                 last_error = str(res.get("error") or st or "failed")
@@ -1561,11 +1609,9 @@ class AntigravityPhysicalManager:
 
         for a in accounts:
             em = str(a.get("email") or "").strip()
-            if not em or a.get("disabled") or a.get("validation_blocked") or a.get("region_restricted"):
+            if not em or not is_account_eligible_for_warmup(a, now_ts):
                 continue
             if not self._account_has_5h(a):
-                continue
-            if not self._extract_refresh_token(a):
                 continue
             valid_pro_emails.add(em)
             pro_accounts.append(a)
@@ -1678,9 +1724,9 @@ class AntigravityPhysicalManager:
         has_unscheduled_pro = False
 
         for em, acc in accounts_map.items():
-            if not isinstance(acc, dict) or acc.get("disabled") or acc.get("validation_blocked") or acc.get("region_restricted"):
+            if not isinstance(acc, dict) or not is_account_eligible_for_warmup(acc, now_ts):
                 continue
-            if not self._account_has_5h(acc) or not self._extract_refresh_token(acc):
+            if not self._account_has_5h(acc):
                 continue
             acc_with_email = dict(acc, email=em)
             s_entry = sched.get(em, {})
@@ -1703,9 +1749,9 @@ class AntigravityPhysicalManager:
             )
             sched = self.load_warmup_schedule()
             for em, acc in accounts_map.items():
-                if not isinstance(acc, dict) or acc.get("disabled") or acc.get("validation_blocked"):
+                if not isinstance(acc, dict) or not is_account_eligible_for_warmup(acc, now_ts):
                     continue
-                if not self._account_has_5h(acc) or not self._extract_refresh_token(acc):
+                if not self._account_has_5h(acc):
                     continue
                 if any(x[1] == em for x in due_candidates):
                     continue
@@ -1728,7 +1774,7 @@ class AntigravityPhysicalManager:
         if res.get("status") == "success":
             return 1
 
-        # 遇 429 严格保留 >=3600s 冷却退避，彻底杜绝 180s 死循环轰炸；其他临时错误退避 10~15 分钟
+        # 遇 429 严格保留 >=3600s 冷却退避，彻底杜绝 180s 死循环轰炸；其他临时错误退避 10 到 15 分钟
         st = str(res.get("status") or "")
         if st == "rate_limited":
             sched_latest = self.load_warmup_schedule()
@@ -1737,7 +1783,7 @@ class AntigravityPhysicalManager:
             se["next_warmup_ts"] = max(int(se.get("next_warmup_ts") or 0), min_until)
             se["status"] = "rate_limited_cooldown"
             self.save_warmup_schedule(sched_latest)
-        elif st not in ("already_active", "skipped_no_5h"):
+        elif st not in ("already_active", "skipped_no_5h", "validation_blocked", "region_restricted", "banned"):
             sched_latest = self.load_warmup_schedule()
             se = sched_latest.setdefault(target_email, {"email": target_email})
             se["next_warmup_ts"] = int(time.time()) + 600 + random.randint(30, 180)
