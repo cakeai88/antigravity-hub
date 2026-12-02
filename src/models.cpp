@@ -442,6 +442,9 @@ void AccountModel::loadFromDisk() {
                 item.gemini38Quota5h = geminiObj.value(QStringLiteral("quota_5h")).toDouble(1.0);
                 const QString gReset5hIso = geminiObj.value(QStringLiteral("reset_time_5h")).toString();
                 item.gemini38Reset5hTs = parseIsoTimestamp(gReset5hIso);
+                if (item.gemini38Quota5h < 0.01 && item.gemini38Reset5hTs > 0 && item.gemini38Reset5hTs <= nowEpoch - 60) {
+                    item.gemini38Quota5h = 1.0;
+                }
                 item.gemini38Reset5h = format5hCountdown(item.gemini38Reset5hTs, nowEpoch);
             }
         }
@@ -624,6 +627,11 @@ void AccountModel::onSecondTick() {
         if (g4R != acc.gemini4Reset) { acc.gemini4Reset = g4R; anyChanged = true; }
 
         if (acc.has5h) {
+            if (acc.gemini38QuotaW >= 0.01 && acc.gemini38Quota5h < 0.01 &&
+                acc.gemini38Reset5hTs > 0 && acc.gemini38Reset5hTs <= nowEpoch - 60) {
+                acc.gemini38Quota5h = 1.0;
+                anyChanged = true;
+            }
             const QString g38R5 = (acc.gemini38QuotaW < 0.01)
                 ? QStringLiteral("用尽")
                 : format5hCountdown(acc.gemini38Reset5hTs, nowEpoch);
@@ -647,7 +655,7 @@ void AccountModel::onSecondTick() {
     if (anyChanged && !m_accounts.isEmpty()) {
         emit dataChanged(index(0), index(m_accounts.size() - 1), {
             ManualLockRemainingRole, ManualLockRemainingStrRole,
-            Gemini4ResetRole, Gemini38Reset5hRole, Gemini38ResetWRole,
+            Gemini4ResetRole, Gemini38Quota5hRole, Gemini38Reset5hRole, Gemini38ResetWRole,
             ClaudeReset5hRole, ClaudeResetWRole
         });
     }

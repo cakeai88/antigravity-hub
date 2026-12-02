@@ -35,10 +35,10 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "4.5.0"
-__canonical_version_tag__ = "20261202-v4.5.0-MINIMAL_CLEAN_NO_WEEKLY_GUESSING"
-__last_updated__ = "2026-12-02 15:41:00"
-__canonical_doctrine__ = "Antigravity Hub v4.5.0：彻底减法重修，删除猜测性周锚点与 gemini4 回退层，5H 只写 5H、周只写周、绝不互猜；统一现役 gemini-4-hydrogen-sonar 预热与 Linux Qt 仅 HDY 显示"
+__version__ = "4.5.1"
+__canonical_version_tag__ = "20261202-v4.5.1-EXPIRED_5H_WARMUP_UNLOCK"
+__last_updated__ = "2026-12-02 17:41:00"
+__canonical_doctrine__ = "Antigravity Hub v4.5.1：修复 5H=0% 窗口过期后被旧缓存永久锁死无法自动预热的缺陷，消除 Qt 界面过期 0% 4h 59m 假象"
 
 # 纳管并注册导入引擎兼容别名，彻底根除跨平台模块丢失隐患
 from hub import importer as import_accounts_hub
@@ -99,6 +99,7 @@ GOOGLE_CLIENT_SECRET = os.environ.get(
 )
 GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
 QUOTA_ENDPOINT = "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"
+AICODE_QUOTA_SUMMARY_ENDPOINT = "https://aicode.googleapis.com/v1alpha/remote:getUserQuotaSummary"
 MODELS_ENDPOINT = "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels"
 LOAD_CODE_ASSIST_ENDPOINT = "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
 GOOGLE_REGION_CHANGE_URL = "https://policies.google.com/country-association-form"
@@ -1688,21 +1689,54 @@ class HubEngine:
                         except Exception:
                             pass
                     return {}, {}, val_url
-            for group in data.get("groups", []):
-                grp_name = group.get("displayName", "")
-                is_g4_grp = ("gemini 4" in grp_name.lower() or "gemini-4" in grp_name.lower() or "argon" in grp_name.lower())
-                for bucket in group.get("buckets", []):
-                    b_id = bucket.get("bucketId", "")
-                    rem = bucket.get("remainingFraction")
-                    reset = bucket.get("resetTime")
-                    if b_id:
-                        quotas[b_id] = float(rem) if rem is not None else 0.0
-                        if reset:
-                            resets[b_id] = str(reset)
-                        if is_g4_grp or "gemini-4" in b_id.lower() or "gemini4" in b_id.lower() or "argon" in b_id.lower():
-                            quotas["gemini4-weekly"] = float(rem) if rem is not None else 0.0
-                            if reset:
-                                resets["gemini4-weekly"] = str(reset)
+            def _parse_groups(groups_list: list) -> None:
+                for group in groups_list or []:
+                    grp_name = group.get("displayName", "")
+                    is_g4_grp = ("gemini 4" in grp_name.lower() or "gemini-4" in grp_name.lower() or "argon" in grp_name.lower())
+                    for bucket in group.get("buckets", []):
+                        b_id = bucket.get("bucketId", "")
+                        rem = bucket.get("remainingFraction")
+                        reset = bucket.get("resetTime")
+                        if b_id:
+                            if b_id not in quotas:
+                                quotas[b_id] = float(rem) if rem is not None else 0.0
+                            if reset and b_id not in resets:
+                                resets[b_id] = str(reset)
+                            if is_g4_grp or "gemini-4" in b_id.lower() or "gemini4" in b_id.lower() or "argon" in b_id.lower():
+                                if "gemini4-weekly" not in quotas:
+                                    quotas["gemini4-weekly"] = float(rem) if rem is not None else 0.0
+                                if reset and "gemini4-weekly" not in resets:
+                                    resets["gemini4-weekly"] = str(reset)
+
+            _parse_groups(data.get("groups", []))
+
+            # 当 daily-cloudcode-pa 省略 Gemini Models 分组时，回退请求官方 aicode remote:getUserQuotaSummary 补全真实 Gemini 周/5H 桶
+            if "gemini-weekly" not in quotas and "gemini-5h" not in quotas:
+                try:
+                    ai_req = urllib.request.Request(
+                        AICODE_QUOTA_SUMMARY_ENDPOINT,
+                        headers={
+                            "Authorization": f"Bearer {access_token}",
+                            "User-Agent": NATIVE_OAUTH_USER_AGENT,
+                        },
+                        method="GET",
+                    )
+                    if proxy_url:
+                        opener = build_account_opener(proxy_url, ctx)
+                        ai_cm = opener.open(ai_req, timeout=8)
+                    else:
+                        ai_cm = urllib.request.urlopen(ai_req, timeout=8, context=ctx)
+                    with ai_cm as ai_resp:
+                        ai_data = json.loads(_safe_decode_resp(ai_resp.read()))
+                    ai_groups = (
+                        ai_data.get("summary", {}).get("response", {}).get("groups", [])
+                        if isinstance(ai_data, dict)
+                        else []
+                    )
+                    _parse_groups(ai_groups)
+                except Exception:
+                    pass
+
             return quotas, resets, None
         except urllib.error.HTTPError as he:
             body = _safe_decode_resp(he.read())

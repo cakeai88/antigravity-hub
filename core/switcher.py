@@ -89,6 +89,7 @@ GOOGLE_CLIENT_SECRET = os.environ.get(
 )
 GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
 QUOTA_ENDPOINT = "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"
+AICODE_QUOTA_SUMMARY_ENDPOINT = "https://aicode.googleapis.com/v1alpha/remote:getUserQuotaSummary"
 MODELS_ENDPOINT = "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels"
 
 TOKEN_REFRESH_SKEW_SECONDS = 900  # 15分钟安全偏置
@@ -395,21 +396,48 @@ class AntigravityPhysicalManager:
             with urllib.request.urlopen(req, timeout=10, context=ctx) as resp:
                 body_str = _safe_decode_resp(resp.read())
                 data = json.loads(body_str)
-            for group in data.get("groups", []):
-                grp_name = group.get("displayName", "")
-                is_g4_grp = "gemini 4" in grp_name.lower() or "gemini-4" in grp_name.lower()
-                for bucket in group.get("buckets", []):
-                    b_id = bucket.get("bucketId", "")
-                    rem = bucket.get("remainingFraction")
-                    reset = bucket.get("resetTime")
-                    if b_id:
-                        quotas[b_id] = float(rem) if rem is not None else 0.0
-                        if reset:
-                            resets[b_id] = str(reset)
-                        if is_g4_grp or "gemini-4" in b_id.lower() or "gemini4" in b_id.lower():
-                            quotas["gemini4-weekly"] = float(rem) if rem is not None else 0.0
-                            if reset:
-                                resets["gemini4-weekly"] = str(reset)
+            def _parse_groups(groups_list: list) -> None:
+                for group in groups_list or []:
+                    grp_name = group.get("displayName", "")
+                    is_g4_grp = "gemini 4" in grp_name.lower() or "gemini-4" in grp_name.lower()
+                    for bucket in group.get("buckets", []):
+                        b_id = bucket.get("bucketId", "")
+                        rem = bucket.get("remainingFraction")
+                        reset = bucket.get("resetTime")
+                        if b_id:
+                            if b_id not in quotas:
+                                quotas[b_id] = float(rem) if rem is not None else 0.0
+                            if reset and b_id not in resets:
+                                resets[b_id] = str(reset)
+                            if is_g4_grp or "gemini-4" in b_id.lower() or "gemini4" in b_id.lower():
+                                if "gemini4-weekly" not in quotas:
+                                    quotas["gemini4-weekly"] = float(rem) if rem is not None else 0.0
+                                if reset and "gemini4-weekly" not in resets:
+                                    resets["gemini4-weekly"] = str(reset)
+
+            _parse_groups(data.get("groups", []))
+
+            if "gemini-weekly" not in quotas and "gemini-5h" not in quotas:
+                try:
+                    ai_req = urllib.request.Request(
+                        AICODE_QUOTA_SUMMARY_ENDPOINT,
+                        headers={
+                            "Authorization": f"Bearer {access_token}",
+                            "User-Agent": NATIVE_OAUTH_USER_AGENT
+                        },
+                        method="GET"
+                    )
+                    with urllib.request.urlopen(ai_req, timeout=8, context=ctx) as ai_resp:
+                        ai_data = json.loads(_safe_decode_resp(ai_resp.read()))
+                    ai_groups = (
+                        ai_data.get("summary", {}).get("response", {}).get("groups", [])
+                        if isinstance(ai_data, dict)
+                        else []
+                    )
+                    _parse_groups(ai_groups)
+                except Exception:
+                    pass
+
             return quotas, resets, None
         except urllib.error.HTTPError as e:
             if e.code == 403:
@@ -1239,7 +1267,8 @@ class AntigravityPhysicalManager:
             if w_q < 0.01:
                 continue
             q_5h_raw = bkt_dict.get("quota_5h")
-            if q_5h_raw is not None and _safe_float(q_5h_raw, 1.0) < 0.01:
+            r5_ts = self._parse_iso_to_ts(str(bkt_dict.get("reset_time_5h") or ""))
+            if q_5h_raw is not None and _safe_float(q_5h_raw, 1.0) < 0.01 and (r5_ts <= 0 or r5_ts > now_ts):
                 continue
             cd_until = int(sched_entry.get(f"{bkt}_cooldown_until", 0) or 0)
             if not ignore_cooldown and cd_until > now_ts:

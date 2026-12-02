@@ -1162,6 +1162,57 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertAlmostEqual(acc_exp["gemini"]["quota_weekly"], 1.0)
         self.assertEqual(acc_exp["gemini"]["reset_time_weekly"], "")
 
+        # 5. 5H=0% 但 reset_time_5h 已过期 -> 必须放行预热；未过期 -> 继续跳过
+        acc_5h_expired = {"tier": "PAID_PRO", "has_5h": True, "gemini": {"quota_5h": 0.0, "quota_weekly": 0.75, "reset_time_5h": rst_5h_just_past}}
+        acc_5h_future = {"tier": "PAID_PRO", "has_5h": True, "gemini": {"quota_5h": 0.0, "quota_weekly": 0.75, "reset_time_5h": rst_5h}}
+        self.assertEqual(mgr._account_pending_warmup_buckets(acc_5h_expired, {}, now_ts, warmup_mode="gemini_only"), ["gemini"])
+        self.assertEqual(mgr._account_pending_warmup_buckets(acc_5h_future, {}, now_ts, warmup_mode="gemini_only"), [])
+
+    def test_fetch_live_quota_aicode_fallback_when_gemini_group_omitted(self):
+        """验证 daily-cloudcode-pa 省略 Gemini 分组时自动回退 aicode remote:getUserQuotaSummary 补全真实周/5H 桶"""
+        eng = HubEngine()
+        calls = []
+
+        def fake_urlopen(req, timeout=10, context=None):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            calls.append(url)
+            if "retrieveUserQuotaSummary" in url:
+                return _FakeHTTPResp(200, {
+                    "groups": [{
+                        "displayName": "Claude and GPT models",
+                        "buckets": [
+                            {"bucketId": "3p-weekly", "remainingFraction": 0.99, "resetTime": "2026-12-08T11:05:30Z"},
+                            {"bucketId": "3p-5h", "remainingFraction": 0.99, "resetTime": "2026-12-02T13:03:37Z"},
+                        ],
+                    }]
+                })
+            if "remote:getUserQuotaSummary" in url:
+                return _FakeHTTPResp(200, {
+                    "summary": {
+                        "response": {
+                            "groups": [{
+                                "displayName": "Gemini Models",
+                                "buckets": [
+                                    {"bucketId": "gemini-weekly", "remainingFraction": 0.5079, "resetTime": "2026-12-08T10:10:24Z"},
+                                    {"bucketId": "gemini-5h", "remainingFraction": 0.9999, "resetTime": "2026-12-02T14:42:26Z"},
+                                ],
+                            }]
+                        }
+                    }
+                })
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            quotas, resets, val_url = eng.fetch_live_quota("at_test")
+
+        self.assertIsNone(val_url)
+        self.assertEqual(len(calls), 2)
+        self.assertAlmostEqual(quotas["gemini-weekly"], 0.5079, places=4)
+        self.assertEqual(resets["gemini-weekly"], "2026-12-08T10:10:24Z")
+        self.assertAlmostEqual(quotas["gemini-5h"], 0.9999, places=4)
+        self.assertEqual(resets["gemini-5h"], "2026-12-02T14:42:26Z")
+        self.assertAlmostEqual(quotas["3p-weekly"], 0.99, places=4)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
