@@ -2673,14 +2673,19 @@ class HubEngine:
                     b_dict["quota_weekly"] = 0.0
             self.save_accounts(data)
 
-        rotator = AntigravityQuotaRotator()
+        rotator = AntigravityQuotaRotator(data_dir=BASE_DATA_DIR)
         rot_mode, depletion_thresh, rot_strategy = rotator._load_runtime_settings()
+        if rot_mode == "off":
+            logger.info(f"🛡️ [429 被动轮换跳过] 当前轮换模式为 off，不自动切离 {cur_email}")
+            return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": "rotation_off"}
+        # 严格按触发 429 的实际桶选号：Claude 429 必须按 Claude 桶 (opus_55) 选号，绝不切去 Claude 0% 的账号！
+        effective_rot_mode = "opus_55" if bkt == "claude" else ("paid_pro" if rot_mode == "opus_55" else rot_mode)
         if cur_email:
             rotator.exhausted_cooldown_map[cur_email] = float(cooldown_until)
         next_email = rotator.pick_best_standby_account(
             accounts,
             cur_email,
-            rot_mode=rot_mode,
+            rot_mode=effective_rot_mode,
             depletion_thresh=depletion_thresh,
             strategy=rot_strategy,
             accounts_order=data.get("accounts_order") or list(accounts.keys()),

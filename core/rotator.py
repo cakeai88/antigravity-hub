@@ -49,6 +49,20 @@ _LOG_429_RE = re.compile(
 )
 
 
+_LOG_429_NOISE_RE = re.compile(
+    r"(?:"
+    r"\bI\d{4}\s+\d{2}:\d{2}:\d{2}"
+    r"|runner\.go:"
+    r"|llm_monitor\.go:"
+    r"|Monitor\s+\w+\s+(?:FINISHED|SKIPPED|Starting)"
+    r"|tool_safety"
+    r"|csrf_interceptor\.go:"
+    r"|run_command"
+    r")",
+    re.I,
+)
+
+
 def get_language_server_log_path() -> str:
     """返回跨平台 Antigravity IDE language_server.log 路径"""
     if sys.platform == "darwin":
@@ -108,6 +122,8 @@ class PassiveLog429Watcher:
 
         matched_line = ""
         for line in reversed(chunk.splitlines()):
+            if _LOG_429_NOISE_RE.search(line):
+                continue
             if _LOG_429_RE.search(line):
                 matched_line = line.strip()
                 break
@@ -368,6 +384,9 @@ class AntigravityQuotaRotator:
                 continue
 
             if (paid_pro_only or opus_55_only) and not _is_paid_pro_account(acc):
+                continue
+
+            if opus_55_only and (acc.get("claude_disabled") or acc.get("hdy_only")):
                 continue
 
             if all_pro_only and not _is_any_pro_account(acc):

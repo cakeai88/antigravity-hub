@@ -202,6 +202,80 @@ class TestV460IntegrationAuditFixes(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_macos_keychain_stdin_command("abc", service='bad"svc')
 
+    def test_passive_429_watcher_ignores_monitor_info_lines(self):
+        """防误切回归：绝不将 language_server.log 中安全监控 INFO 日志误判为真实 HTTP 429"""
+        from core.rotator import PassiveLog429Watcher
+        log_f = os.path.join(self.data_dir, "ls.log")
+        with open(log_f, "w", encoding="utf-8") as f:
+            f.write("init\n")
+        watcher = PassiveLog429Watcher(log_path=log_f, debounce_sec=0.0)
+        with open(log_f, "a", encoding="utf-8") as f:
+            f.write(
+                'ERROR: logging before google.Init: I1202 18:44:25.123 8212 runner.go:961] '
+                'Monitor sir_flash_lite FINISHED: triggered=false, reason="Step executes grep for '
+                'RESOURCE_EXHAUSTED third-party quota"\n'
+            )
+        self.assertIsNone(watcher.poll())
+
+        # 真实 E 级传输层 429 仍必须精准命中
+        with open(log_f, "a", encoding="utf-8") as f:
+            f.write(
+                "E1202 18:44:30.456 1024 client.go:88] transport error (ResourceExhausted, HTTP 429): "
+                "exhausted your capacity\n"
+            )
+        ev = watcher.poll()
+        self.assertIsNotNone(ev)
+        self.assertEqual(ev["bucket"], "gemini")
+
+    def test_claude_429_never_picks_claude_empty_account_in_paid_pro_mode(self):
+        """防乒乓切空号回归：paid_pro 模式下触发 Claude 429 必须按 Claude 桶选号，绝不切去 Claude 0% 的账号"""
+        init_data = {
+            "active_email": "cur@gmail.com",
+            "accounts": {
+                "cur@gmail.com": {
+                    "email": "cur@gmail.com",
+                    "tier": "PAID_PRO",
+                    "has_5h": True,
+                    "refresh_token": "rt0",
+                    "gemini": {"quota_5h": 0.9, "quota_weekly": 0.9},
+                    "claude": {"quota_5h": 0.0, "quota_weekly": 0.5},
+                },
+                "claude_empty@gmail.com": {
+                    "email": "claude_empty@gmail.com",
+                    "tier": "PAID_PRO",
+                    "has_5h": True,
+                    "refresh_token": "rt1",
+                    "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0},
+                    "claude": {"quota_5h": 0.0, "quota_weekly": 0.0},
+                },
+                "claude_ok@gmail.com": {
+                    "email": "claude_ok@gmail.com",
+                    "tier": "PAID_PRO",
+                    "has_5h": True,
+                    "refresh_token": "rt2",
+                    "gemini": {"quota_5h": 0.5, "quota_weekly": 0.5},
+                    "claude": {"quota_5h": 1.0, "quota_weekly": 0.9},
+                },
+            },
+        }
+        with open(self.acc_file, "w", encoding="utf-8") as f:
+            json.dump(init_data, f)
+        with open(os.path.join(self.data_dir, "auto_rotation_config.json"), "w", encoding="utf-8") as f:
+            json.dump({"mode": "paid_pro", "enabled": True}, f)
+
+        with (
+            patch.object(hub_server, "BASE_DATA_DIR", self.data_dir),
+            patch.object(hub_server, "ACCOUNTS_HUB_FILE", self.acc_file),
+            patch.object(hub_server, "ANTIGRAVITY_TOOLS_ACCOUNTS_DIR", self.tools_dir),
+            patch("core.switcher.AntigravityPhysicalManager.switch_account", return_value=(True, "ok")) as mock_sw,
+        ):
+            eng = hub_server.HubEngine()
+            res = eng.rotate_on_429(exhausted_email="cur@gmail.com", bucket="claude", reset_sec=3600)
+            self.assertTrue(res.get("rotated"))
+            self.assertEqual(res.get("to"), "claude_ok@gmail.com")
+            mock_sw.assert_called_once()
+            self.assertEqual(mock_sw.call_args[0][0], "claude_ok@gmail.com")
+
 
 if __name__ == "__main__":
     unittest.main()
