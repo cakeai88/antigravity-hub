@@ -1178,6 +1178,44 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertTrue(bool(acc["gemini"]["reset_time_weekly"]))
         self.assertNotEqual(acc["gemini"]["reset_time_weekly"], rst_5h_locked)
 
+    def test_v448_5h_reset_to_full_never_inflates_midweek_weekly_quota(self):
+        """v4.4.8 5H 重置回满 (1.0) 时绝不可把周中剩余 49.5%/74.5% 虚抬回 100%；仅周重置时间真实到期后才归 1.0"""
+        from datetime import datetime, timedelta, timezone
+        from hub.server import HubEngine
+
+        with patch.object(HubEngine, "_ensure_storage", lambda self: None):
+            eng = HubEngine()
+
+        now = datetime.now(timezone.utc)
+        rst_5h = (now + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rst_wk_future = (now + timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rst_wk_past = (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        # 1. 周中剩余 49.5%（无论 reset_time_weekly 在未来还是为空），5H 回满 1.0 绝不可虚抬周额度
+        acc_mid = {
+            "has_5h": True,
+            "gemini": {"quota_5h": 0.02, "quota_weekly": 0.495, "reset_time_weekly": rst_wk_future, "reset_time": rst_wk_future},
+            "gemini4": {"quota_weekly": 0.495, "reset_time_weekly": rst_wk_future},
+        }
+        eng._apply_gemini_model_fallback("dunova888@example.com", acc_mid, 1.0, rst_5h, has_5h_bucket=True)
+        eng._apply_gemini4_model_fallback(acc_mid, 1.0, rst_5h)
+        self.assertAlmostEqual(acc_mid["gemini"]["quota_5h"], 1.0)
+        self.assertAlmostEqual(acc_mid["gemini"]["quota_weekly"], 0.495, places=4)
+        self.assertEqual(acc_mid["gemini"]["reset_time_weekly"], rst_wk_future)
+        self.assertAlmostEqual(acc_mid["gemini4"]["quota_weekly"], 0.495, places=4)
+
+        # 2. 周重置时间已真实过期，5H 回满 1.0 时才归位周额度为 1.0 并清空旧周重置时间
+        acc_exp = {
+            "has_5h": True,
+            "gemini": {"quota_5h": 0.02, "quota_weekly": 0.495, "reset_time_weekly": rst_wk_past, "reset_time": rst_wk_past},
+            "gemini4": {"quota_weekly": 0.495, "reset_time_weekly": rst_wk_past},
+        }
+        eng._apply_gemini_model_fallback("expired@example.com", acc_exp, 1.0, rst_5h, has_5h_bucket=True)
+        eng._apply_gemini4_model_fallback(acc_exp, 1.0, rst_5h)
+        self.assertAlmostEqual(acc_exp["gemini"]["quota_weekly"], 1.0)
+        self.assertEqual(acc_exp["gemini"]["reset_time_weekly"], "")
+        self.assertAlmostEqual(acc_exp["gemini4"]["quota_weekly"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

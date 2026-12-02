@@ -35,10 +35,10 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "4.4.7"
-__canonical_version_tag__ = "20261202-v4.4.7-WARMUP_ACTIVE_HDY_HYDROGEN_SONAR_ONLY"
-__last_updated__ = "2026-12-02 13:35:00"
-__canonical_doctrine__ = "Antigravity Hub v4.4.7：彻底移除已下线 3.8 系列预热模型，Gemini 预热统一使用现役 Hydrogen (gemini-4-hydrogen-sonar) 真实锁表"
+__version__ = "4.4.8"
+__canonical_version_tag__ = "20261202-v4.4.8-5H_RESET_NEVER_INFLATES_MIDWEEK_WEEKLY_QUOTA"
+__last_updated__ = "2026-12-02 15:31:00"
+__canonical_doctrine__ = "Antigravity Hub v4.4.8：禁止 5H 窗口回满 (1.0) 反向虚抬周中真实 quota_weekly（仅在周重置时间真实到期后归 1.0），根除切号前后周额度虚高跳变"
 
 # 纳管并注册导入引擎兼容别名，彻底根除跨平台模块丢失隐患
 from hub import importer as import_accounts_hub
@@ -704,12 +704,19 @@ class HubEngine:
             if g_d.get("quota_5h") != rem_val:
                 g_d["quota_5h"] = rem_val
                 changed = True
+            old_rw_ts = _parse_iso_to_epoch(str(g_d.get("reset_time_weekly") or ""))
+            weekly_expired = bool(old_rw_ts > 0 and old_rw_ts <= now_ep)
             prev_wk = g_d.get("quota_weekly")
             if prev_wk is None:
-                g_d["quota_weekly"] = 1.0 if rem_val < 0.999 else rem_val
+                g_d["quota_weekly"] = 1.0
                 changed = True
-            elif rem_val > float(prev_wk):
-                g_d["quota_weekly"] = rem_val
+            elif weekly_expired:
+                if float(prev_wk) != 1.0:
+                    g_d["quota_weekly"] = 1.0
+                    changed = True
+                g_d["reset_time_weekly"] = ""
+                g_d["reset_time"] = ""
+                old_rw_ts = 0
                 changed = True
             prev_rst5 = g_d.get("reset_time_5h", "")
             self._record_5h_clock_state(
@@ -717,7 +724,6 @@ class HubEngine:
             )
             if g_d.get("reset_time_5h", "") != prev_rst5:
                 changed = True
-            old_rw_ts = _parse_iso_to_epoch(str(g_d.get("reset_time_weekly") or ""))
             if old_rw_ts > now_ep and (old_rw_ts - now_ep) <= 6 * 3600:
                 g_d["reset_time_weekly"] = ""
                 g_d["reset_time"] = ""
@@ -792,14 +798,19 @@ class HubEngine:
             fb_rst_ts = _parse_iso_to_epoch(fallback_rst)
             if fb_rst_ts > 0 and (now_ep - 3600) <= fb_rst_ts <= (now_ep + 6 * 3600):
                 fallback_rst = ""
+            old_rw = str(g4_d.get("reset_time_weekly") or "")
+            old_rw_ts = _parse_iso_to_epoch(old_rw)
+            g4_weekly_expired = bool(old_rw_ts > 0 and old_rw_ts <= now_ep)
             if g4_d.get("quota_weekly") is None:
                 g4_d["quota_weekly"] = fallback_wk
                 changed = True
-            elif rem_val > float(g4_d["quota_weekly"]):
-                g4_d["quota_weekly"] = rem_val
+            elif g4_weekly_expired:
+                if float(g4_d["quota_weekly"]) != 1.0:
+                    g4_d["quota_weekly"] = 1.0
+                    changed = True
+                g4_d["reset_time_weekly"] = fallback_rst
+                old_rw_ts = 0
                 changed = True
-            old_rw = str(g4_d.get("reset_time_weekly") or "")
-            old_rw_ts = _parse_iso_to_epoch(old_rw)
             if old_rw_ts > 0 and (now_ep - 3600) <= old_rw_ts <= (now_ep + 6 * 3600):
                 g4_d["reset_time_weekly"] = fallback_rst
                 changed = True
