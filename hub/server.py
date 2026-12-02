@@ -35,10 +35,10 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "4.4.6"
-__canonical_version_tag__ = "20261202-v4.4.6-REAL_WARMUP_38_TIERED_WEEKLY_ANCHOR_QT_HDY_SYNC"
-__last_updated__ = "2026-12-02 12:48:00"
-__canonical_doctrine__ = "Antigravity Hub v4.4.6：修复 Gemini 预热改回现役扣费锁表模型 gemini-3.8-flash-tiered、识别 0.99993 级真实 1-token 扣减与 7 天周锚点、防未锁表假预热锁死排班，并同步 Linux Qt 前端仅 HDY / 禁用 Claude 显示"
+__version__ = "4.4.7"
+__canonical_version_tag__ = "20261202-v4.4.7-WARMUP_ACTIVE_HDY_HYDROGEN_SONAR_ONLY"
+__last_updated__ = "2026-12-02 13:35:00"
+__canonical_doctrine__ = "Antigravity Hub v4.4.7：彻底移除已下线 3.8 系列预热模型，Gemini 预热统一使用现役 Hydrogen (gemini-4-hydrogen-sonar) 真实锁表"
 
 # 纳管并注册导入引擎兼容别名，彻底根除跨平台模块丢失隐患
 from hub import importer as import_accounts_hub

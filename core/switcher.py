@@ -1088,7 +1088,7 @@ class AntigravityPhysicalManager:
             else:
                 has_55 = (str(acc.get("claude_version") or "").strip() == "5.5")
             return ["claude-sonnet-5-5-low"] if has_55 else ["claude-sonnet-4-6"]
-        return ["gemini-3.8-flash-tiered", "gemini-4-hydrogen-sonar", "gemini-3-flash", "gemini-2.5-flash"]
+        return ["gemini-4-hydrogen-sonar"]
 
     @staticmethod
     def _buckets_for_warmup_mode(warmup_mode: str, model_override: str = "") -> List[str]:
@@ -1156,14 +1156,14 @@ class AntigravityPhysicalManager:
     def send_real_warmup_ping(
         self,
         access_token: str,
-        model: str = "gemini-3.8-flash-tiered",
+        model: str = "gemini-4-hydrogen-sonar",
         project: str = "aicode-consumers",
         proxy_url: str = "",
     ) -> Dict[str, Any]:
         """
         单账号官方原生 1-token 真实生成预热（严格携带 project 字段与指定模型 ID，支持单账号独立代理出口）。
         """
-        target_model = str(model or "gemini-3.8-flash-tiered").strip()
+        target_model = str(model or "gemini-4-hydrogen-sonar").strip()
         payload = {
             "project": str(project or "aicode-consumers"),
             "model": target_model,

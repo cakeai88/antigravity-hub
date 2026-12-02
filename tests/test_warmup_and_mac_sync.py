@@ -180,7 +180,7 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertEqual(res_fp["status"], "success")
         self.assertTrue(all(b.get("project") == "aicode-consumers" for b in captured_bodies))
         sent_models = [b.get("model") for b in captured_bodies]
-        self.assertIn("gemini-3.8-flash-tiered", sent_models)
+        self.assertIn("gemini-4-hydrogen-sonar", sent_models)
         self.assertIn("claude-sonnet-5-5-low", sent_models)
         self.assertIn("claude-sonnet-4-6", sent_models)
 
@@ -1150,14 +1150,14 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertEqual(acc_skew["gemini"]["reset_time_weekly"], rst_wk)
 
     def test_v446_real_warmup_model_unverified_stale_rearm_and_weekly_anchor(self):
-        """v4.4.6 Gemini 预热首选 gemini-3.8-flash-tiered、未锁表旧预热放行重热、0.99993 立即锁表并锚定 7 天周重置"""
+        """v4.4.7 Gemini 预热仅使用现役 Hydrogen (gemini-4-hydrogen-sonar)、未锁表旧预热放行重热、0.99993 立即锁表并锚定 7 天周重置"""
         from datetime import datetime, timedelta, timezone
         from core.switcher import AntigravityPhysicalManager
         from hub.server import HubEngine
 
         mgr = AntigravityPhysicalManager()
         models = mgr._pick_bucket_warmup_models({"tier": "PAID_PRO"}, "gemini")
-        self.assertEqual(models[0], "gemini-3.8-flash-tiered")
+        self.assertEqual(models, ["gemini-4-hydrogen-sonar"])
 
         now_ts = int(time.time())
         # 5 分钟前由旧模型写过 warmup_ts，但刷新后 reset_time_5h 为空、quota_5h=1.0 且 warmup_active=False -> 必须放行重热
