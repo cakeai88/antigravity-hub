@@ -47,6 +47,37 @@ def get_client_platform_user_agent() -> str:
     return f"antigravity/2.34.0 {os_name}/{arch}"
 
 
+def get_app_storage_path() -> str:
+    """返回跨平台 Antigravity Electron app_storage.json 真实路径"""
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Application Support/Antigravity/app_storage.json")
+    return os.path.expanduser("~/.config/Antigravity/app_storage.json")
+
+
+def parse_reset_duration_sec(err_text: str) -> int:
+    """解析 Google 429 响应中的 'Resets in XhYmZs' 倒计时并转为秒数，解析失败返回 0"""
+    if not err_text:
+        return 0
+    import re
+    m = re.search(r"Resets?\s+in\s+((?:\d+\s*d)?(?:\s*\d+\s*h)?(?:\s*\d+\s*m)?(?:\s*\d+\s*s)?)", str(err_text), re.I)
+    if not m:
+        return 0
+    chunk = m.group(1)
+    total = 0
+    for val, unit in re.findall(r"(\d+)\s*([dhms])", chunk, re.I):
+        n = int(val)
+        u = unit.lower()
+        if u == "d":
+            total += n * 86400
+        elif u == "h":
+            total += n * 3600
+        elif u == "m":
+            total += n * 60
+        elif u == "s":
+            total += n
+    return total
+
+
 # OAuth 与官方接口配置（支持环境变量覆盖）
 GOOGLE_CLIENT_ID = os.environ.get(
     "ANTIGRAVITY_OAUTH_CLIENT_ID",
@@ -675,7 +706,7 @@ class AntigravityPhysicalManager:
 
         # 4. 同步 Electron app_storage.json 的 lastLoginUsername 锁定（绝不清理任何对话缓存）
         try:
-            app_storage_path = os.path.expanduser("~/.config/Antigravity/app_storage.json")
+            app_storage_path = get_app_storage_path()
             if os.path.isfile(app_storage_path):
                 with open(app_storage_path, "r", encoding="utf-8") as f:
                     storage_data = json.load(f)
@@ -1049,7 +1080,7 @@ class AntigravityPhysicalManager:
 
     @staticmethod
     def _pick_bucket_warmup_models(acc: Dict[str, Any], bucket: str) -> List[str]:
-        """根据账号可用模型矩阵返回触发指定 5h 桶的最小消耗模型候选列表"""
+        """根据账号可用模型矩阵返回触发指定 5h 桶的最小消耗现役模型候选列表"""
         if bucket == "claude":
             c_mods = acc.get("claude_models") or []
             if c_mods:
@@ -1057,7 +1088,7 @@ class AntigravityPhysicalManager:
             else:
                 has_55 = (str(acc.get("claude_version") or "").strip() == "5.5")
             return ["claude-sonnet-5-5-low"] if has_55 else ["claude-sonnet-4-6"]
-        return ["gemini-3.8-flash-low", "gemini-2.5-flash"]
+        return ["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-3-flash"]
 
     @staticmethod
     def _buckets_for_warmup_mode(warmup_mode: str, model_override: str = "") -> List[str]:
@@ -1118,14 +1149,14 @@ class AntigravityPhysicalManager:
     def send_real_warmup_ping(
         self,
         access_token: str,
-        model: str = "gemini-3.8-flash-low",
+        model: str = "gemini-2.5-flash-lite",
         project: str = "aicode-consumers",
         proxy_url: str = "",
     ) -> Dict[str, Any]:
         """
         单账号官方原生 1-token 真实生成预热（严格携带 project 字段与指定模型 ID，支持单账号独立代理出口）。
         """
-        target_model = str(model or "gemini-3.8-flash-low").strip()
+        target_model = str(model or "gemini-2.5-flash-lite").strip()
         payload = {
             "project": str(project or "aicode-consumers"),
             "model": target_model,
@@ -1167,8 +1198,14 @@ class AntigravityPhysicalManager:
                 logger.warning(f"⚠️ 预热请求 HTTP {he.code} ({target_model} @ {ep}): {err_body[:200]}")
                 if he.code == 403 and "VALIDATION_REQUIRED" in err_body:
                     return {"status": "validation_blocked", "error": err_body}
+                if he.code == 404:
+                    return {"status": "model_not_found", "endpoint": ep, "model": target_model, "error": err_body}
                 if he.code == 429:
-                    return {"status": "rate_limited", "error": err_body}
+                    return {
+                        "status": "rate_limited",
+                        "error": err_body,
+                        "reset_sec": parse_reset_duration_sec(err_body),
+                    }
             except Exception as ex:
                 last_err = str(ex)
                 logger.warning(f"⚠️ 预热异常 ({target_model} @ {ep}): {ex}")
@@ -1191,6 +1228,9 @@ class AntigravityPhysicalManager:
             bkt_dict = acc.get(bkt) or {}
             w_q = _safe_float(bkt_dict.get("quota_weekly", 1.0), 1.0)
             if w_q < 0.01:
+                continue
+            q_5h_raw = bkt_dict.get("quota_5h")
+            if q_5h_raw is not None and _safe_float(q_5h_raw, 1.0) < 0.01:
                 continue
             cd_until = int(sched_entry.get(f"{bkt}_cooldown_until", 0) or 0)
             if not ignore_cooldown and cd_until > now_ts:
@@ -1376,10 +1416,26 @@ class AntigravityPhysicalManager:
                 if st == "rate_limited":
                     rate_limited = True
                     last_error = str(res.get("error") or "HTTP 429")
+                    reset_sec = int(res.get("reset_sec") or parse_reset_duration_sec(last_error) or 0)
+                    cooldown_sec = max(3600, (reset_sec + 60) if reset_sec > 0 else 3600)
+                    until_ts = now_sec + cooldown_sec
                     sched_latest = self.load_warmup_schedule()
                     se = sched_latest.setdefault(email, {"email": email})
-                    se[f"{bkt}_cooldown_until"] = now_sec + 1800
+                    se[f"{bkt}_cooldown_until"] = until_ts
+                    se["next_warmup_ts"] = max(int(se.get("next_warmup_ts") or 0), until_ts)
+                    se["status"] = "rate_limited_cooldown"
                     self.save_warmup_schedule(sched_latest)
+                    # 0 额外 HTTP 校准本地配额缓存，防止后续重复预热已耗尽桶
+                    if ("quota reached" in last_error.lower()) or ("resource has been exhausted" in last_error.lower()):
+                        hd_cal = self.load_hub_accounts()
+                        acc_cal = (hd_cal.get("accounts") or {}).get(email)
+                        if isinstance(acc_cal, dict):
+                            bd_cal = acc_cal.setdefault(bkt, {})
+                            bd_cal["quota_5h"] = 0.0
+                            bd_cal["cooldown_until"] = until_ts
+                            if reset_sec > 18000:
+                                bd_cal["quota_weekly"] = 0.0
+                            self.save_hub_accounts(hd_cal)
                     break
                 last_error = str(res.get("error") or st or "failed")
 
@@ -1634,12 +1690,20 @@ class AntigravityPhysicalManager:
         if res.get("status") == "success":
             return 1
 
-        # 非成功态设置 180 秒短退避，避免 30s 巡检死循环轰炸同一失败账号
-        if res.get("status") not in ("already_active", "skipped_no_5h"):
+        # 遇 429 严格保留 >=3600s 冷却退避，彻底杜绝 180s 死循环轰炸；其他临时错误退避 10~15 分钟
+        st = str(res.get("status") or "")
+        if st == "rate_limited":
             sched_latest = self.load_warmup_schedule()
             se = sched_latest.setdefault(target_email, {"email": target_email})
-            se["next_warmup_ts"] = int(time.time()) + 180 + random.randint(15, 60)
-            se["status"] = str(res.get("status") or "retry_wait")
+            min_until = int(time.time()) + 3600
+            se["next_warmup_ts"] = max(int(se.get("next_warmup_ts") or 0), min_until)
+            se["status"] = "rate_limited_cooldown"
+            self.save_warmup_schedule(sched_latest)
+        elif st not in ("already_active", "skipped_no_5h"):
+            sched_latest = self.load_warmup_schedule()
+            se = sched_latest.setdefault(target_email, {"email": target_email})
+            se["next_warmup_ts"] = int(time.time()) + 600 + random.randint(30, 180)
+            se["status"] = str(st or "retry_wait")
             self.save_warmup_schedule(sched_latest)
         return 0
 

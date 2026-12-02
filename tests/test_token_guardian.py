@@ -123,8 +123,9 @@ class TestTokenGuardian(unittest.TestCase):
         at = "test_at_12345"
         rt = "test_rt_12345"
         exp_ts = time.time() + 3600
+        sec_method = "write_to_macos_keychain" if sys.platform == "darwin" else "write_to_linux_secret"
 
-        with patch.object(self.mgr, "write_to_linux_secret", return_value=True) as mock_sec:
+        with patch.object(self.mgr, sec_method, return_value=True) as mock_sec:
             with patch.object(self.mgr, "sync_local_credentials") as mock_loc:
                 ok = self.mgr.sync_all_active_credentials(email, at, rt, exp_ts)
                 self.assertTrue(ok)
@@ -187,7 +188,7 @@ class TestTokenGuardian(unittest.TestCase):
 
     def test_auto_ingest_syncs_local_creds_on_newer_secret(self):
         """测试：IDE 自行续签 secret-tool 后，auto_ingest_system_account 同步更新 Hub 与本地 oauth_creds/jetski"""
-        import datetime, subprocess
+        import base64, datetime, subprocess
         email = "ide_renew@example.com"
         now = int(time.time())
         newer_exp = now + 3400
@@ -196,6 +197,11 @@ class TestTokenGuardian(unittest.TestCase):
             "token": {"access_token": "ide_fresh_at", "refresh_token": "rt_same", "expiry": newer_iso},
             "id_token_email": email
         })
+        mock_stdout = (
+            "go-keyring-base64:" + base64.b64encode(fake_kd.encode("utf-8")).decode("utf-8")
+            if sys.platform == "darwin"
+            else fake_kd
+        )
         fake_hub = {
             "active_email": email,
             "accounts": {
@@ -210,7 +216,7 @@ class TestTokenGuardian(unittest.TestCase):
                 }
             }
         }
-        mock_proc = MagicMock(returncode=0, stdout=fake_kd)
+        mock_proc = MagicMock(returncode=0, stdout=mock_stdout)
         with patch("subprocess.run", return_value=mock_proc):
             with patch("hub.server.CLI_OAUTH_TOKEN_PATH", ""):
                 with patch.object(self.engine, "load_accounts", return_value=fake_hub):

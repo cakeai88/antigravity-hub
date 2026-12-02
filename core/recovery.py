@@ -423,8 +423,9 @@ class AntigravitySessionRecoveryManager:
 
     def get_open_conversation_panes(self) -> set:
         """提取当前在 Antigravity 界面中打开的所有活体窗格会话 ID (穿透 aux-pane-v2-session)"""
+        from .switcher import get_app_storage_path
         open_ids = set()
-        app_storage_path = os.path.expanduser("~/.config/Antigravity/app_storage.json")
+        app_storage_path = get_app_storage_path()
         if os.path.isfile(app_storage_path):
             try:
                 with open(app_storage_path, "r", encoding="utf-8") as f:

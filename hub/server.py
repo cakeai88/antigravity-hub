@@ -35,10 +35,10 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "4.4.1"
-__canonical_version_tag__ = "20261124-v4.4.1-FIX_HYPRLAND_SCROLLING_TILING_LAYOUT_PARTICIPATION"
-__last_updated__ = "2026-11-24 13:46:00"
-__canonical_doctrine__ = "Antigravity Hub v4.4.1：移除窗口级 maximumHeight 防止 Hyprland 强行悬浮置顶，完美参与滚动/平铺/浮动全布局，同时内部表格恒定锁定 15 行高度"
+__version__ = "4.4.3"
+__canonical_version_tag__ = "20261202-v4.4.3-STOP_WARMUP_429_PASSIVE_LS_WATCHER_LIFECYCLE_GUARD"
+__last_updated__ = "2026-12-02 11:20:00"
+__canonical_doctrine__ = "Antigravity Hub v4.4.3：下线废弃 gemini-3.8 预热并植入 Resets-in 长退避，新增零探测 IDE 429 日志增量监听与持久化防乒乓冷却，Mac 前端退出同步销毁全量后台进程"
 
 # 纳管并注册导入引擎兼容别名，彻底根除跨平台模块丢失隐患
 from hub import importer as import_accounts_hub
@@ -1393,7 +1393,8 @@ class HubEngine:
                                         if json.load(gf).get("active") != detected_email:
                                             sync_local_needed = True
                                 if not sync_local_needed:
-                                    app_st_p = os.path.expanduser("~/.config/Antigravity/app_storage.json")
+                                    from core.switcher import get_app_storage_path
+                                    app_st_p = get_app_storage_path()
                                     if os.path.isfile(app_st_p):
                                         with open(app_st_p, "r", encoding="utf-8") as af:
                                             if json.load(af).get("agy.onboarding.lastLoginUsername") != detected_email:
@@ -2097,10 +2098,11 @@ class HubEngine:
             logger.error(f"❌ 随机错峰预热调度异常: {e}")
             return 0
 
-    def rotate_on_429(self, exhausted_email: str = "", bucket: str = "") -> Dict[str, Any]:
+    def rotate_on_429(self, exhausted_email: str = "", bucket: str = "", reset_sec: int = 0) -> Dict[str, Any]:
         """
         无额外 usage checking HTTP 的 429 事件被动切号入口：
-        收到运行中 agy CLI / IDE 的 429 耗尽信号后，直接基于本地配额状态标记耗尽并切往下一顺位可用账号。
+        收到运行中 agy CLI / IDE 的 429 耗尽信号后，直接基于本地配额状态标记耗尽并切往下一顺位可用账号，
+        同时持久化冷却时间戳彻底杜绝跨进程乒乓回切。
         """
         from core.rotator import AntigravityQuotaRotator
         data = self.load_accounts()
@@ -2115,16 +2117,20 @@ class HubEngine:
         cur_email = active_email or target_exhausted
         cur_acc = accounts.get(cur_email) if cur_email else None
         bkt = "claude" if str(bucket or "").strip().lower() == "claude" else "gemini"
+        now_ep_pre = int(time.time())
+        rst_s = max(0, int(reset_sec or 0))
+        cooldown_until = now_ep_pre + max(1800, rst_s)
         if isinstance(cur_acc, dict):
             has_5h = bool(cur_acc.get("has_5h", True))
             b_dict = cur_acc.setdefault(bkt, {})
             if isinstance(b_dict, dict):
                 prev_5h = float(b_dict.get("quota_5h", 1.0) or 0.0)
                 prev_wk = float(b_dict.get("quota_weekly", 1.0) or 0.0)
+                b_dict["cooldown_until"] = cooldown_until
                 if has_5h:
                     b_dict["quota_5h"] = 0.0
-                    # 仅当 5H 尚充沛却撞 429 且周额度已近底 (<=2.5%) 或本身 <=0.5% 时归零周额度，防止误清 1% 至 2% 残余
-                    if (prev_5h >= 0.05 and prev_wk <= 0.025) or prev_wk <= 0.005:
+                    # 仅当明确跨 5h 周重置级 429、5H 尚充沛却撞 429 且周额度近底 (<=2.5%) 或本身 <=0.5% 时归零周额度
+                    if rst_s > 18000 or (prev_5h >= 0.05 and prev_wk <= 0.025) or prev_wk <= 0.005:
                         b_dict["quota_weekly"] = 0.0
                 else:
                     b_dict["quota_weekly"] = 0.0
@@ -2133,7 +2139,7 @@ class HubEngine:
         rotator = AntigravityQuotaRotator()
         rot_mode, depletion_thresh, rot_strategy = rotator._load_runtime_settings()
         if cur_email:
-            rotator.exhausted_cooldown_map[cur_email] = time.time() + 1800.0
+            rotator.exhausted_cooldown_map[cur_email] = float(cooldown_until)
         next_email = rotator.pick_best_standby_account(
             accounts,
             cur_email,
@@ -6823,17 +6829,20 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
         elif parsed.path == "/api/rotate-on-429":
             ex_email = ""
             bkt = ""
+            rst_sec = 0
             try:
                 if post_data.strip().startswith("{"):
                     req_j = json.loads(post_data)
                     ex_email = str(req_j.get("exhausted_email") or req_j.get("email") or "").strip()
                     bkt = str(req_j.get("bucket") or "").strip()
+                    rst_sec = int(req_j.get("reset_sec") or 0)
                 else:
                     ex_email = (params.get("exhausted_email", params.get("email", [""]))[0] or "").strip()
                     bkt = (params.get("bucket", [""])[0] or "").strip()
+                    rst_sec = int(params.get("reset_sec", ["0"])[0] or 0)
             except Exception:
                 pass
-            res_j = ENGINE.rotate_on_429(exhausted_email=ex_email, bucket=bkt)
+            res_j = ENGINE.rotate_on_429(exhausted_email=ex_email, bucket=bkt, reset_sec=rst_sec)
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.end_headers()

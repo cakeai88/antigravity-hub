@@ -829,6 +829,74 @@ class TestRotatorPrecision(unittest.TestCase):
         self.assertEqual(accounts["cur@test.com"]["gemini"]["quota_5h"], 0.0)
         mock_save.assert_called()
 
+    def test_passive_log_429_watcher_and_persistent_cooldown(self):
+        """IDE 日志增量监听忽略历史 429、识别新事件并防抖；rotate_on_429 冷却持久防乒乓"""
+        from core.rotator import PassiveLog429Watcher, AntigravityQuotaRotator
+        from hub.server import HubEngine
+
+        log_path = os.path.join(self.data_dir, "language_server.log")
+        with open(log_path, "w", encoding="utf-8") as f:
+            f.write("E1130 10:00:00.000 1 errorreport.go:282] transport error (ResourceExhausted, HTTP 429): old\n")
+
+        # 启动锚定 EOF，绝不误报历史 429
+        watcher = PassiveLog429Watcher(log_path=log_path, debounce_sec=45.0)
+        self.assertIsNone(watcher.poll(now_ts=1000.0))
+
+        # 写入无关端口日志 42901，绝不误触发
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write("I1202 11:00:00.000 1 server.go:1346] Language server listening on random port at 42901\n")
+        self.assertIsNone(watcher.poll(now_ts=1005.0))
+
+        # 写入真实 Third-party quota 429
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write("E1202 11:01:00.000 2 errorreport.go:282] agent executor error: transport error (ResourceExhausted, HTTP 429): Third-party quota reached. Resets in 20h10m0s.\n")
+        ev = watcher.poll(now_ts=1010.0)
+        self.assertIsNotNone(ev)
+        self.assertEqual(ev["bucket"], "claude")
+        self.assertEqual(ev["reset_sec"], 20 * 3600 + 10 * 60)
+
+        # 45s 内防抖不重复触发
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write("E1202 11:01:01.000 2 errorreport.go:282] transport error (ResourceExhausted, HTTP 429): Individual quota reached.\n")
+        self.assertIsNone(watcher.poll(now_ts=1020.0))
+
+        # 持久化冷却验证：cur@test.com 触发 429 后即使新建 Rotator 实例也不得回选 cur@test.com
+        accounts_path = os.path.join(self.data_dir, "data", "accounts_hub.json")
+        accounts = {
+            "cur@test.com": {
+                "email": "cur@test.com",
+                "tier": "PAID_PRO",
+                "has_5h": True,
+                "refresh_token": "rt_cur",
+                "gemini": {"quota_5h": 0.9, "quota_weekly": 0.9, "reset_time_5h": ""},
+                "claude": {"quota_5h": 1.0, "quota_weekly": 0.9, "reset_time_5h": ""},
+            },
+            "standby@test.com": {
+                "email": "standby@test.com",
+                "tier": "PAID_PRO",
+                "has_5h": True,
+                "refresh_token": "rt_sb",
+                "gemini": {"quota_5h": 0.8, "quota_weekly": 0.8, "reset_time_5h": ""},
+                "claude": {"quota_5h": 1.0, "quota_weekly": 0.8, "reset_time_5h": ""},
+            },
+        }
+        _write_json(accounts_path, {"active_email": "cur@test.com", "accounts": accounts})
+        eng = HubEngine()
+        with patch.object(eng, "load_accounts", return_value={"active_email": "cur@test.com", "accounts": accounts}), \
+             patch.object(eng, "save_accounts"), \
+             patch("core.switcher.AntigravityPhysicalManager.switch_account", return_value=(True, "ok")), \
+             patch("core.rotator.BASE_DATA_DIR", self.data_dir), \
+             patch("core.switcher.BASE_DATA_DIR", self.data_dir):
+            res = eng.rotate_on_429(exhausted_email="cur@test.com", bucket="gemini", reset_sec=3600)
+        self.assertTrue(res["rotated"])
+        self.assertEqual(res["to"], "standby@test.com")
+        self.assertGreater(accounts["cur@test.com"]["gemini"]["cooldown_until"], time.time() + 3000)
+
+        # 模拟即使 quota_5h 被重置，只要还在 cooldown_until 内，新 Rotator 实例仍屏蔽 cur@test.com
+        accounts["cur@test.com"]["gemini"]["quota_5h"] = 1.0
+        fresh_rot = AntigravityQuotaRotator(data_dir=self.data_dir)
+        self.assertIsNone(fresh_rot.pick_best_standby_account(accounts, "standby@test.com", rot_mode="gemini"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

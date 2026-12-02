@@ -12,6 +12,7 @@ start_hub.py - Antigravity Hub 一键启动入口
 import os
 import sys
 import time
+import signal
 import argparse
 import threading
 import logging
@@ -103,6 +104,13 @@ def main():
             webbrowser.open(url)
 
         threading.Thread(target=open_browser, daemon=True).start()
+
+    def _handle_exit_signal(signum, _frame):
+        logger.info(f"🛑 收到退出信号 ({signum})，立即终止 Hub 服务及全部后台守护/预热线程...")
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, _handle_exit_signal)
+    signal.signal(signal.SIGINT, _handle_exit_signal)
 
     # 3. 启动 Web 控制台
     logger.info(f"🌟 Web 管理看板启动中: http://127.0.0.1:{args.port}")

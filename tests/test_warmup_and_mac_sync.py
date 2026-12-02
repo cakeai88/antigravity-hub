@@ -180,7 +180,7 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertEqual(res_fp["status"], "success")
         self.assertTrue(all(b.get("project") == "aicode-consumers" for b in captured_bodies))
         sent_models = [b.get("model") for b in captured_bodies]
-        self.assertIn("gemini-3.8-flash-low", sent_models)
+        self.assertIn("gemini-2.5-flash-lite", sent_models)
         self.assertIn("claude-sonnet-5-5-low", sent_models)
         self.assertIn("claude-sonnet-4-6", sent_models)
 
@@ -715,6 +715,61 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertEqual(fp_acc["tier"], "FREE_PRO")
         self.assertAlmostEqual(fp_acc["gemini"]["quota_5h"], 0.85)
         self.assertAlmostEqual(fp_acc["claude"]["quota_5h"], 0.99)
+
+    def test_warmup_429_long_cooldown_no_180s_loop_and_skip_zero_5h(self):
+        """遇 429 解析 Resets in 实施 >=3600s 长退避绝不 180s 死循环，且跳过 5h<=1% 已耗尽桶"""
+        from core.switcher import parse_reset_duration_sec
+
+        self.assertEqual(parse_reset_duration_sec("Resets in 72h41m2s."), 72 * 3600 + 41 * 60 + 2)
+        self.assertEqual(parse_reset_duration_sec("Resets in 20h21m38s."), 20 * 3600 + 21 * 60 + 38)
+        self.assertEqual(parse_reset_duration_sec("Resets in 45m10s."), 45 * 60 + 10)
+        self.assertEqual(parse_reset_duration_sec("no reset info"), 0)
+
+        mgr = AntigravityPhysicalManager(data_dir=self.data_dir)
+        accounts_path = os.path.join(self.data_dir, "data", "accounts_hub.json")
+        em = "rate429@example.com"
+        _write_json(
+            accounts_path,
+            {
+                "active_email": em,
+                "accounts": {
+                    em: {
+                        "email": em,
+                        "tier": "PAID_PRO",
+                        "has_5h": True,
+                        "claude_version": "5.5",
+                        "access_token": "at_429",
+                        "refresh_token": "rt_429",
+                        "expiry_timestamp": int(time.time()) + 3600,
+                        "gemini": {"quota_5h": 0.0, "quota_weekly": 0.8, "reset_time_5h": ""},
+                        "claude": {"quota_5h": 1.0, "quota_weekly": 0.8, "reset_time_5h": ""},
+                    }
+                },
+            },
+        )
+        # 1. gemini 5h=0.0 必须物理跳过预热，仅待预热 claude
+        hd = mgr.load_hub_accounts()
+        pending = mgr._account_pending_warmup_buckets(dict(hd["accounts"][em], email=em), {}, int(time.time()), warmup_mode="dual")
+        self.assertEqual(pending, ["claude"])
+
+        # 2. 触发 claude 收到 429 (Resets in 20h0m0s) -> 必须写入 >= 72000s 长冷却，绝不回落 180s
+        sched_path = mgr.warmup_schedule_file
+        _write_json(sched_path, {em: {"email": em, "next_warmup_ts": int(time.time()) - 5, "status": "scheduled"}})
+        err_429 = urllib.error.HTTPError(
+            "https://daily-cloudcode-pa.googleapis.com/v1internal:generateContent",
+            429,
+            "Too Many Requests",
+            {},
+            BytesIO(b'{"error":{"code":429,"message":"Third-party quota reached. Resets in 20h0m0s."}}'),
+        )
+        now_before = int(time.time())
+        with patch("urllib.request.urlopen", side_effect=err_429):
+            trig = mgr.check_and_trigger_due_staggered_warmup(stagger_sec=60, warmup_mode="dual")
+        self.assertEqual(trig, 0)
+        sched_after = mgr.load_warmup_schedule()
+        self.assertGreaterEqual(sched_after[em]["claude_cooldown_until"], now_before + 72000)
+        self.assertGreaterEqual(sched_after[em]["next_warmup_ts"], now_before + 72000)
+        self.assertEqual(sched_after[em]["status"], "rate_limited_cooldown")
 
 
 if __name__ == "__main__":

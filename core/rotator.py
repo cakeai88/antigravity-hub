@@ -15,6 +15,7 @@ import os
 import sys
 import time
 import json
+import re
 import logging
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Tuple
@@ -23,7 +24,8 @@ from .switcher import (
     AntigravityPhysicalManager,
     BASE_DATA_DIR,
     MANUAL_OVERRIDE_LOCK_PATH,
-    _safe_float
+    _safe_float,
+    parse_reset_duration_sec,
 )
 from .recovery import AntigravitySessionRecoveryManager
 
@@ -34,6 +36,86 @@ MIN_USABLE_WEEKLY = 0.01        # 备用选号池最低可见周额度 (UI < 1% 
 LOW_WEEKLY_SWEEP_MAX = 0.025    # 1% 至 2% 周残余清零优先阈值 (< 2.5% 即 UI 显示 <= 2%)
 SWEEP_MIN_5H = 0.15             # 扫尾清零所需最低 5H (>= 15%)，确保切换过去即可一次烧至 0%
 HEALTHY_5H_MIN = 0.015          # >= 1.5% 避免残丝 5H 抢占健康候选
+
+_LOG_429_RE = re.compile(
+    r"(?:transport error \(ResourceExhausted,\s*HTTP\s*429\)|RESOURCE_EXHAUSTED\s*\(code\s*429\)|HTTP\s*429.*?(?:quota|exhausted))",
+    re.I,
+)
+
+
+def get_language_server_log_path() -> str:
+    """返回跨平台 Antigravity IDE language_server.log 路径"""
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Logs/Antigravity/language_server.log")
+    return os.path.expanduser("~/.config/Antigravity/logs/language_server.log")
+
+
+class PassiveLog429Watcher:
+    """
+    零额外 HTTP 开销的 IDE 日志增量尾随器：
+    启动时锚定文件末尾 (EOF)，仅解析新增真实 HTTP 429 行并防抖触发被动切号。
+    """
+
+    def __init__(self, log_path: Optional[str] = None, debounce_sec: float = 45.0):
+        self.log_path = log_path or get_language_server_log_path()
+        self.debounce_sec = float(debounce_sec)
+        self._inode: Optional[int] = None
+        self._offset: int = 0
+        self._last_trigger_ts: float = 0.0
+        self._anchor_eof()
+
+    def _anchor_eof(self) -> None:
+        try:
+            st = os.stat(self.log_path)
+            self._inode = getattr(st, "st_ino", None)
+            self._offset = int(st.st_size)
+        except OSError:
+            self._inode = None
+            self._offset = 0
+
+    def poll(self, now_ts: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        now = time.time() if now_ts is None else float(now_ts)
+        try:
+            st = os.stat(self.log_path)
+        except OSError:
+            self._inode = None
+            self._offset = 0
+            return None
+
+        ino = getattr(st, "st_ino", None)
+        size = int(st.st_size)
+        if self._inode != ino or size < self._offset:
+            self._inode = ino
+            self._offset = 0
+
+        if size <= self._offset:
+            return None
+
+        read_start = max(self._offset, size - 262144)
+        try:
+            with open(self.log_path, "r", encoding="utf-8", errors="replace") as f:
+                f.seek(read_start)
+                chunk = f.read(262144)
+            self._offset = size
+        except OSError:
+            return None
+
+        matched_line = ""
+        for line in reversed(chunk.splitlines()):
+            if _LOG_429_RE.search(line):
+                matched_line = line.strip()
+                break
+
+        if not matched_line:
+            return None
+
+        if (now - self._last_trigger_ts) < self.debounce_sec:
+            return None
+
+        self._last_trigger_ts = now
+        bucket = "claude" if "third-party quota" in matched_line.lower() else "gemini"
+        reset_sec = parse_reset_duration_sec(matched_line)
+        return {"bucket": bucket, "reset_sec": reset_sec, "line": matched_line[:240]}
 
 
 def _has_usable_refresh_token(acc: Dict[str, Any]) -> bool:
@@ -157,6 +239,7 @@ class AntigravityQuotaRotator:
         self.recovery = AntigravitySessionRecoveryManager()
         self.exhausted_cooldown_map: Dict[str, float] = {}
         self.last_full_refresh_ts: float = 0.0
+        self.log_watcher = PassiveLog429Watcher()
 
     def _load_runtime_settings(self) -> Tuple[str, float, str]:
         """读取轮换模式 (gemini | paid_pro | opus_55 | all_pro | free_only | off)、对应桶告急阈值与自动选号策略"""
@@ -287,6 +370,9 @@ class AntigravityQuotaRotator:
             if self.exhausted_cooldown_map.get(email, 0) > now_ts:
                 continue
 
+            if _safe_float(acc.get("cooldown_until"), 0.0) > now_ts:
+                continue
+
             if acc.get("validation_blocked") or acc.get("region_restricted") or acc.get("disabled"):
                 continue
 
@@ -295,6 +381,8 @@ class AntigravityQuotaRotator:
 
             # opus_55 模式专盯 Claude/Opus 5.5 桶，彻底与 Gemini 配额解耦；其余模式盯 Gemini 桶
             quota_info = (acc.get("claude") or {}) if opus_55_only else (acc.get("gemini") or {})
+            if _safe_float(quota_info.get("cooldown_until"), 0.0) > now_ts:
+                continue
             # FREE 账号无 5H 限制 (quota_5h 为 None 或 has_5h=False)，5h 维度视作 1.0，由周配额单独约束
             has_5h = acc.get("has_5h")
             raw_5h = quota_info.get("quota_5h")
@@ -490,6 +578,27 @@ class AntigravityQuotaRotator:
 
         if not active_email or active_email not in accounts:
             return False
+
+        # 0.5 零网络开销 IDE 429 日志增量被动嗅探：发现真实 429 立即触发被动切号
+        if getattr(self, "log_watcher", None) is not None:
+            ev429 = self.log_watcher.poll(now_ts=time.time())
+            if ev429:
+                ev_bkt = ev429["bucket"]
+                ev_rst = int(ev429.get("reset_sec") or 0)
+                if ENGINE is not None:
+                    res429 = ENGINE.rotate_on_429(exhausted_email=active_email, bucket=ev_bkt, reset_sec=ev_rst)
+                    if res429.get("rotated"):
+                        return True
+                else:
+                    # 独立运行模式：标记本地耗尽与持久化冷却后直接进入选号流
+                    bkt_obj = accounts[active_email].setdefault(ev_bkt, {})
+                    bkt_obj["quota_5h"] = 0.0
+                    until_ts = time.time() + max(1800, ev_rst)
+                    bkt_obj["cooldown_until"] = until_ts
+                    if ev_rst > 18000:
+                        bkt_obj["quota_weekly"] = 0.0
+                    self.exhausted_cooldown_map[active_email] = until_ts
+                    self.switcher.save_hub_accounts(hub_data)
 
         # 1. 优先从运行中的本地 language_server 实时同步当前活跃账号配额 (0 外部 HTTP 开销)
         # 即使静默模式关闭了 Google usage checking，仍每 60s 检查活跃账号 OAuth2 access_token 临期自动续签，绝不让令牌挂掉导致掉登录页
