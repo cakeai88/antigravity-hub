@@ -57,13 +57,18 @@ OAUTH_CLIENT_SECRET = os.environ.get(
 )
 OAUTH_SCOPES = [
     "openid",
+    "https://www.googleapis.com/auth/aicode",
     "https://www.googleapis.com/auth/cloud-platform",
     "https://www.googleapis.com/auth/userinfo.email",
     "https://www.googleapis.com/auth/userinfo.profile",
     "https://www.googleapis.com/auth/cclog",
     "https://www.googleapis.com/auth/experimentsandconfigs"
 ]
-NATIVE_OAUTH_USER_AGENT = "vscode/1.X.X (Antigravity/4.4.0)"
+try:
+    from core.platform_utils import get_client_platform_user_agent as _get_importer_ua
+    NATIVE_OAUTH_USER_AGENT = _get_importer_ua()
+except Exception:
+    NATIVE_OAUTH_USER_AGENT = "antigravity/2.36.0 linux/amd64"
 
 
 def _atomic_write_json(file_path: str, data: Any, indent: int = 2) -> bool:

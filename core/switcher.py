@@ -726,7 +726,7 @@ class AntigravityPhysicalManager:
                 "token_type": "Bearer",
                 "expiry_date": safe_expiry_ms,
                 "id_token": "",
-                "scope": "https://www.googleapis.com/auth/userinfo.email openid https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.profile"
+                "scope": "https://www.googleapis.com/auth/aicode https://www.googleapis.com/auth/userinfo.email openid https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs"
             }
             if atomic_write_json(OAUTH_CREDS_PATH, oauth_payload):
                 try:
@@ -924,8 +924,8 @@ class AntigravityPhysicalManager:
             logger.error(f"❌ 执行 Hot Switch 异常: {e}")
             return False
 
-    def _wait_for_language_server_ready(self, new_pid: str, target_email: str = "", max_wait_sec: float = 8.0) -> bool:
-        """等待新 language_server (含 Antigravity 2.36.0 State refresh) 完成认证后再收尾"""
+    def _wait_for_language_server_ready(self, new_pid: str, target_email: str = "", max_wait_sec: float = 12.0) -> bool:
+        """等待新 language_server (含 Antigravity 2.36+ State refresh) 完成认证且模型清单就绪后再收尾"""
         import glob
         daemon_dir = os.path.expanduser("~/.gemini/antigravity/daemon")
         if not os.path.isdir(daemon_dir):
@@ -938,6 +938,7 @@ class AntigravityPhysicalManager:
             return False
         deadline = time.time() + max_wait_sec
         seen_daemon = False
+        email_ready_since = 0.0
         while time.time() < deadline:
             for jf in glob.glob(os.path.join(daemon_dir, "*.json")):
                 try:
@@ -957,10 +958,24 @@ class AntigravityPhysicalManager:
                         method="POST",
                     )
                     with urllib.request.urlopen(req, timeout=2) as resp:
-                        u_email = ((json.loads(resp.read().decode("utf-8", errors="ignore"))).get("userStatus") or {}).get("email") or ""
+                        payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                    us = payload.get("userStatus") or {}
+                    u_email = us.get("email") or ""
+                    models_list = ((us.get("cascadeModelConfigData") or {}).get("clientModelConfigs") or [])
                     if u_email and (not target_email or u_email.strip().lower() == target_email.strip().lower()):
-                        logger.info(f"✅ [Hot Switch Ready] 新 language_server (PID {pid_int}) 已确认完成状态认证: {u_email}")
-                        return True
+                        if len(models_list) > 0:
+                            logger.info(
+                                f"✅ [Hot Switch Ready] 新 language_server (PID {pid_int}) 已完成状态认证与模型目录加载 ({len(models_list)} 模型): {u_email}"
+                            )
+                            return True
+                        # 邮箱已就绪但模型目录仍在异步拉取，继续短暂等待最多 4 秒避免 IPC 接力报找不到模型
+                        if email_ready_since <= 0.0:
+                            email_ready_since = time.time()
+                        elif time.time() - email_ready_since >= 4.0:
+                            logger.warning(
+                                f"⚠️ [Hot Switch Ready] 新 language_server (PID {pid_int}) 认证已就绪但模型目录为空: {u_email}"
+                            )
+                            return True
                 except Exception:
                     pass
             time.sleep(0.35)
@@ -1496,7 +1511,11 @@ class AntigravityPhysicalManager:
                     cd_sec = int(res.get("cooldown_sec") or 600)
                     until_ts = now_sec + cd_sec
                     val_url = str(res.get("validation_url") or "").strip()
-                    updates: Dict[str, Any] = {"validation_cooldown_until": until_ts}
+                    updates: Dict[str, Any] = {
+                        "validation_blocked": True,
+                        "validation_blocked_reason": "VALIDATION_REQUIRED",
+                        "validation_cooldown_until": until_ts,
+                    }
                     if val_url:
                         updates["validation_url"] = val_url
                     acc.update(updates)

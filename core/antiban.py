@@ -333,10 +333,39 @@ def classify_403_body(body: str) -> Dict[str, Any]:
             "cooldown_sec": 0,
         }
 
-    # 2. tos_banned
+    # 2. 确定性高置信 TOS/封禁 reason 优先于模糊文本，但明确 VALIDATION_REQUIRED 不被条款链接误杀
+    hard_tos_reasons = (
+        "tos_violation",
+        "terms_of_service_violation",
+        "account_suspended",
+        "account_disabled",
+        "user_suspended",
+        "abuse_detected",
+    )
+    if any(mk in reason_blob for mk in hard_tos_reasons):
+        return {
+            "kind": "tos_banned",
+            "reason": "TOS_VIOLATION",
+            "validation_url": None,
+            "permanent_ban": True,
+            "cooldown_sec": 0,
+        }
+
+    # 3. 确定性 VALIDATION_REQUIRED（置于模糊文本封禁匹配之前，防止携带条款链接的验证挑战被误标永久封禁）
+    if "validation_required" in reason_blob or "validation_required" in low:
+        val_url = _extract_validation_url(raw, parsed)
+        return {
+            "kind": "validation_required",
+            "reason": "VALIDATION_REQUIRED",
+            "validation_url": val_url or "",
+            "permanent_ban": False,
+            "cooldown_sec": VALIDATION_COOLDOWN_SECONDS,
+        }
+
+    # 4. 文本级高置信 TOS/封禁匹配（不使用裸词 terms_of_service）
     tos_markers = (
         "tos_violation",
-        "terms_of_service",
+        "terms_of_service_violation",
         "terms of service violation",
         "violated our terms",
         "account_suspended",
@@ -356,9 +385,8 @@ def classify_403_body(body: str) -> Dict[str, Any]:
             "cooldown_sec": 0,
         }
 
-    # 3. validation_required
+    # 5. 其余验证挑战线索
     val_markers = (
-        "validation_required",
         "validation_url",
         "verify your account",
         "verification required",

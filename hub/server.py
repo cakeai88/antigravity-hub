@@ -633,13 +633,12 @@ def _parse_iso_to_epoch(iso_str: str) -> int:
 
 class HubEngine:
     def __init__(self):
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self._token_lock = threading.Lock()
         self.refreshing_now = False
         self._cached_accounts_data: Dict[str, Any] = {}
         self._5h_clock_obs: Dict[Tuple[str, str], Tuple[float, int]] = {}
-        self._triage_lock = threading.Lock()
-        self._last_403_by_token: Dict[str, Dict[str, Any]] = {}
+        self._triage_local = threading.local()
         self._initial_quota_sync_done = threading.Event()
         self._ensure_storage()
 
@@ -854,9 +853,19 @@ class HubEngine:
                             with open(df, "r", encoding="utf-8") as dff:
                                 detail = json.load(dff)
                             is_blocked = bool(detail.get("validation_blocked", False))
-                            acc["validation_blocked"] = is_blocked
-                            acc["validation_url"] = detail.get("validation_url") if is_blocked else None
-                            acc["validation_blocked_reason"] = detail.get("validation_blocked_reason", "VALIDATION_REQUIRED") if is_blocked else None
+                            now_merge = int(time.time())
+                            local_val_cd = int(acc.get("validation_cooldown_until") or 0)
+                            if is_blocked:
+                                acc["validation_blocked"] = True
+                                acc["validation_url"] = detail.get("validation_url") or acc.get("validation_url")
+                                acc["validation_blocked_reason"] = detail.get("validation_blocked_reason", "VALIDATION_REQUIRED")
+                            elif local_val_cd > now_merge and acc.get("validation_blocked"):
+                                # 本地存在未过期验证冷却锁时，不被外部工具旧缓存清空 validation_url
+                                pass
+                            else:
+                                acc["validation_blocked"] = False
+                                acc["validation_url"] = None
+                                acc["validation_blocked_reason"] = None
                         except Exception:
                             pass
 
@@ -1650,14 +1659,16 @@ class HubEngine:
     def _record_last_403(self, access_token: str, triage: Dict[str, Any]) -> None:
         if not access_token or not isinstance(triage, dict):
             return
-        with self._triage_lock:
-            self._last_403_by_token[access_token] = triage
+        self._triage_local.last_403 = (access_token, triage)
 
     def _pop_last_403(self, access_token: str) -> Optional[Dict[str, Any]]:
         if not access_token:
             return None
-        with self._triage_lock:
-            return self._last_403_by_token.pop(access_token, None)
+        pair = getattr(self._triage_local, "last_403", None)
+        self._triage_local.last_403 = None
+        if isinstance(pair, tuple) and len(pair) == 2 and pair[0] == access_token:
+            return pair[1]
+        return None
 
     def fetch_live_quota(self, access_token: str, proxy_url: str = "", project: str = "aicode-consumers") -> Tuple[Dict[str, float], Dict[str, str], Optional[str]]:
         """
@@ -2103,6 +2114,9 @@ class HubEngine:
         rt = acc.get("refresh_token")
 
         now_ts_chk = int(time.time())
+        if acc.get("disabled") or acc.get("banned"):
+            logger.debug(f"账号 {email} 已禁用或封禁，跳过本次配额探测")
+            return False
         val_cd = int(acc.get("validation_cooldown_until") or 0)
         if val_cd > now_ts_chk:
             logger.debug(f"账号 {email} 处于临时验证冷却期 (剩余 {val_cd - now_ts_chk}s)，跳过本次配额探测")
@@ -2434,7 +2448,14 @@ class HubEngine:
                     if ok:
                         success_count += 1
 
-        self.save_accounts(data)
+        # 仅合并本次实际刷新的目标邮箱回最新账本，绝不覆盖并发切号或全池刷新对其他账号的改动
+        with self.lock:
+            latest_data = self.load_accounts()
+            latest_accounts = latest_data.setdefault("accounts", {})
+            for email, refreshed_acc in targets:
+                if email in latest_accounts:
+                    latest_accounts[email] = refreshed_acc
+            self.save_accounts(latest_data)
         logger.info(f"🎯 [按邮箱精准刷新] 已完成 {success_count}/{len(targets)} 个目标账号刷新")
         return success_count
 
@@ -2451,7 +2472,14 @@ class HubEngine:
         accounts = data.get("accounts", {})
         expired_targets: List[Tuple[str, Dict[str, Any]]] = []
         for email, acc in accounts.items():
-            if not isinstance(acc, dict) or acc.get("disabled") or acc.get("validation_blocked"):
+            if (
+                not isinstance(acc, dict)
+                or acc.get("disabled")
+                or acc.get("banned")
+                or acc.get("is_forbidden")
+                or acc.get("validation_blocked")
+                or int(acc.get("validation_cooldown_until") or 0) > now_ts
+            ):
                 continue
             last_ref = int(acc.get("last_refreshed_ts", 0) or 0)
             if now_ts - last_ref < 10:
@@ -2496,7 +2524,7 @@ class HubEngine:
         """
         try:
             from core.switcher import AntigravityPhysicalManager
-            mgr = AntigravityPhysicalManager()
+            mgr = AntigravityPhysicalManager(data_dir=BASE_DATA_DIR)
             cfg = get_hub_settings()
             warmup_mode = str(cfg.get("warmup_model") or "dual")
             stagger_sec = int(cfg.get("warmup_stagger_sec") or 60)
@@ -2523,6 +2551,33 @@ class HubEngine:
                 self.refresh_single_account_quota(email, acc)
                 return True
             else:
+                # 回写预热分诊产生的风控与冷却字段，防止调用方随后的 save_accounts(data) 用旧快照覆写抹除
+                for k_sync in (
+                    "validation_blocked",
+                    "validation_blocked_reason",
+                    "validation_cooldown_until",
+                    "validation_url",
+                    "region_restricted",
+                    "banned",
+                ):
+                    if k_sync in acc_entry:
+                        acc[k_sync] = acc_entry[k_sync]
+                if st == "validation_blocked":
+                    acc_id = str(acc.get("id") or "")
+                    if acc_id:
+                        self._sync_antigravity_tools_cache(
+                            acc_id,
+                            validation_blocked=True,
+                            val_url=str(acc.get("validation_url") or ""),
+                        )
+                elif st == "rate_limited":
+                    disk_acc = (self.load_accounts().get("accounts") or {}).get(email)
+                    if isinstance(disk_acc, dict):
+                        for b_key in ("gemini", "claude"):
+                            if isinstance(disk_acc.get(b_key), dict) and disk_acc[b_key].get("cooldown_until"):
+                                acc.setdefault(b_key, {})["cooldown_until"] = disk_acc[b_key]["cooldown_until"]
+                                if disk_acc[b_key].get("quota_5h") == 0.0:
+                                    acc[b_key]["quota_5h"] = 0.0
                 logger.warning(f"⚠️ Hub 触发预热非成功: {email} -> {res}")
                 return False
         except Exception as e:
@@ -2538,7 +2593,7 @@ class HubEngine:
         """
         try:
             from core.switcher import AntigravityPhysicalManager
-            mgr = AntigravityPhysicalManager()
+            mgr = AntigravityPhysicalManager(data_dir=BASE_DATA_DIR)
             cfg = get_hub_settings()
             warmup_mode = str(cfg.get("warmup_model") or "dual")
             stagger_sec = int(cfg.get("warmup_stagger_sec") or 60)
@@ -7847,7 +7902,7 @@ def start_background_workers():
         ENGINE._initial_quota_sync_done.wait(timeout=45)
         last_global_round = 0
         from core.switcher import AntigravityPhysicalManager
-        mgr = AntigravityPhysicalManager()
+        mgr = AntigravityPhysicalManager(data_dir=BASE_DATA_DIR)
         while True:
             try:
                 cfg = get_hub_settings()

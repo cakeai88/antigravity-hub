@@ -382,7 +382,14 @@ class AntigravityQuotaRotator:
             if _safe_float(acc.get("cooldown_until"), 0.0) > now_ts:
                 continue
 
-            if acc.get("validation_blocked") or acc.get("region_restricted") or acc.get("disabled"):
+            if (
+                acc.get("validation_blocked")
+                or acc.get("region_restricted")
+                or acc.get("disabled")
+                or acc.get("banned")
+                or acc.get("is_forbidden")
+                or _safe_float(acc.get("validation_cooldown_until"), 0.0) > now_ts
+            ):
                 continue
 
             if not _has_usable_refresh_token(acc):

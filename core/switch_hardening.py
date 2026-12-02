@@ -204,10 +204,13 @@ def sync_device_profile_to_storage(
         try:
             with open(target_storage, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
-            if isinstance(loaded, dict):
-                data = loaded
+            if not isinstance(loaded, dict):
+                logger.warning("现有 storage.json 顶层非对象，为保护原有窗口配置跳过覆盖写入")
+                return False
+            data = loaded
         except Exception as exc:
-            logger.warning(f"读取现有 storage.json 异常，将使用空对象重建: {exc}")
+            logger.warning(f"读取现有 storage.json 异常，为保护原有窗口配置跳过覆盖写入: {exc}")
+            return False
 
     service_machine_id = dev_device_id
     data["telemetry.machineId"] = machine_id
@@ -296,7 +299,13 @@ def build_macos_keychain_stdin_command(
     account: str = "antigravity",
 ) -> str:
     """构造 macOS security -i 的标准输入指令，避免凭据出现在命令行 argv 中"""
+    clean_service = str(service or "").strip()
+    clean_account = str(account or "").strip()
     clean_val = str(full_val or "")
-    if "\n" in clean_val or "\r" in clean_val or '"' in clean_val:
-        raise ValueError("Keychain payload contains unsupported control or quote characters")
-    return f'add-generic-password -U -s "{service}" -a "{account}" -w "{clean_val}"\n'
+    forbidden = ("\n", "\r", '"', "\\", "\x00")
+    if not clean_service or not clean_account:
+        raise ValueError("Keychain service and account must be non-empty")
+    for label, text in (("service", clean_service), ("account", clean_account), ("payload", clean_val)):
+        if any(ch in text for ch in forbidden):
+            raise ValueError(f"Keychain {label} contains unsupported control, backslash, or quote characters")
+    return f'add-generic-password -U -s "{clean_service}" -a "{clean_account}" -w "{clean_val}"\n'
