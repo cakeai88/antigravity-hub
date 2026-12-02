@@ -1109,112 +1109,58 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertEqual(seen_bodies[0], {})
         self.assertEqual(seen_bodies[1], {"project": "aicode-consumers"})
 
-    def test_v445_fallback_edge_cases_zero_weekly_free_last_6h_and_just_expired_5h(self):
-        """v4.4.5 边界守护: 0.0 周额度不被 falsy-or 变成 1.0、FREE 临近周重置不写 5H、刚过点 5H 不覆写周额度"""
+    def test_v450_minimal_fallback_invariants(self):
+        """v4.5.0 极简诚实回退：5H 只写 5H（绝不压低或虚抬周额度、绝不伪造周重置时间），FREE 不写 5H，仅周过期才归 1.0"""
         from datetime import datetime, timedelta, timezone
+        from core.switcher import AntigravityPhysicalManager
         from hub.server import HubEngine
+
+        mgr = AntigravityPhysicalManager()
+        self.assertEqual(mgr._pick_bucket_warmup_models({"tier": "PAID_PRO"}, "gemini"), ["gemini-4-hydrogen-sonar"])
+
+        now_ts = int(time.time())
+        unverified_bkt = {"quota_5h": 1.0, "reset_time_5h": "", "warmup_active": False, "warmup_ts": now_ts - 300}
+        self.assertFalse(mgr.is_bucket_counting_down(unverified_bkt, now_ts, last_warmup_ts=now_ts - 300))
 
         with patch.object(HubEngine, "_ensure_storage", lambda self: None):
             eng = HubEngine()
 
         now = datetime.now(timezone.utc)
         rst_5h = (now + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rst_5h_locked = (now + timedelta(seconds=17990)).strftime("%Y-%m-%dT%H:%M:%SZ")
         rst_5h_just_past = (now - timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        rst_wk = (now + timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rst_wk_future = (now + timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rst_wk_past = (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-        # 1. gemini.quota_weekly == 0.0 时，gemini4 回退不得将其 falsy-or 成 1.0
-        acc_zero = {
-            "has_5h": True,
-            "gemini": {"quota_5h": 0.0, "quota_weekly": 0.0, "reset_time_weekly": rst_wk},
-            "gemini4": None,
-        }
-        eng._apply_gemini4_model_fallback(acc_zero, 0.0, rst_5h)
-        self.assertAlmostEqual(acc_zero["gemini4"]["quota_weekly"], 0.0)
-
-        # 2. FREE 账号 (has_5h=False) 周重置仅剩 2 小时时，绝不能写入 quota_5h
-        acc_free = {
-            "has_5h": False,
-            "gemini": {"quota_5h": None, "quota_weekly": 0.80, "reset_time_weekly": rst_5h},
-        }
+        # 1. FREE 账号周重置仅剩 2 小时时绝不写 quota_5h
+        acc_free = {"has_5h": False, "gemini": {"quota_5h": None, "quota_weekly": 0.80, "reset_time_weekly": rst_5h}}
         eng._apply_gemini_model_fallback("free@example.com", acc_free, 0.75, rst_5h, has_5h_bucket=False)
         self.assertIsNone(acc_free["gemini"]["quota_5h"])
         self.assertAlmostEqual(acc_free["gemini"]["quota_weekly"], 0.75)
 
-        # 3. PRO 账号 5H 重置时间刚过期 60s（服务端尚未清零）时，不得误判周窗口压低 quota_weekly
-        acc_skew = {
-            "has_5h": True,
-            "gemini": {"quota_5h": 0.02, "quota_weekly": 0.65, "reset_time_weekly": rst_wk, "reset_time": rst_wk},
-        }
+        # 2. PRO 账号 5H 刚过期 60s 不误压低周额度
+        acc_skew = {"has_5h": True, "gemini": {"quota_5h": 0.02, "quota_weekly": 0.65, "reset_time_weekly": rst_wk_future, "reset_time": rst_wk_future}}
         eng._apply_gemini_model_fallback("pro@example.com", acc_skew, 0.02, rst_5h_just_past, has_5h_bucket=True)
         self.assertAlmostEqual(acc_skew["gemini"]["quota_weekly"], 0.65)
-        self.assertEqual(acc_skew["gemini"]["reset_time_weekly"], rst_wk)
+        self.assertEqual(acc_skew["gemini"]["reset_time_weekly"], rst_wk_future)
 
-    def test_v446_real_warmup_model_unverified_stale_rearm_and_weekly_anchor(self):
-        """v4.4.7 Gemini 预热仅使用现役 Hydrogen (gemini-4-hydrogen-sonar)、未锁表旧预热放行重热、0.99993 立即锁表并锚定 7 天周重置"""
-        from datetime import datetime, timedelta, timezone
-        from core.switcher import AntigravityPhysicalManager
-        from hub.server import HubEngine
+        # 3. 1-token 扣减到 0.99993336 立即锁定 5H，但绝不伪造 reset_time_weekly
+        acc_warm = {"has_5h": True, "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0, "reset_time_5h": "", "reset_time_weekly": ""}}
+        eng._apply_gemini_model_fallback("warm@example.com", acc_warm, 0.99993336, rst_5h_locked, has_5h_bucket=True)
+        self.assertEqual(acc_warm["gemini"]["reset_time_5h"], rst_5h_locked)
+        self.assertTrue(acc_warm["gemini"]["warmup_active"])
+        self.assertEqual(acc_warm["gemini"]["reset_time_weekly"], "")
 
-        mgr = AntigravityPhysicalManager()
-        models = mgr._pick_bucket_warmup_models({"tier": "PAID_PRO"}, "gemini")
-        self.assertEqual(models, ["gemini-4-hydrogen-sonar"])
-
-        now_ts = int(time.time())
-        # 5 分钟前由旧模型写过 warmup_ts，但刷新后 reset_time_5h 为空、quota_5h=1.0 且 warmup_active=False -> 必须放行重热
-        unverified_bkt = {"quota_5h": 1.0, "reset_time_5h": "", "warmup_active": False, "warmup_ts": now_ts - 300}
-        self.assertFalse(mgr.is_bucket_counting_down(unverified_bkt, now_ts, last_warmup_ts=now_ts - 300))
-
-        # 刚发完 2-token gemini-3.8-flash-tiered 扣减到 0.99993336 -> 必须立即识别锁表并锚定 7 天周重置
-        with patch.object(HubEngine, "_ensure_storage", lambda self: None):
-            eng = HubEngine()
-        rst_5h_locked = (datetime.now(timezone.utc) + timedelta(seconds=17990)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        acc = {
-            "has_5h": True,
-            "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0, "reset_time_5h": "", "reset_time_weekly": ""},
-        }
-        eng._apply_gemini_model_fallback("superdunova@example.com", acc, 0.99993336, rst_5h_locked, has_5h_bucket=True)
-        self.assertEqual(acc["gemini"]["reset_time_5h"], rst_5h_locked)
-        self.assertTrue(acc["gemini"]["warmup_active"])
-        self.assertTrue(bool(acc["gemini"]["reset_time_weekly"]))
-        self.assertNotEqual(acc["gemini"]["reset_time_weekly"], rst_5h_locked)
-
-    def test_v448_5h_reset_to_full_never_inflates_midweek_weekly_quota(self):
-        """v4.4.8 5H 重置回满 (1.0) 时绝不可把周中剩余 49.5%/74.5% 虚抬回 100%；仅周重置时间真实到期后才归 1.0"""
-        from datetime import datetime, timedelta, timezone
-        from hub.server import HubEngine
-
-        with patch.object(HubEngine, "_ensure_storage", lambda self: None):
-            eng = HubEngine()
-
-        now = datetime.now(timezone.utc)
-        rst_5h = (now + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        rst_wk_future = (now + timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        rst_wk_past = (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-        # 1. 周中剩余 49.5%（无论 reset_time_weekly 在未来还是为空），5H 回满 1.0 绝不可虚抬周额度
-        acc_mid = {
-            "has_5h": True,
-            "gemini": {"quota_5h": 0.02, "quota_weekly": 0.495, "reset_time_weekly": rst_wk_future, "reset_time": rst_wk_future},
-            "gemini4": {"quota_weekly": 0.495, "reset_time_weekly": rst_wk_future},
-        }
-        eng._apply_gemini_model_fallback("dunova888@example.com", acc_mid, 1.0, rst_5h, has_5h_bucket=True)
-        eng._apply_gemini4_model_fallback(acc_mid, 1.0, rst_5h)
+        # 4. 周中 49.5% 在 5H 回满 1.0 时绝不被虚抬回 100%；仅周重置真实过期才归 1.0
+        acc_mid = {"has_5h": True, "gemini": {"quota_5h": 0.02, "quota_weekly": 0.495, "reset_time_weekly": rst_wk_future, "reset_time": rst_wk_future}}
+        eng._apply_gemini_model_fallback("mid@example.com", acc_mid, 1.0, rst_5h, has_5h_bucket=True)
         self.assertAlmostEqual(acc_mid["gemini"]["quota_5h"], 1.0)
         self.assertAlmostEqual(acc_mid["gemini"]["quota_weekly"], 0.495, places=4)
-        self.assertEqual(acc_mid["gemini"]["reset_time_weekly"], rst_wk_future)
-        self.assertAlmostEqual(acc_mid["gemini4"]["quota_weekly"], 0.495, places=4)
 
-        # 2. 周重置时间已真实过期，5H 回满 1.0 时才归位周额度为 1.0 并清空旧周重置时间
-        acc_exp = {
-            "has_5h": True,
-            "gemini": {"quota_5h": 0.02, "quota_weekly": 0.495, "reset_time_weekly": rst_wk_past, "reset_time": rst_wk_past},
-            "gemini4": {"quota_weekly": 0.495, "reset_time_weekly": rst_wk_past},
-        }
-        eng._apply_gemini_model_fallback("expired@example.com", acc_exp, 1.0, rst_5h, has_5h_bucket=True)
-        eng._apply_gemini4_model_fallback(acc_exp, 1.0, rst_5h)
+        acc_exp = {"has_5h": True, "gemini": {"quota_5h": 0.02, "quota_weekly": 0.495, "reset_time_weekly": rst_wk_past, "reset_time": rst_wk_past}}
+        eng._apply_gemini_model_fallback("exp@example.com", acc_exp, 1.0, rst_5h, has_5h_bucket=True)
         self.assertAlmostEqual(acc_exp["gemini"]["quota_weekly"], 1.0)
         self.assertEqual(acc_exp["gemini"]["reset_time_weekly"], "")
-        self.assertAlmostEqual(acc_exp["gemini4"]["quota_weekly"], 1.0)
 
 
 if __name__ == "__main__":

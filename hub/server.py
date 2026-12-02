@@ -35,10 +35,10 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "4.4.8"
-__canonical_version_tag__ = "20261202-v4.4.8-5H_RESET_NEVER_INFLATES_MIDWEEK_WEEKLY_QUOTA"
-__last_updated__ = "2026-12-02 15:31:00"
-__canonical_doctrine__ = "Antigravity Hub v4.4.8：禁止 5H 窗口回满 (1.0) 反向虚抬周中真实 quota_weekly（仅在周重置时间真实到期后归 1.0），根除切号前后周额度虚高跳变"
+__version__ = "4.5.0"
+__canonical_version_tag__ = "20261202-v4.5.0-MINIMAL_CLEAN_NO_WEEKLY_GUESSING"
+__last_updated__ = "2026-12-02 15:41:00"
+__canonical_doctrine__ = "Antigravity Hub v4.5.0：彻底减法重修，删除猜测性周锚点与 gemini4 回退层，5H 只写 5H、周只写周、绝不互猜；统一现役 gemini-4-hydrogen-sonar 预热与 Linux Qt 仅 HDY 显示"
 
 # 纳管并注册导入引擎兼容别名，彻底根除跨平台模块丢失隐患
 from hub import importer as import_accounts_hub
@@ -687,10 +687,9 @@ class HubEngine:
         sched_entry: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """
-        当 RetrieveUserQuotaSummary / retrieveUserQuotaSummary 省略 Gemini 分组时，
-        用 fetchAvailableModels 或 GetUserStatus 的 Gemini 实时分数安全回填：
-        - 若 resetTime 属于 5H 窗口 (<= 6h)，仅更新 quota_5h 与 5H 倒计时，严禁压低覆写 quota_weekly 或清空 reset_time_weekly；
-        - 若 resetTime 属于周窗口 (> 6h) 或无 5H 窗口，再同步 quota_weekly 与 reset_time_weekly。
+        当 Summary 省略 Gemini 分组时的最小诚实回填（绝不互猜、绝不伪造周锚点）：
+        - 5H 窗口 (<= 6h)：仅写 quota_5h 与 5H 倒计时；周额度只在 reset_time_weekly 真实过期后才归 1.0；
+        - 周窗口 (> 6h) 或 FREE：仅写 quota_weekly 与 reset_time_weekly。
         """
         g_d = acc.setdefault("gemini", {})
         rem_val = float(g_model_rem)
@@ -705,40 +704,17 @@ class HubEngine:
                 g_d["quota_5h"] = rem_val
                 changed = True
             old_rw_ts = _parse_iso_to_epoch(str(g_d.get("reset_time_weekly") or ""))
-            weekly_expired = bool(old_rw_ts > 0 and old_rw_ts <= now_ep)
-            prev_wk = g_d.get("quota_weekly")
-            if prev_wk is None:
+            if g_d.get("quota_weekly") is None:
                 g_d["quota_weekly"] = 1.0
                 changed = True
-            elif weekly_expired:
-                if float(prev_wk) != 1.0:
-                    g_d["quota_weekly"] = 1.0
-                    changed = True
+            elif old_rw_ts > 0 and old_rw_ts <= now_ep:
+                g_d["quota_weekly"] = 1.0
                 g_d["reset_time_weekly"] = ""
                 g_d["reset_time"] = ""
-                old_rw_ts = 0
                 changed = True
             prev_rst5 = g_d.get("reset_time_5h", "")
-            self._record_5h_clock_state(
-                email, "gemini", rem_val, rst_str, g_d, sched_entry=sched_entry
-            )
+            self._record_5h_clock_state(email, "gemini", rem_val, rst_str, g_d, sched_entry=sched_entry)
             if g_d.get("reset_time_5h", "") != prev_rst5:
-                changed = True
-            if old_rw_ts > now_ep and (old_rw_ts - now_ep) <= 6 * 3600:
-                g_d["reset_time_weekly"] = ""
-                g_d["reset_time"] = ""
-                changed = True
-            # 若已由真实预热锁定 5H (warmup_active + reset_time_5h) 且周配额为新周期满额但缺周重置时间，同步锚定 7 天周重置时刻
-            if (
-                not g_d.get("reset_time_weekly")
-                and g_d.get("warmup_active")
-                and bool(g_d.get("reset_time_5h"))
-                and float(g_d.get("quota_weekly", 1.0)) >= 0.999
-                and rst_ts > now_ep
-            ):
-                wk_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime((rst_ts - 18000) + 7 * 86400))
-                g_d["reset_time_weekly"] = wk_iso
-                g_d["reset_time"] = wk_iso
                 changed = True
         else:
             if g_d.get("quota_weekly") != rem_val:
@@ -754,72 +730,10 @@ class HubEngine:
                     g_d["reset_time_5h"] = ""
                     g_d["warmup_active"] = False
                     changed = True
-            else:
-                prev_g5h = g_d.get("quota_5h")
-                if prev_g5h is None or rem_val >= 0.999 or rem_val > float(prev_g5h):
-                    if prev_g5h != rem_val:
-                        g_d["quota_5h"] = rem_val
-                        changed = True
-                if rem_val >= 0.999 and (g_d.get("reset_time_5h") or g_d.get("warmup_active")):
-                    g_d["reset_time_5h"] = ""
-                    g_d["warmup_active"] = False
-                    changed = True
-        return changed
-
-    def _apply_gemini4_model_fallback(
-        self,
-        acc: Dict[str, Any],
-        g4_rem: float,
-        g4_rst: str,
-    ) -> bool:
-        """
-        当 Summary 未单独返回 gemini4-weekly 桶时，用模型级 Gemini 4 配额安全回填：
-        若 resetTime 属于 5H 窗口 (<= 6h)，严禁把 5H 残值或 5H 重置时间写入 gemini4.quota_weekly / reset_time_weekly。
-        """
-        rem_val = float(g4_rem)
-        rst_str = str(g4_rst or "").strip()
-        rst_ts = _parse_iso_to_epoch(rst_str)
-        now_ep = int(time.time())
-        has_5h_bucket = bool(acc.get("has_5h", True))
-        is_5h_win = bool(has_5h_bucket and rst_ts > 0 and (now_ep - 3600) <= rst_ts <= (now_ep + 6 * 3600))
-        g_d = acc.get("gemini") or {}
-        changed = False
-
-        g4_d = acc.get("gemini4")
-        if not isinstance(g4_d, dict):
-            g4_d = {}
-            acc["gemini4"] = g4_d
-            changed = True
-
-        if is_5h_win:
-            raw_g_wk = g_d.get("quota_weekly")
-            fallback_wk = float(raw_g_wk) if raw_g_wk is not None else 1.0
-            fallback_rst = str(g_d.get("reset_time_weekly") or "")
-            fb_rst_ts = _parse_iso_to_epoch(fallback_rst)
-            if fb_rst_ts > 0 and (now_ep - 3600) <= fb_rst_ts <= (now_ep + 6 * 3600):
-                fallback_rst = ""
-            old_rw = str(g4_d.get("reset_time_weekly") or "")
-            old_rw_ts = _parse_iso_to_epoch(old_rw)
-            g4_weekly_expired = bool(old_rw_ts > 0 and old_rw_ts <= now_ep)
-            if g4_d.get("quota_weekly") is None:
-                g4_d["quota_weekly"] = fallback_wk
-                changed = True
-            elif g4_weekly_expired:
-                if float(g4_d["quota_weekly"]) != 1.0:
-                    g4_d["quota_weekly"] = 1.0
-                    changed = True
-                g4_d["reset_time_weekly"] = fallback_rst
-                old_rw_ts = 0
-                changed = True
-            if old_rw_ts > 0 and (now_ep - 3600) <= old_rw_ts <= (now_ep + 6 * 3600):
-                g4_d["reset_time_weekly"] = fallback_rst
-                changed = True
-        else:
-            if g4_d.get("quota_weekly") != rem_val:
-                g4_d["quota_weekly"] = rem_val
-                changed = True
-            if rst_str and g4_d.get("reset_time_weekly") != rst_str:
-                g4_d["reset_time_weekly"] = rst_str
+            elif rem_val >= 0.999 and (g_d.get("quota_5h") != rem_val or g_d.get("reset_time_5h") or g_d.get("warmup_active")):
+                g_d["quota_5h"] = rem_val
+                g_d["reset_time_5h"] = ""
+                g_d["warmup_active"] = False
                 changed = True
         return changed
 
@@ -1385,22 +1299,18 @@ class HubEngine:
                     if self._apply_gemini_model_fallback(email, acc, g_model_rem, g_model_rst, has_5h_bucket):
                         updated_any = True
 
-                # 只有在 RetrieveUserQuotaSummary 未明确抓取到 Gemini 4 时，才采用 GetUserStatus 进行兜底判定
+                # 只有在 RetrieveUserQuotaSummary 未明确抓取到 Gemini 4 时，仅采用 Argon 真源（绝不用 5H 猜测覆写周额度）
                 if not g4_from_ls_summary:
                     if (argon_disabled and argon_found is None and not has_hydrogen) or (c_models and not has_55 and argon_found is None and not has_hydrogen):
                         if acc.get("gemini4") is not None:
                             acc["gemini4"] = None
                             updated_any = True
                     elif argon_found is not None:
-                        if self._apply_gemini4_model_fallback(acc, argon_found["quota_weekly"], argon_found["reset_time_weekly"]):
-                            updated_any = True
-                    elif g4_pairs:
-                        g4_min_rem, g4_min_rst = min(
-                            g4_pairs,
-                            key=lambda p: (p[0], _parse_iso_to_epoch(p[1]) or 10**18),
-                        )
-                        if self._apply_gemini4_model_fallback(acc, g4_min_rem, g4_min_rst):
-                            updated_any = True
+                        ar_rst_ts = _parse_iso_to_epoch(str(argon_found.get("reset_time_weekly") or ""))
+                        if not (ar_rst_ts > 0 and (int(time.time()) - 3600) <= ar_rst_ts <= (int(time.time()) + 6 * 3600)):
+                            if acc.get("gemini4") != argon_found:
+                                acc["gemini4"] = argon_found
+                                updated_any = True
 
                 if c_models or saw_disabled_claude:
                     new_ver = "5.5" if (c_models and has_55) else ("4.6" if c_models else "hdy")
@@ -2257,8 +2167,6 @@ class HubEngine:
                 if resets.get("3p-weekly"):
                     acc["claude"]["reset_time_weekly"] = resets["3p-weekly"]
                     acc["claude"]["reset_time"] = resets["3p-weekly"]
-            elif model_meta.get("ok") and model_meta.get("claude_rem") is not None and not model_meta.get("claude_disabled"):
-                acc["claude"]["quota_weekly"] = float(model_meta["claude_rem"])
 
             if "3p-5h" in quotas and (has_5h_bucket or bool(resets.get("3p-5h"))):
                 c_5h = quotas["3p-5h"]
@@ -2274,7 +2182,7 @@ class HubEngine:
                 if not has_5h_bucket:
                     acc["claude"]["warmup_active"] = False
 
-            # Gemini 4 周配额专属提取 (优先 retrieveUserQuotaSummary，省略时安全回落 fetchAvailableModels，绝不以 5H 残值覆写周额度)
+            # Gemini 4 周配额专属提取（仅以官方 retrieveUserQuotaSummary 为真源，绝不拿 5H 猜测覆写）
             g4_weekly_quota = quotas.get("gemini4-weekly")
             g4_weekly_reset = resets.get("gemini4-weekly", "")
             if g4_weekly_quota is not None:
@@ -2283,10 +2191,6 @@ class HubEngine:
                 acc["gemini4"]["quota_weekly"] = g4_weekly_quota
                 if g4_weekly_reset:
                     acc["gemini4"]["reset_time_weekly"] = g4_weekly_reset
-            elif model_meta.get("ok") and model_meta.get("gemini4_rem") is not None:
-                self._apply_gemini4_model_fallback(
-                    acc, float(model_meta["gemini4_rem"]), str(model_meta.get("gemini4_rst") or "")
-                )
 
         # 3. 更新模型矩阵与四档/仅 HDY 天蓝分层判定
         try:

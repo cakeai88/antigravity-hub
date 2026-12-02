@@ -1315,14 +1315,6 @@ class AntigravityPhysicalManager:
                 g_d["reset_time_5h"] = g_iso
                 g_d["warmup_ts"] = now_sec
                 g_d["warmup_active"] = True
-                if not g_d.get("reset_time_weekly") and _safe_float(g_d.get("quota_weekly"), 1.0) >= 0.999 and g_ts > now_sec:
-                    wk_ts = (g_ts - 18000) + 7 * 86400
-                    wk_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(wk_ts))
-                    g_d["reset_time_weekly"] = wk_iso
-                    g_d["reset_time"] = wk_iso
-                    g4_d = acc_entry.get("gemini4")
-                    if isinstance(g4_d, dict) and not g4_d.get("reset_time_weekly"):
-                        g4_d["reset_time_weekly"] = wk_iso
             if "3p-weekly" in live_quotas:
                 c_d["quota_weekly"] = live_quotas["3p-weekly"]
             if live_resets.get("3p-weekly"):
