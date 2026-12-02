@@ -124,7 +124,14 @@ def build_region_change_url(email: str = "") -> str:
 SERVER_PORT = 18088
 
 # 严格对齐宿主机真实系统架构的统一客户端 User-Agent，杜绝三套互相冲突的跨平台伪造指纹
-from core.switcher import get_client_platform_user_agent
+from core.platform_utils import get_client_platform_user_agent
+from core.antiban import (
+    VALIDATION_COOLDOWN_SECONDS,
+    classify_403_body,
+    compute_refresh_slot_delays_ms,
+    compute_token_refresh_jitter_sec,
+    should_accept_quota_snapshot,
+)
 NATIVE_OAUTH_USER_AGENT = get_client_platform_user_agent()
 TOKEN_REFRESH_SKEW_SECONDS = 900  # 15 分钟临期偏置，平时 100% 本地复用，杜绝高频轰炸
 ANTIGRAVITY_TOOLS_DIR = os.path.expanduser("~/.antigravity_tools")
@@ -631,6 +638,8 @@ class HubEngine:
         self.refreshing_now = False
         self._cached_accounts_data: Dict[str, Any] = {}
         self._5h_clock_obs: Dict[Tuple[str, str], Tuple[float, int]] = {}
+        self._triage_lock = threading.Lock()
+        self._last_403_by_token: Dict[str, Dict[str, Any]] = {}
         self._initial_quota_sync_done = threading.Event()
         self._ensure_storage()
 
@@ -1427,7 +1436,7 @@ class HubEngine:
             if not detected_email:
                 try:
                     t_url = f"https://oauth2.googleapis.com/tokeninfo?access_token={at}"
-                    req = urllib.request.Request(t_url, headers={"User-Agent": "AntigravityHub/2.1"})
+                    req = urllib.request.Request(t_url, headers={"User-Agent": NATIVE_OAUTH_USER_AGENT})
                     ctx = ssl.create_default_context()
                     with urllib.request.urlopen(req, timeout=3, context=ctx) as r:
                         t_info = json.loads(r.read().decode("utf-8"))
@@ -1638,12 +1647,25 @@ class HubEngine:
             logger.error(f"Google Token 刷新失败: {e}")
             return None
 
+    def _record_last_403(self, access_token: str, triage: Dict[str, Any]) -> None:
+        if not access_token or not isinstance(triage, dict):
+            return
+        with self._triage_lock:
+            self._last_403_by_token[access_token] = triage
+
+    def _pop_last_403(self, access_token: str) -> Optional[Dict[str, Any]]:
+        if not access_token:
+            return None
+        with self._triage_lock:
+            return self._last_403_by_token.pop(access_token, None)
+
     def fetch_live_quota(self, access_token: str, proxy_url: str = "", project: str = "aicode-consumers") -> Tuple[Dict[str, float], Dict[str, str], Optional[str]]:
         """
         拉取配额，返回: (quotas, resets, validation_url)
         若触发 403 VALIDATION_REQUIRED，validation_url 会携带解封链接；
         兼容 FREE 账号在空请求体返回 403 SUBSCRIPTION_REQUIRED 时自动回退携带 {"project": "aicode-consumers"}。
         """
+        self._pop_last_403(access_token)
         ctx = ssl.create_default_context()
 
         def _do_quota_req(proj_val: Optional[str]) -> Dict[str, Any]:
@@ -1681,13 +1703,10 @@ class HubEngine:
                     logger.warning(f"获取官方配额 HTTP 异常 {he.code}: {body}")
                     val_url = None
                     if he.code == 403:
-                        try:
-                            err_j = json.loads(body)
-                            for det in err_j.get("error", {}).get("details", []):
-                                if det.get("reason") == "VALIDATION_REQUIRED":
-                                    val_url = det.get("metadata", {}).get("validation_url", "")
-                        except Exception:
-                            pass
+                        triage = classify_403_body(body)
+                        self._record_last_403(access_token, triage)
+                        if triage.get("kind") == "validation_required":
+                            val_url = triage.get("validation_url") or ""
                     return {}, {}, val_url
             def _parse_groups(groups_list: list) -> None:
                 for group in groups_list or []:
@@ -1743,13 +1762,10 @@ class HubEngine:
             logger.warning(f"获取官方配额 HTTP 异常 {he.code}: {body}")
             val_url = None
             if he.code == 403:
-                try:
-                    err_j = json.loads(body)
-                    for det in err_j.get("error", {}).get("details", []):
-                        if det.get("reason") == "VALIDATION_REQUIRED":
-                            val_url = det.get("metadata", {}).get("validation_url", "")
-                except Exception:
-                    pass
+                triage = classify_403_body(body)
+                self._record_last_403(access_token, triage)
+                if triage.get("kind") == "validation_required":
+                    val_url = triage.get("validation_url") or ""
             return {}, {}, val_url
         except Exception as e:
             logger.warning(f"获取官方配额失败: {e}")
@@ -2086,6 +2102,12 @@ class HubEngine:
         acc_id = acc.get("id", "")
         rt = acc.get("refresh_token")
 
+        now_ts_chk = int(time.time())
+        val_cd = int(acc.get("validation_cooldown_until") or 0)
+        if val_cd > now_ts_chk:
+            logger.debug(f"账号 {email} 处于临时验证冷却期 (剩余 {val_cd - now_ts_chk}s)，跳过本次配额探测")
+            return False
+
         # 1. 严格先通过 ensure_fresh_token 确保 token 新鲜 (彻底消除因 401 导致的假死与死锁)
         at, was_refreshed = self.ensure_fresh_token(acc)
         if not at:
@@ -2097,7 +2119,8 @@ class HubEngine:
         quotas, resets, val_url = (
             self.fetch_live_quota(at, proxy_url=proxy_url) if proxy_url else self.fetch_live_quota(at)
         )
-        if not quotas and not val_url and rt:
+        triage = self._pop_last_403(at)
+        if not quotas and not val_url and triage is None and rt:
             # 捕获 401 或无效 Token，启动强制刷新一次性自愈
             logger.warning(f"⚠️ 账号 {email} 探测配额返回空或 401，立即启动强制 Token 续签自愈...")
             new_at, ok = self.ensure_fresh_token(acc, force=True)
@@ -2106,14 +2129,32 @@ class HubEngine:
                 quotas, resets, val_url = (
                     self.fetch_live_quota(at, proxy_url=proxy_url) if proxy_url else self.fetch_live_quota(at)
                 )
-        if val_url is not None:
-            # 捕获到 Google 风控拦截，立即熔断
+                triage = self._pop_last_403(at)
+        if val_url is not None or (triage and triage.get("kind") == "validation_required"):
+            # 捕获到 Google 风控拦截，立即熔断并设置 10 分钟临时验证冷却
+            resolved_url = val_url if val_url is not None else (triage.get("validation_url") or "")
             acc["validation_blocked"] = True
-            acc["validation_url"] = val_url
+            acc["validation_url"] = resolved_url
             acc["validation_blocked_reason"] = "VALIDATION_REQUIRED"
-            self._sync_antigravity_tools_cache(acc_id, validation_blocked=True, val_url=val_url)
-            logger.error(f"🚨 [风控捕获] 账号 {email} 触发 Google VALIDATION_REQUIRED，已熔断！解封地址: {val_url}")
+            acc["validation_cooldown_until"] = int(time.time()) + VALIDATION_COOLDOWN_SECONDS
+            self._sync_antigravity_tools_cache(acc_id, validation_blocked=True, val_url=resolved_url)
+            logger.error(f"🚨 [风控捕获] 账号 {email} 触发 Google VALIDATION_REQUIRED，已熔断并冷却 10 分钟！解封地址: {resolved_url}")
             return False
+        if triage:
+            t_kind = triage.get("kind")
+            if t_kind == "location_unsupported":
+                acc["region_restricted"] = True
+                acc["region_code"] = acc.get("region_code") or "CN"
+                acc["region_reason"] = triage.get("reason") or "UNSUPPORTED_LOCATION"
+                acc["region_change_url"] = build_region_change_url(email)
+                acc["_region_checked_ts"] = int(time.time())
+                logger.warning(f"🚩 [403 精细分诊] 账号 {email} 为地区受限 ({acc['region_reason']})，不标永久封禁")
+                return False
+            if t_kind == "tos_banned":
+                acc["banned"] = True
+                acc["ban_reason"] = triage.get("reason") or "TOS_VIOLATION"
+                logger.error(f"⛔ [403 精细分诊] 账号 {email} 触发高置信 TOS/封禁 ({acc['ban_reason']})")
+                return False
 
         # 2.5 若显式 probe_meta、缺模型矩阵、summary 失败或省略 Gemini 分组，则同步探测 fetchAvailableModels 获取真实模型矩阵与 model-level 实时配额
         model_meta: Dict[str, Any] = {"ok": False}
@@ -2138,11 +2179,12 @@ class HubEngine:
                 model_meta = self.fetch_model_matrix_and_quotas(at, proxy_url=proxy_url)
 
         if quotas or model_meta.get("ok"):
-            # 只要成功返回配额或模型矩阵，立即清除 validation_blocked、validation_url 并同步持久化
+            # 只要成功返回配额或模型矩阵，立即清除 validation_blocked、validation_url、冷却期并同步持久化
             was_blocked = acc.get("validation_blocked", False)
             acc["validation_blocked"] = False
             acc["validation_url"] = None
             acc["validation_blocked_reason"] = None
+            acc["validation_cooldown_until"] = 0
             if was_blocked:
                 logger.info(f"🎉 [风控自愈复权] 账号 {email} 探测配额成功，已自动清除 validation_blocked！")
             self._sync_antigravity_tools_cache(acc_id, validation_blocked=False)
@@ -2167,6 +2209,7 @@ class HubEngine:
             g_model_rst = str(model_meta.get("gemini_rst") or "") if model_meta.get("ok") else ""
             g_model_rst_ts = _parse_iso_to_epoch(g_model_rst)
             now_ep = int(time.time())
+            prev_obs_ts = int(acc.get("last_refreshed_ts") or 0)
             g_model_is_5h = bool(g_model_rst_ts > now_ep and (g_model_rst_ts - now_ep) <= 6 * 3600)
 
             if has_gemini_group:
@@ -2176,16 +2219,18 @@ class HubEngine:
             acc["has_5h"] = has_5h_bucket
 
             if has_gemini_group:
-                acc["gemini"]["quota_weekly"] = quotas.get("gemini-weekly", acc["gemini"].get("quota_weekly", 1.0))
-                if resets.get("gemini-weekly"):
-                    acc["gemini"]["reset_time_weekly"] = resets["gemini-weekly"]
-                    acc["gemini"]["reset_time"] = resets["gemini-weekly"]
+                if should_accept_quota_snapshot(acc["gemini"].get("reset_time_weekly", ""), resets.get("gemini-weekly", ""), prev_obs_ts, now_ep, now_ep):
+                    acc["gemini"]["quota_weekly"] = quotas.get("gemini-weekly", acc["gemini"].get("quota_weekly", 1.0))
+                    if resets.get("gemini-weekly"):
+                        acc["gemini"]["reset_time_weekly"] = resets["gemini-weekly"]
+                        acc["gemini"]["reset_time"] = resets["gemini-weekly"]
                 if "gemini-5h" in quotas:
-                    g_5h = quotas["gemini-5h"]
-                    acc["gemini"]["quota_5h"] = g_5h
-                    self._record_5h_clock_state(
-                        email, "gemini", g_5h, resets.get("gemini-5h", ""), acc["gemini"], sched_entry=sched_entry
-                    )
+                    if should_accept_quota_snapshot(acc["gemini"].get("reset_time_5h", ""), resets.get("gemini-5h", ""), prev_obs_ts, now_ep, now_ep):
+                        g_5h = quotas["gemini-5h"]
+                        acc["gemini"]["quota_5h"] = g_5h
+                        self._record_5h_clock_state(
+                            email, "gemini", g_5h, resets.get("gemini-5h", ""), acc["gemini"], sched_entry=sched_entry
+                        )
                 else:
                     acc["gemini"]["quota_5h"] = None
                     acc["gemini"]["reset_time_5h"] = ""
@@ -2197,19 +2242,21 @@ class HubEngine:
                 )
 
             if "3p-weekly" in quotas:
-                acc["claude"]["quota_weekly"] = quotas["3p-weekly"]
-                if resets.get("3p-weekly"):
-                    acc["claude"]["reset_time_weekly"] = resets["3p-weekly"]
-                    acc["claude"]["reset_time"] = resets["3p-weekly"]
+                if should_accept_quota_snapshot(acc["claude"].get("reset_time_weekly", ""), resets.get("3p-weekly", ""), prev_obs_ts, now_ep, now_ep):
+                    acc["claude"]["quota_weekly"] = quotas["3p-weekly"]
+                    if resets.get("3p-weekly"):
+                        acc["claude"]["reset_time_weekly"] = resets["3p-weekly"]
+                        acc["claude"]["reset_time"] = resets["3p-weekly"]
 
             if "3p-5h" in quotas and (has_5h_bucket or bool(resets.get("3p-5h"))):
-                c_5h = quotas["3p-5h"]
-                acc["claude"]["quota_5h"] = c_5h
-                self._record_5h_clock_state(
-                    email, "claude", c_5h, resets.get("3p-5h", ""), acc["claude"], sched_entry=sched_entry
-                )
-                if not resets.get("3p-weekly") and resets.get("3p-5h"):
-                    acc["claude"]["reset_time"] = resets["3p-5h"]
+                if should_accept_quota_snapshot(acc["claude"].get("reset_time_5h", ""), resets.get("3p-5h", ""), prev_obs_ts, now_ep, now_ep):
+                    c_5h = quotas["3p-5h"]
+                    acc["claude"]["quota_5h"] = c_5h
+                    self._record_5h_clock_state(
+                        email, "claude", c_5h, resets.get("3p-5h", ""), acc["claude"], sched_entry=sched_entry
+                    )
+                    if not resets.get("3p-weekly") and resets.get("3p-5h"):
+                        acc["claude"]["reset_time"] = resets["3p-5h"]
             else:
                 acc["claude"]["quota_5h"] = None if not has_5h_bucket else acc["claude"].get("quota_5h")
                 acc["claude"]["reset_time_5h"] = "" if not has_5h_bucket else acc["claude"].get("reset_time_5h", "")
@@ -2220,11 +2267,13 @@ class HubEngine:
             g4_weekly_quota = quotas.get("gemini4-weekly")
             g4_weekly_reset = resets.get("gemini4-weekly", "")
             if g4_weekly_quota is not None:
-                if "gemini4" not in acc or not isinstance(acc.get("gemini4"), dict):
-                    acc["gemini4"] = {}
-                acc["gemini4"]["quota_weekly"] = g4_weekly_quota
-                if g4_weekly_reset:
-                    acc["gemini4"]["reset_time_weekly"] = g4_weekly_reset
+                prev_g4_rst = (acc.get("gemini4") or {}).get("reset_time_weekly", "") if isinstance(acc.get("gemini4"), dict) else ""
+                if should_accept_quota_snapshot(prev_g4_rst, g4_weekly_reset, prev_obs_ts, now_ep, now_ep):
+                    if "gemini4" not in acc or not isinstance(acc.get("gemini4"), dict):
+                        acc["gemini4"] = {}
+                    acc["gemini4"]["quota_weekly"] = g4_weekly_quota
+                    if g4_weekly_reset:
+                        acc["gemini4"]["reset_time_weekly"] = g4_weekly_reset
 
         # 3. 更新模型矩阵与四档/仅 HDY 天蓝分层判定
         try:
@@ -2298,15 +2347,17 @@ class HubEngine:
             accounts = data.get("accounts", {})
             success_count = 0
             items = list(accounts.items())
-            # 方案 A 防扫池关联：随机乱序 + 低并发(max_workers=2) + 轻量随机错峰抖动，彻底消除 6 路瞬间齐射指纹
+            # 方案 A 防扫池关联：随机乱序 + 低并发(max_workers=2) + 按槽位错峰抖动，彻底消除瞬间齐射指纹
             random.shuffle(items)
             enable_jitter = (os.environ.get("ANTIGRAVITY_FAST_TEST", "") != "1")
+            delays_ms = compute_refresh_slot_delays_ms(len(items), max_concurrency=2)
 
-            def _worker(item):
-                email, acc = item
+            def _worker(indexed_item):
+                idx, (email, acc) = indexed_item
                 try:
-                    if enable_jitter and len(items) > 1:
-                        time.sleep(random.uniform(0.12, 0.38))
+                    delay_ms = delays_ms[idx] if idx < len(delays_ms) else 0
+                    if enable_jitter and delay_ms > 0:
+                        time.sleep(delay_ms / 1000.0)
                     ok = self.refresh_single_account_quota(email, acc, probe_meta=True)
                     return (email, ok)
                 except Exception as e:
@@ -2314,7 +2365,7 @@ class HubEngine:
                     return (email, False)
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-                results = executor.map(_worker, items)
+                results = executor.map(_worker, enumerate(items))
                 for email, ok in results:
                     if ok:
                         success_count += 1
@@ -2325,6 +2376,67 @@ class HubEngine:
             return success_count
         finally:
             self.refreshing_now = False
+
+    def refresh_accounts_by_emails(self, emails: Any, probe_meta: bool = False) -> int:
+        """仅针对指定邮箱子集执行低并发错峰配额刷新（例如预热完成后精准刷新实际预热账号）。"""
+        if not emails:
+            return 0
+        seen = set()
+        norm_emails: List[str] = []
+        for raw_em in emails:
+            em = str(raw_em or "").strip()
+            low = em.lower()
+            if em and low not in seen:
+                seen.add(low)
+                norm_emails.append(low)
+        if not norm_emails:
+            return 0
+
+        data = self.load_accounts()
+        accounts = data.get("accounts", {})
+        if not accounts:
+            return 0
+
+        low_to_key = {str(k).strip().lower(): k for k in accounts.keys()}
+        targets: List[Tuple[str, Dict[str, Any]]] = []
+        for low in norm_emails:
+            real_key = low_to_key.get(low)
+            if real_key and isinstance(accounts.get(real_key), dict):
+                targets.append((real_key, accounts[real_key]))
+        if not targets:
+            return 0
+
+        enable_jitter = (os.environ.get("ANTIGRAVITY_FAST_TEST", "") != "1")
+        delays_ms = compute_refresh_slot_delays_ms(len(targets), max_concurrency=2)
+        success_count = 0
+
+        if len(targets) == 1:
+            email, acc = targets[0]
+            try:
+                if self.refresh_single_account_quota(email, acc, probe_meta=probe_meta):
+                    success_count = 1
+            except Exception as e:
+                logger.error(f"按邮箱精准刷新账号 {email} 失败: {e}")
+        else:
+            def _worker(indexed_item):
+                idx, (email, acc) = indexed_item
+                try:
+                    delay_ms = delays_ms[idx] if idx < len(delays_ms) else 0
+                    if enable_jitter and delay_ms > 0:
+                        time.sleep(delay_ms / 1000.0)
+                    return (email, self.refresh_single_account_quota(email, acc, probe_meta=probe_meta))
+                except Exception as e:
+                    logger.error(f"按邮箱精准刷新账号 {email} 失败: {e}")
+                    return (email, False)
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+                for _, ok in executor.map(_worker, enumerate(targets)):
+                    if ok:
+                        success_count += 1
+
+        self.save_accounts(data)
+        logger.info(f"🎯 [按邮箱精准刷新] 已完成 {success_count}/{len(targets)} 个目标账号刷新")
+        return success_count
 
     def refresh_expired_reset_accounts(self) -> int:
         """
@@ -2361,8 +2473,14 @@ class HubEngine:
         if not expired_targets:
             return 0
         refreshed = 0
-        for email, acc in expired_targets[:4]:
+        enable_jitter = (os.environ.get("ANTIGRAVITY_FAST_TEST", "") != "1")
+        batch = expired_targets[:4]
+        for idx, (email, acc) in enumerate(batch):
             try:
+                if enable_jitter and idx > 0:
+                    jitter_s = compute_token_refresh_jitter_sec(len(batch))
+                    if jitter_s > 0:
+                        time.sleep(jitter_s)
                 if self.refresh_single_account_quota(email, acc):
                     refreshed += 1
             except Exception as ex:
@@ -2426,6 +2544,7 @@ class HubEngine:
             stagger_sec = int(cfg.get("warmup_stagger_sec") or 60)
             data = self.load_accounts()
             accounts = [dict(v, email=k) for k, v in data.get("accounts", {}).items()]
+            warmup_start_ts = int(time.time())
 
             res = mgr.rebalance_and_align_staggered_ladder(
                 accounts, force=force, stagger_sec=stagger_sec, warmup_mode=warmup_mode
@@ -2439,6 +2558,18 @@ class HubEngine:
             fresh_data = self.load_accounts()
             if fresh_data.get("accounts"):
                 self.save_accounts(fresh_data)
+
+            warmed_emails: List[str] = list(res.get("warmed_emails") or []) if isinstance(res, dict) else []
+            for em, acc_obj in (fresh_data.get("accounts") or {}).items():
+                if not isinstance(acc_obj, dict):
+                    continue
+                last_w = int(acc_obj.get("last_warmup_ts") or 0)
+                g_w = int((acc_obj.get("gemini") or {}).get("warmup_ts") or 0) if isinstance(acc_obj.get("gemini"), dict) else 0
+                c_w = int((acc_obj.get("claude") or {}).get("warmup_ts") or 0) if isinstance(acc_obj.get("claude"), dict) else 0
+                if max(last_w, g_w, c_w) >= warmup_start_ts and em not in warmed_emails:
+                    warmed_emails.append(em)
+            if warmed_emails:
+                self.refresh_accounts_by_emails(warmed_emails)
 
             acted = int(res.get("warmed", 0) or 0) + due_count
             logger.info(
@@ -7250,6 +7381,7 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                         acc["validation_blocked"] = False
                         acc["validation_url"] = None
                         acc["validation_blocked_reason"] = None
+                        acc["validation_cooldown_until"] = 0
                         ENGINE._sync_antigravity_tools_cache(acc_id, validation_blocked=False)
                         ENGINE.save_accounts(data)
                         logger.info(f"🎉 [一键解封] 账号 {email} 云端已恢复健康，直接自动解锁！")
@@ -7280,6 +7412,7 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                                         a_now["validation_blocked"] = False
                                         a_now["validation_url"] = None
                                         a_now["validation_blocked_reason"] = None
+                                        a_now["validation_cooldown_until"] = 0
                                         ENGINE._sync_antigravity_tools_cache(target_id, validation_blocked=False)
                                         ENGINE.save_accounts(d_now)
                                         logger.info(f"🎉 [后台监听解封成功] 账号 {target_email} 验证通过，已自动复权！")
