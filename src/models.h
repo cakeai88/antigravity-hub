@@ -53,6 +53,8 @@ struct AccountItem {
     QString claudeResetW;
 
     bool hasClaude55 = false;
+    bool claudeDisabled = false;
+    bool hdyOnly = false;
     QString status = QStringLiteral("STANDBY"); // "ACTIVE", "STANDBY", "BLOCKED", "EXHAUSTED"
     int manualLockRemaining = 0;        // seconds
 
@@ -114,6 +116,8 @@ public:
         TierRankRole,
         Has5hRole,
         HasNeonRole,
+        ClaudeDisabledRole,
+        HdyOnlyRole,
         IdRole
     };
     Q_ENUM(AccountRoles)

@@ -1088,7 +1088,7 @@ class AntigravityPhysicalManager:
             else:
                 has_55 = (str(acc.get("claude_version") or "").strip() == "5.5")
             return ["claude-sonnet-5-5-low"] if has_55 else ["claude-sonnet-4-6"]
-        return ["gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-3-flash"]
+        return ["gemini-3.8-flash-tiered", "gemini-4-hydrogen-sonar", "gemini-3-flash", "gemini-2.5-flash"]
 
     @staticmethod
     def _buckets_for_warmup_mode(warmup_mode: str, model_override: str = "") -> List[str]:
@@ -1123,16 +1123,23 @@ class AntigravityPhysicalManager:
         q5h = _safe_float(bucket_dict.get("quota_5h"), 1.0)
         w_ts = max(int(last_warmup_ts or 0), int(bucket_dict.get("warmup_ts") or 0))
 
-        # 1. 先检查账号 5 小时内是否已经预热过（除非存在比该次预热更晚的重置点且已到期）
+        # 1. 先检查账号 5 小时内是否已经预热过（除非存在比该次预热更晚的重置点且已到期，
+        #    或预热超过 120s 后刷新仍无锁定 reset_time_5h 且未扣减，说明上次预热未真正锁表）
         if w_ts > 0 and 0 <= (now_ts - w_ts) < 18000:
-            if not (w_ts < reset_ts <= now_ts):
+            unverified_stale_warmup = (
+                reset_ts <= 0
+                and q5h >= 0.99999
+                and bucket_dict.get("warmup_active") is False
+                and (now_ts - w_ts) >= 120
+            )
+            if not unverified_stale_warmup and not (w_ts < reset_ts <= now_ts):
                 return True
 
         # 2. 若当前窗口尚未到期，只要额度已被消耗或倒计时已启动 (< 4h57m30s)，绝不重复预热
         if reset_ts > now_ts:
             rem = reset_ts - now_ts
             if rem <= 18060:
-                if q5h < 0.999:
+                if q5h < 0.99999:
                     return True
                 if rem <= 17850:
                     return True
@@ -1140,8 +1147,8 @@ class AntigravityPhysicalManager:
                     return True
             return False
 
-        # 3. 无有效倒计时时间戳时，若已知额度已被消耗 (<99.9%)，也不在“停留在 5 小时满额”态
-        if reset_ts <= 0 and q5h < 0.999:
+        # 3. 无有效倒计时时间戳时，若已知额度已被消耗 (<99.999%)，也不在“停留在 5 小时满额”态
+        if reset_ts <= 0 and q5h < 0.99999:
             return True
 
         return False
@@ -1149,14 +1156,14 @@ class AntigravityPhysicalManager:
     def send_real_warmup_ping(
         self,
         access_token: str,
-        model: str = "gemini-2.5-flash-lite",
+        model: str = "gemini-3.8-flash-tiered",
         project: str = "aicode-consumers",
         proxy_url: str = "",
     ) -> Dict[str, Any]:
         """
         单账号官方原生 1-token 真实生成预热（严格携带 project 字段与指定模型 ID，支持单账号独立代理出口）。
         """
-        target_model = str(model or "gemini-2.5-flash-lite").strip()
+        target_model = str(model or "gemini-3.8-flash-tiered").strip()
         payload = {
             "project": str(project or "aicode-consumers"),
             "model": target_model,
@@ -1308,6 +1315,14 @@ class AntigravityPhysicalManager:
                 g_d["reset_time_5h"] = g_iso
                 g_d["warmup_ts"] = now_sec
                 g_d["warmup_active"] = True
+                if not g_d.get("reset_time_weekly") and _safe_float(g_d.get("quota_weekly"), 1.0) >= 0.999 and g_ts > now_sec:
+                    wk_ts = (g_ts - 18000) + 7 * 86400
+                    wk_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(wk_ts))
+                    g_d["reset_time_weekly"] = wk_iso
+                    g_d["reset_time"] = wk_iso
+                    g4_d = acc_entry.get("gemini4")
+                    if isinstance(g4_d, dict) and not g4_d.get("reset_time_weekly"):
+                        g4_d["reset_time_weekly"] = wk_iso
             if "3p-weekly" in live_quotas:
                 c_d["quota_weekly"] = live_quotas["3p-weekly"]
             if live_resets.get("3p-weekly"):

@@ -250,10 +250,17 @@ void AccountModel::loadFromDisk() {
         const QJsonObject claudeObj = a.value(QStringLiteral("claude")).toObject();
 
         bool hasReal55 = false;
+        bool sawDisabledClaude = false;
         const QJsonArray cModels = a.value(QStringLiteral("claude_models")).toArray();
+        int enabledClaudeCount = 0;
         if (!cModels.isEmpty()) {
             for (const auto &mv : cModels) {
                 const QString ms = mv.toString();
+                if (ms.contains(QStringLiteral("disabled"), Qt::CaseInsensitive)) {
+                    sawDisabledClaude = true;
+                    continue;
+                }
+                enabledClaudeCount++;
                 if (ms.contains(QStringLiteral("5-5")) || ms.contains(QStringLiteral("5.5")) ||
                     ms.contains(QStringLiteral("neon"), Qt::CaseInsensitive)) {
                     hasReal55 = true;
@@ -262,6 +269,13 @@ void AccountModel::loadFromDisk() {
             }
         } else if (explicitVer == QStringLiteral("5.5")) {
             hasReal55 = true;
+        }
+        const bool isClaudeDisabled = a.value(QStringLiteral("claude_disabled")).toBool(false) ||
+                                      (sawDisabledClaude && enabledClaudeCount == 0) ||
+                                      (explicitVer == QStringLiteral("hdy"));
+        const bool isHdyOnly = a.value(QStringLiteral("hdy_only")).toBool(false) || isClaudeDisabled;
+        if (isClaudeDisabled) {
+            hasReal55 = false;
         }
 
         // 权威物理判定 has5h：以官方接口是否返回 5h 桶为唯一真源
@@ -281,7 +295,7 @@ void AccountModel::loadFromDisk() {
         // 底层满血能力 hasNeon 独立于来源标签：凡能用 Opus 5.5 / Claude 5.5 一律渲染黄金背景；明确仅 4.6 的账号强制青蓝
         const bool hasValidG4Field = (a.contains(QStringLiteral("gemini4")) && a.value(QStringLiteral("gemini4")).isObject()) ||
                                      (a.contains(QStringLiteral("gemini_4")) && a.value(QStringLiteral("gemini_4")).isObject());
-        const bool explicitNo55 = (!hasReal55 && (explicitVer == QStringLiteral("4.6") || !cModels.isEmpty()));
+        const bool explicitNo55 = isClaudeDisabled || (!hasReal55 && (explicitVer == QStringLiteral("4.6") || enabledClaudeCount > 0));
         bool hasNeon = false;
         if (explicitNo55) {
             hasNeon = false;
@@ -352,7 +366,7 @@ void AccountModel::loadFromDisk() {
             item.hasClaude55 = hasNeon;
         } else if (isFreePro) {
             item.tier = QStringLiteral("FREE_PRO");
-            item.tierDisplay = QStringLiteral("免费 PRO");
+            item.tierDisplay = isHdyOnly ? QStringLiteral("仅 HDY") : QStringLiteral("免费 PRO");
             item.tierRank = hasNeon ? 2 : 3;
             item.pro = true;
             item.has5h = true;
@@ -367,6 +381,8 @@ void AccountModel::loadFromDisk() {
             item.hasNeon = false;
             item.hasClaude55 = false;
         }
+        item.claudeDisabled = isClaudeDisabled;
+        item.hdyOnly = isHdyOnly;
 
         // 账号名与脱敏名 (剥离 @ 后缀保留纯净用户名作为账号列标识)
         item.username = item.email.contains('@') ? item.email.section('@', 0, 0) : item.email;
@@ -784,6 +800,10 @@ QVariant AccountModel::data(const QModelIndex &index, int role) const {
         return item.has5h;
     case HasNeonRole:
         return item.hasNeon;
+    case ClaudeDisabledRole:
+        return item.claudeDisabled;
+    case HdyOnlyRole:
+        return item.hdyOnly;
     case IdRole:
         return item.id;
     default:
@@ -826,6 +846,8 @@ QHash<int, QByteArray> AccountModel::roleNames() const {
     roles[TierRankRole] = "tierRank";
     roles[Has5hRole] = "has5h";
     roles[HasNeonRole] = "hasNeon";
+    roles[ClaudeDisabledRole] = "claudeDisabled";
+    roles[HdyOnlyRole] = "hdyOnly";
     roles[IdRole] = "id";
     return roles;
 }
@@ -866,6 +888,8 @@ QVariantMap AccountModel::getAccount(int row) const {
     map[QStringLiteral("tierDisplay")] = item.tierDisplay;
     map[QStringLiteral("tierRank")] = item.tierRank;
     map[QStringLiteral("has5h")] = item.has5h;
+    map[QStringLiteral("claudeDisabled")] = item.claudeDisabled;
+    map[QStringLiteral("hdyOnly")] = item.hdyOnly;
     return map;
 }
 

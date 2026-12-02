@@ -338,5 +338,7 @@
   "Cannot connect to hub daemon (127.0.0.1:18088). Is antigravity-hub.service running?": "无法连接后台守护服务 (127.0.0.1:18088)，请检查 antigravity-hub.service 是否正在运行",
   "Opus 5.5": "Opus 5.5",
   "Auto-rotation: Paid Pro Only (click for Opus 5.5)": "自动轮转: 付费 PRO 仅用 Gemini (点击切换 Opus 5.5)",
-  "Auto-rotation: Opus 5.5 (Claude bucket + earliest weekly reset, click for All Pro)": "自动轮转: Opus 5.5 专属 (盯 Claude 桶+最早周重置，点击切所有 PRO)"
+  "Auto-rotation: Opus 5.5 (Claude bucket + earliest weekly reset, click for All Pro)": "自动轮转: Opus 5.5 专属 (盯 Claude 桶+最早周重置，点击切所有 PRO)",
+  "仅 HDY": "仅 HDY",
+  "禁用 (仅HDY)": "禁用 (仅HDY)"
 }

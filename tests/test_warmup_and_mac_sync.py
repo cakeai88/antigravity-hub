@@ -180,7 +180,7 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertEqual(res_fp["status"], "success")
         self.assertTrue(all(b.get("project") == "aicode-consumers" for b in captured_bodies))
         sent_models = [b.get("model") for b in captured_bodies]
-        self.assertIn("gemini-2.5-flash-lite", sent_models)
+        self.assertIn("gemini-3.8-flash-tiered", sent_models)
         self.assertIn("claude-sonnet-5-5-low", sent_models)
         self.assertIn("claude-sonnet-4-6", sent_models)
 
@@ -1148,6 +1148,35 @@ class TestWarmupAndMacSync(unittest.TestCase):
         eng._apply_gemini_model_fallback("pro@example.com", acc_skew, 0.02, rst_5h_just_past, has_5h_bucket=True)
         self.assertAlmostEqual(acc_skew["gemini"]["quota_weekly"], 0.65)
         self.assertEqual(acc_skew["gemini"]["reset_time_weekly"], rst_wk)
+
+    def test_v446_real_warmup_model_unverified_stale_rearm_and_weekly_anchor(self):
+        """v4.4.6 Gemini 预热首选 gemini-3.8-flash-tiered、未锁表旧预热放行重热、0.99993 立即锁表并锚定 7 天周重置"""
+        from datetime import datetime, timedelta, timezone
+        from core.switcher import AntigravityPhysicalManager
+        from hub.server import HubEngine
+
+        mgr = AntigravityPhysicalManager()
+        models = mgr._pick_bucket_warmup_models({"tier": "PAID_PRO"}, "gemini")
+        self.assertEqual(models[0], "gemini-3.8-flash-tiered")
+
+        now_ts = int(time.time())
+        # 5 分钟前由旧模型写过 warmup_ts，但刷新后 reset_time_5h 为空、quota_5h=1.0 且 warmup_active=False -> 必须放行重热
+        unverified_bkt = {"quota_5h": 1.0, "reset_time_5h": "", "warmup_active": False, "warmup_ts": now_ts - 300}
+        self.assertFalse(mgr.is_bucket_counting_down(unverified_bkt, now_ts, last_warmup_ts=now_ts - 300))
+
+        # 刚发完 2-token gemini-3.8-flash-tiered 扣减到 0.99993336 -> 必须立即识别锁表并锚定 7 天周重置
+        with patch.object(HubEngine, "_ensure_storage", lambda self: None):
+            eng = HubEngine()
+        rst_5h_locked = (datetime.now(timezone.utc) + timedelta(seconds=17990)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        acc = {
+            "has_5h": True,
+            "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0, "reset_time_5h": "", "reset_time_weekly": ""},
+        }
+        eng._apply_gemini_model_fallback("superdunova@example.com", acc, 0.99993336, rst_5h_locked, has_5h_bucket=True)
+        self.assertEqual(acc["gemini"]["reset_time_5h"], rst_5h_locked)
+        self.assertTrue(acc["gemini"]["warmup_active"])
+        self.assertTrue(bool(acc["gemini"]["reset_time_weekly"]))
+        self.assertNotEqual(acc["gemini"]["reset_time_weekly"], rst_5h_locked)
 
 
 if __name__ == "__main__":

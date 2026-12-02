@@ -1111,7 +1111,7 @@ Item {
                                 Text {
                                     text: model.tier === "PAID_PRO" ? qsTr("Paid Pro") :
                                           (model.tier === "STUDENT_PRO" ? qsTr("Student Pro") :
-                                          (model.tier === "FREE_PRO" ? qsTr("Free Pro") : qsTr("Free")))
+                                          (model.tier === "FREE_PRO" ? ((model.hdyOnly || model.tierDisplay === "仅 HDY") ? qsTr("仅 HDY") : qsTr("Free Pro")) : qsTr("Free")))
                                     font.family: theme.monoFont
                                     font.pixelSize: 10
                                     font.weight: (model.tier === "FREE") ? Font.DemiBold : Font.Bold
@@ -1566,7 +1566,7 @@ Item {
                     }
 
                     // -------------------------------------------------
-                    // Col 7: Claude 双维配额单元格
+                    // Col 7: Claude 双维配额单元格 (Claude 禁用/仅 HDY 账号显示统一提示，不渲染虚假进度条)
                     // -------------------------------------------------
                     Item {
                         Layout.preferredWidth: colClaudeWidth
@@ -1575,7 +1575,19 @@ Item {
                         Layout.fillHeight: true
                         clip: true
 
+                        Text {
+                            visible: Boolean(model.claudeDisabled)
+                            anchors.centerIn: parent
+                            text: qsTr("禁用 (仅HDY)")
+                            font.family: theme.monoFont
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            renderType: Text.NativeRendering
+                            color: (theme && theme.text2 && theme.text2.charAt(0) === '#') ? Qt.alpha(theme.text2, 0.72) : "#94A3B8"
+                        }
+
                         ColumnLayout {
+                            visible: !Boolean(model.claudeDisabled)
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter

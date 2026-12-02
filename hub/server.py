@@ -35,10 +35,10 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "4.4.5"
-__canonical_version_tag__ = "20261202-v4.4.5-LS_5H_SYNC_NO_WEEKLY_CLOBBER_429_LOG_HARDEN"
-__last_updated__ = "2026-12-02 12:15:00"
-__canonical_doctrine__ = "Antigravity Hub v4.4.5：修复省略 Gemini 分组时 5H 误覆盖周额度、本地 LS 实时同步 5H/Hydrogen 与过滤 disabled、Go 429 日志匹配及 FREE 配额 403 回退"
+__version__ = "4.4.6"
+__canonical_version_tag__ = "20261202-v4.4.6-REAL_WARMUP_38_TIERED_WEEKLY_ANCHOR_QT_HDY_SYNC"
+__last_updated__ = "2026-12-02 12:48:00"
+__canonical_doctrine__ = "Antigravity Hub v4.4.6：修复 Gemini 预热改回现役扣费锁表模型 gemini-3.8-flash-tiered、识别 0.99993 级真实 1-token 扣减与 7 天周锚点、防未锁表假预热锁死排班，并同步 Linux Qt 前端仅 HDY / 禁用 Claude 显示"
 
 # 纳管并注册导入引擎兼容别名，彻底根除跨平台模块丢失隐患
 from hub import importer as import_accounts_hub
@@ -665,7 +665,7 @@ class HubEngine:
         self._5h_clock_obs[(email, bucket)] = (now_t, t_ts)
 
         is_locked_countdown = (
-            (q_5h < 0.999 and rem <= 18060)
+            (q_5h < 0.99999 and rem <= 18060)
             or (rem <= 17850)
             or (w_ts > 0 and 0 <= (now_t - w_ts) <= 300 and abs(t_ts - (w_ts + 18000)) <= 180)
             or (prev_obs is not None and (now_t - prev_obs[0]) >= 10.0 and abs(t_ts - prev_obs[1]) <= 2 and t_ts > now_t)
@@ -721,6 +721,18 @@ class HubEngine:
             if old_rw_ts > now_ep and (old_rw_ts - now_ep) <= 6 * 3600:
                 g_d["reset_time_weekly"] = ""
                 g_d["reset_time"] = ""
+                changed = True
+            # 若已由真实预热锁定 5H (warmup_active + reset_time_5h) 且周配额为新周期满额但缺周重置时间，同步锚定 7 天周重置时刻
+            if (
+                not g_d.get("reset_time_weekly")
+                and g_d.get("warmup_active")
+                and bool(g_d.get("reset_time_5h"))
+                and float(g_d.get("quota_weekly", 1.0)) >= 0.999
+                and rst_ts > now_ep
+            ):
+                wk_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime((rst_ts - 18000) + 7 * 86400))
+                g_d["reset_time_weekly"] = wk_iso
+                g_d["reset_time"] = wk_iso
                 changed = True
         else:
             if g_d.get("quota_weekly") != rem_val:
