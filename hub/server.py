@@ -639,6 +639,7 @@ class HubEngine:
         self._cached_accounts_data: Dict[str, Any] = {}
         self._5h_clock_obs: Dict[Tuple[str, str], Tuple[float, int]] = {}
         self._triage_local = threading.local()
+        self._last_429_rotate_ts: float = 0.0
         self._initial_quota_sync_done = threading.Event()
         self._ensure_storage()
 
@@ -2678,23 +2679,65 @@ class HubEngine:
         if rot_mode == "off":
             logger.info(f"🛡️ [429 被动轮换跳过] 当前轮换模式为 off，不自动切离 {cur_email}")
             return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": "rotation_off"}
-        # 严格按触发 429 的实际桶选号：Claude 429 必须按 Claude 桶 (opus_55) 选号，绝不切去 Claude 0% 的账号！
-        effective_rot_mode = "opus_55" if bkt == "claude" else ("paid_pro" if rot_mode == "opus_55" else rot_mode)
+
+        now_mono = time.time()
+        if (now_mono - float(getattr(self, "_last_429_rotate_ts", 0.0) or 0.0)) < 60.0:
+            logger.warning(f"🛡️ [429 防疯切门禁] 60s 内已触发过自动 429 切号，拒绝频繁切换 ({cur_email}, {bkt})")
+            return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": "anti_thrash_cooldown"}
+
         if cur_email:
             rotator.exhausted_cooldown_map[cur_email] = float(cooldown_until)
-        next_email = rotator.pick_best_standby_account(
-            accounts,
-            cur_email,
-            rot_mode=effective_rot_mode,
-            depletion_thresh=depletion_thresh,
-            strategy=rot_strategy,
-            accounts_order=data.get("accounts_order") or list(accounts.keys()),
-        )
+
+        # 严格按触发 429 的实际桶与当前轮换模式做双桶防乒乓约束：
+        # 1) paid_pro/gemini 模式下遇 Claude 429，目标必须同时满足 Claude 可用且 Gemini 可用，
+        #    绝不切去 Claude 0% 空号，也绝不切去 Gemini 0% 号（否则 20 秒后又被 Gemini 看门狗踢回造成死循环）。
+        # 2) opus_55 模式下遇 Gemini 429 同理要求双桶均可用。
+        is_cross_bucket = (bkt == "claude" and rot_mode != "opus_55") or (bkt == "gemini" and rot_mode == "opus_55")
+        if is_cross_bucket:
+            dual_pool: Dict[str, Any] = {}
+            for em, a in accounts.items():
+                if not isinstance(a, dict) or em == cur_email:
+                    continue
+                if a.get("claude_disabled") or a.get("hdy_only"):
+                    continue
+                g_bkt = a.get("gemini") if isinstance(a.get("gemini"), dict) else {}
+                c_bkt = a.get("claude") if isinstance(a.get("claude"), dict) else {}
+                g_5h = float(g_bkt.get("quota_5h") if g_bkt.get("quota_5h") is not None else 1.0)
+                g_wk = float(g_bkt.get("quota_weekly") if g_bkt.get("quota_weekly") is not None else 1.0)
+                c_5h = float(c_bkt.get("quota_5h") if c_bkt.get("quota_5h") is not None else 1.0)
+                c_wk = float(c_bkt.get("quota_weekly") if c_bkt.get("quota_weekly") is not None else 1.0)
+                if g_5h > 0.0001 and g_wk >= 0.01 and c_5h > 0.0001 and c_wk >= 0.01:
+                    dual_pool[em] = a
+            effective_rot_mode = "opus_55" if bkt == "claude" else rot_mode
+            next_email = rotator.pick_best_standby_account(
+                dual_pool,
+                cur_email,
+                rot_mode=effective_rot_mode,
+                depletion_thresh=depletion_thresh,
+                strategy=rot_strategy,
+                accounts_order=data.get("accounts_order") or list(dual_pool.keys()),
+            )
+            if not next_email:
+                logger.warning(
+                    f"🛡️ [429 双桶防乒乓拦截] 账号 {cur_email} ({bkt}) 触及 429，但候选池无同时满足 Gemini 与 Claude 均可用账号，拒绝盲目切号"
+                )
+                return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": "no_dual_healthy_standby"}
+        else:
+            effective_rot_mode = "opus_55" if bkt == "claude" else rot_mode
+            next_email = rotator.pick_best_standby_account(
+                accounts,
+                cur_email,
+                rot_mode=effective_rot_mode,
+                depletion_thresh=depletion_thresh,
+                strategy=rot_strategy,
+                accounts_order=data.get("accounts_order") or list(accounts.keys()),
+            )
         if not next_email:
             logger.warning(f"⛔ [429 被动轮换] 账号 {cur_email} 触及 429，但本地候选池无可用备用账号")
             return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": "pool_exhausted"}
 
         logger.warning(f"⚡ [429 事件驱动切号] 账号 {cur_email} ({bkt}) 触及 429，0 额外探测直切 -> {next_email}")
+        self._last_429_rotate_ts = time.time()
         ok, msg = rotator.switcher.switch_account(next_email, force_hot_switch=True, inject_recovery=True)
         if not ok:
             return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": msg}

@@ -228,7 +228,7 @@ class TestV460IntegrationAuditFixes(unittest.TestCase):
         self.assertEqual(ev["bucket"], "gemini")
 
     def test_claude_429_never_picks_claude_empty_account_in_paid_pro_mode(self):
-        """防乒乓切空号回归：paid_pro 模式下触发 Claude 429 必须按 Claude 桶选号，绝不切去 Claude 0% 的账号"""
+        """防乒乓切空号回归：paid_pro 模式下触发 Claude 429 必须同时跳过 Claude=0% 与 Gemini=0% 账号，只切双健康号"""
         init_data = {
             "active_email": "cur@gmail.com",
             "accounts": {
@@ -236,6 +236,8 @@ class TestV460IntegrationAuditFixes(unittest.TestCase):
                     "email": "cur@gmail.com",
                     "tier": "PAID_PRO",
                     "has_5h": True,
+                    "has_neon": True,
+                    "claude_version": "5.5",
                     "refresh_token": "rt0",
                     "gemini": {"quota_5h": 0.9, "quota_weekly": 0.9},
                     "claude": {"quota_5h": 0.0, "quota_weekly": 0.5},
@@ -244,14 +246,28 @@ class TestV460IntegrationAuditFixes(unittest.TestCase):
                     "email": "claude_empty@gmail.com",
                     "tier": "PAID_PRO",
                     "has_5h": True,
+                    "has_neon": True,
+                    "claude_version": "5.5",
                     "refresh_token": "rt1",
                     "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0},
                     "claude": {"quota_5h": 0.0, "quota_weekly": 0.0},
+                },
+                "gemini_empty@gmail.com": {
+                    "email": "gemini_empty@gmail.com",
+                    "tier": "PAID_PRO",
+                    "has_5h": True,
+                    "has_neon": True,
+                    "claude_version": "5.5",
+                    "refresh_token": "rt3",
+                    "gemini": {"quota_5h": 0.0, "quota_weekly": 0.5},
+                    "claude": {"quota_5h": 1.0, "quota_weekly": 1.0},
                 },
                 "claude_ok@gmail.com": {
                     "email": "claude_ok@gmail.com",
                     "tier": "PAID_PRO",
                     "has_5h": True,
+                    "has_neon": True,
+                    "claude_version": "5.5",
                     "refresh_token": "rt2",
                     "gemini": {"quota_5h": 0.5, "quota_weekly": 0.5},
                     "claude": {"quota_5h": 1.0, "quota_weekly": 0.9},
@@ -275,6 +291,11 @@ class TestV460IntegrationAuditFixes(unittest.TestCase):
             self.assertEqual(res.get("to"), "claude_ok@gmail.com")
             mock_sw.assert_called_once()
             self.assertEqual(mock_sw.call_args[0][0], "claude_ok@gmail.com")
+
+            # 60 秒内再次触发 429 必须被防疯切门禁拦截
+            res_thrash = eng.rotate_on_429(exhausted_email="claude_ok@gmail.com", bucket="claude", reset_sec=3600)
+            self.assertFalse(res_thrash.get("rotated"))
+            self.assertEqual(res_thrash.get("reason"), "anti_thrash_cooldown")
 
 
 if __name__ == "__main__":
