@@ -35,10 +35,10 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "4.5.1"
-__canonical_version_tag__ = "20261202-v4.5.1-EXPIRED_5H_WARMUP_UNLOCK"
-__last_updated__ = "2026-12-02 17:41:00"
-__canonical_doctrine__ = "Antigravity Hub v4.5.1：修复 5H=0% 窗口过期后被旧缓存永久锁死无法自动预热的缺陷，消除 Qt 界面过期 0% 4h 59m 假象"
+__version__ = "4.6.0"
+__canonical_version_tag__ = "20261202-v4.6.0-UPSTREAM_HARDENING_SUITE"
+__last_updated__ = "2026-12-02 18:15:00"
+__canonical_doctrine__ = "Antigravity Hub v4.6.0：全面吸收上游无感热切免弹窗、每号设备遥测隔离、动态官方 UA、错峰抖动、403 精细分诊、快照防覆盖与智能预热守卫"
 
 # 纳管并注册导入引擎兼容别名，彻底根除跨平台模块丢失隐患
 from hub import importer as import_accounts_hub

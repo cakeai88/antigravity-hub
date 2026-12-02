@@ -680,13 +680,13 @@ class TestWarmupAndMacSync(unittest.TestCase):
         }
         self.assertFalse(mgr.is_bucket_counting_down(idle_at_5h, now_ts))
 
-        # 4. 默认关闭 background_usage_polling，且 User-Agent 匹配当前实装版本 2.34.0 及宿主系统
+        # 4. 默认关闭 background_usage_polling，且 User-Agent 动态对齐本机官方客户端 2.x 版本及宿主系统
         with patch.object(hub_server, "HUB_SETTINGS_PATH", os.path.join(self.data_dir, "missing_settings.json")):
             cfg = hub_server.get_hub_settings()
         self.assertFalse(cfg["background_usage_polling"])
         ua = sw_mod.get_client_platform_user_agent()
         expected_os = "darwin" if sys.platform == "darwin" else "linux"
-        self.assertIn("antigravity/2.34.0 ", ua)
+        self.assertRegex(ua, r"^antigravity/2\.\d+\.\d+ ")
         self.assertIn(expected_os, ua)
         self.assertNotIn("vscode/1.X.X", ua)
 
