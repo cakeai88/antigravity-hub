@@ -31,6 +31,16 @@ import datetime
 import platform
 from typing import Dict, Any, List, Optional, Tuple
 
+from .switch_hardening import (
+    build_macos_keychain_stdin_command,
+    cleanup_stale_session_scope_caches,
+    ensure_account_device_profile,
+    probe_language_server_pids,
+    sync_device_profile_to_storage,
+    sync_state_vscdb_onboarding,
+    wait_for_new_language_server_pid,
+)
+
 logger = logging.getLogger("AntigravitySwitcher")
 
 
@@ -589,17 +599,12 @@ class AntigravityPhysicalManager:
         b64_str = base64.b64encode(json.dumps(payload_obj).encode("utf-8")).decode("utf-8")
         full_val = f"go-keyring-base64:{b64_str}"
 
-        cmd = [
-            "security", "add-generic-password",
-            "-U",
-            "-s", "gemini",
-            "-a", "antigravity",
-            "-w", full_val
-        ]
+        cmd = ["security", "-i"]
+        stdin_cmd = build_macos_keychain_stdin_command(full_val, service="gemini", account="antigravity")
         with KeychainFileLock(timeout=5.0):
             for attempt in range(1, 4):
                 try:
-                    res = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+                    res = subprocess.run(cmd, input=stdin_cmd, capture_output=True, text=True, timeout=5)
                     if res.returncode == 0:
                         logger.info("🔑 [macOS Keychain] 凭据已成功原子写入系统钥匙串！")
                         return True
@@ -635,7 +640,15 @@ class AntigravityPhysicalManager:
         logger.info(f"🔄 [活跃凭据原子同步] 账号 {email} 最新 Token 已原子同步至系统钥匙串与 ~/.gemini/ 凭据池！")
         return ok_sec
 
-    def sync_local_credentials(self, email: str, access_token: str, refresh_token: str, expiry_ts: float, installation_id: str = ""):
+    def sync_local_credentials(
+        self,
+        email: str,
+        access_token: str,
+        refresh_token: str,
+        expiry_ts: float,
+        installation_id: str = "",
+        device_profile: Optional[Dict[str, str]] = None,
+    ):
         """
         同步本地文件凭据 (对齐官方 Standalone 架构与方案 A 设备指纹隔离，100% 保留对话缓存):
         1. ~/.gemini/jetski-standalone-oauth-token (语言服务优先回退凭据，0o600 权限)；
@@ -776,6 +789,15 @@ class AntigravityPhysicalManager:
             if wrote_any_inst:
                 logger.info(f"🛡️ [独立设备指纹] 已原子切换账号专属 installation_id: {inst_id[:8]}...")
 
+        # 6. 同步 state.vscdb 免弹窗条款状态与账号独立设备遥测指纹
+        try:
+            service_mid = str((device_profile or {}).get("devDeviceId") or "")
+            sync_state_vscdb_onboarding(email, service_machine_id=service_mid)
+            if device_profile:
+                sync_device_profile_to_storage(device_profile)
+        except Exception as e:
+            logger.warning(f"⚠️ 同步 state.vscdb 或设备遥测指纹异常: {e}")
+
     def fetch_available_models(self, access_token: str) -> Tuple[str, List[str], Optional[Dict[str, Any]]]:
         """
         探测账号支持的模型矩阵，精准区分 Claude 5.5 (付费Pro) 与 Claude 4.6 (普通Pro)，并提取 Gemini 4 状态。
@@ -845,12 +867,17 @@ class AntigravityPhysicalManager:
 
         _GLOBAL_LAST_SWITCH_TS = now
         try:
-            res = subprocess.run(["pgrep", "-f", "language_server.*antigravity"], capture_output=True, text=True)
-            old_pids = set(res.stdout.strip().split())
+            cleanup_stale_session_scope_caches()
+            old_pids = probe_language_server_pids()
             if old_pids:
+                killed_pids = set()
                 for pid in old_pids:
                     logger.info(f"⚡ [Hot Switch] 发现旧 language_server (PID {pid})，发送平滑退出信号...")
                     subprocess.run(["kill", "-TERM", pid], capture_output=True)
+                    killed_pids.add(pid)
+
+                # 杀进程后等待 100ms 再执行二次补写，避免退出钩子回写旧会话凭据
+                time.sleep(0.1)
 
                 # [Post-Kill Re-assert 权威二次断言] (对齐 upstream v5.0.3 规范)
                 # 语言服务子进程终止后立即补写一次凭据，覆盖退出钩子可能向 Keyring/文件回写陈旧 Session Token 的竞态！
@@ -861,37 +888,29 @@ class AntigravityPhysicalManager:
                         t_rt = target_account.get("refresh_token", "")
                         t_exp = target_account.get("expiry_timestamp", 0)
                         t_inst = str(target_account.get("installation_id") or "")
+                        t_dev_prof = target_account.get("device_profile") if isinstance(target_account.get("device_profile"), dict) else None
                         t_exp_rfc = format_rfc3339(t_exp)
                         if sys.platform == "darwin":
                             self.write_to_macos_keychain(t_at, t_rt, expiry_str=t_exp_rfc)
                         elif sys.platform.startswith("linux"):
                             self.write_to_linux_secret(t_at, t_rt, email=t_email, expiry_str=t_exp_rfc)
-                        self.sync_local_credentials(t_email, t_at, t_rt, t_exp, installation_id=t_inst)
+                        self.sync_local_credentials(t_email, t_at, t_rt, t_exp, installation_id=t_inst, device_profile=t_dev_prof)
                         logger.info(f"🛡️ [Post-Kill Re-assert] 凭据权威二次补写断言成功: {t_email}")
                     except Exception as rex:
                         logger.warning(f"⚠️ [Post-Kill Re-assert] 补写告警: {rex}")
 
-                # 等待旧进程彻底退出，并轮询等待新 language_server 进程生成
-                start_t = time.time()
-                new_pid_found = None
-                while time.time() - start_t < timeout_sec:
-                    time.sleep(0.5)
-                    chk = subprocess.run(["pgrep", "-f", "language_server.*antigravity"], capture_output=True, text=True)
-                    cur_pids = set(chk.stdout.strip().split())
-                    diff = cur_pids - old_pids
-                    if diff:
-                        new_pid_found = list(diff)[0]
-                        break
-                    elif cur_pids and not (cur_pids & old_pids):
-                        new_pid_found = list(cur_pids)[0]
-                        break
+                # 有界轮询确认新 language_server PID 拉起 (严格排除被杀旧 PID，避免盲等)
+                new_pid_found = wait_for_new_language_server_pid(
+                    killed_pids,
+                    timeout_sec=timeout_sec,
+                    poll_interval_sec=0.25,
+                )
 
                 if new_pid_found:
                     logger.info(f"✨ [Hot Switch] 新 language_server 进程已成功拉起 (PID {new_pid_found})！")
                     self._wait_for_language_server_ready(new_pid_found, target_email=(target_account or {}).get("email", ""))
                 else:
-                    logger.info("✨ [Hot Switch] language_server 重启信号已发送完成！")
-                    time.sleep(2.0)
+                    logger.warning("⚠️ [Hot Switch] 在有界超时内未检测到新 language_server PID，跳过盲等继续收尾")
 
                 return True
             else:
@@ -976,8 +995,9 @@ class AntigravityPhysicalManager:
             at = top_at or sub_at
             exp = max(top_exp, sub_exp) if (top_at or sub_at) else 0
 
-        # 确保每个账号拥有永久专属的独立 installation_id
+        # 确保每个账号拥有永久专属的独立 installation_id 与设备遥测指纹
         inst_id = ensure_account_installation_id(target_acc)
+        device_profile = ensure_account_device_profile(target_acc)
         proxy_url = str(target_acc.get("proxy_url") or "").strip()
 
         # 确保 Token 新鲜并回写更新账本，杜绝 Post-Kill Re-assert 或账本滞后回吐旧令牌
@@ -988,6 +1008,7 @@ class AntigravityPhysicalManager:
             "expiry_timestamp": exp,
             "expires_at": exp,
             "installation_id": inst_id,
+            "device_profile": device_profile,
             "proxy_url": proxy_url,
         }
         live_at, refreshed = self.ensure_fresh_token(fresh_acc)
@@ -1016,8 +1037,15 @@ class AntigravityPhysicalManager:
         elif sys.platform.startswith("linux"):
             self.write_to_linux_secret(final_at, rt, email=target_email, expiry_str=exp_rfc)
 
-        # 2. 同步本地凭据文件与账号专属 installation_id（绝不清理对话缓存）
-        self.sync_local_credentials(target_email, final_at, rt, final_exp, installation_id=inst_id)
+        # 2. 同步本地凭据文件、账号专属 installation_id 与设备遥测指纹（绝不清理对话缓存）
+        self.sync_local_credentials(
+            target_email,
+            final_at,
+            rt,
+            final_exp,
+            installation_id=inst_id,
+            device_profile=device_profile,
+        )
 
         # 3. 更新 Hub 活跃标记与最近使用时间戳 (供 least-used 策略排序)
         now_epoch = int(time.time())
