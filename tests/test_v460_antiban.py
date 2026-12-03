@@ -58,9 +58,10 @@ class TestV460Antiban(unittest.TestCase):
         with open(os.path.join(res_app, "product.json"), "w", encoding="utf-8") as f:
             json.dump({"version": "2.38.1", "cl": "987654321"}, f)
 
-        ver, cl = antiban.detect_official_client_fingerprint(
-            linux_app_dir=app_dir, mac_app_dir=os.path.join(self.tmp_dir, "missing.app"), force_refresh=True
-        )
+        with patch.object(sys, "platform", "linux"):
+            ver, cl = antiban.detect_official_client_fingerprint(
+                linux_app_dir=app_dir, mac_app_dir=os.path.join(self.tmp_dir, "missing.app"), force_refresh=True
+            )
         self.assertEqual((ver, cl), ("2.38.1", "987654321"))
         ua = antiban.format_client_user_agent(ver, cl)
         self.assertTrue(ua.startswith("antigravity/2.38.1 "))
@@ -73,9 +74,10 @@ class TestV460Antiban(unittest.TestCase):
         with open(os.path.join(res_dir, "app.asar"), "wb") as f:
             f.write(_build_synthetic_asar({"package.json": pkg_bytes}))
 
-        ver, cl = antiban.detect_official_client_fingerprint(
-            linux_app_dir=app_dir, mac_app_dir=os.path.join(self.tmp_dir, "missing.app"), force_refresh=True
-        )
+        with patch.object(sys, "platform", "linux"):
+            ver, cl = antiban.detect_official_client_fingerprint(
+                linux_app_dir=app_dir, mac_app_dir=os.path.join(self.tmp_dir, "missing.app"), force_refresh=True
+            )
         self.assertEqual((ver, cl), ("2.37.2", "555111"))
 
         # 缺失安装目录时优雅回退至官方稳态基准 2.36.0

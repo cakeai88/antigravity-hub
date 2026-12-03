@@ -8,7 +8,9 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import time
 import unittest
+import urllib.parse
 from unittest.mock import MagicMock, patch
 
 from core.switch_hardening import (
@@ -221,11 +223,13 @@ class TestV460SwitchHardening(unittest.TestCase):
             return m
 
         with patch("core.switcher.KeychainFileLock"), \
+             patch.object(mgr, "read_system_credential", return_value={"writer_id": "wid-keep-99"}), \
              patch("core.switcher.subprocess.run", side_effect=fake_run):
             ok = mgr.write_to_macos_keychain(
                 "secret_at_token_xyz",
                 "secret_rt_token_abc",
                 expiry_str="2026-12-03T00:00:00+08:00",
+                email="cakeid66@gmail.com",
             )
 
         self.assertTrue(ok)
@@ -240,9 +244,101 @@ class TestV460SwitchHardening(unittest.TestCase):
         decoded = json.loads(base64.b64decode(b64_part).decode("utf-8"))
         self.assertEqual(decoded["token"]["access_token"], "secret_at_token_xyz")
         self.assertEqual(decoded["token"]["refresh_token"], "secret_rt_token_abc")
+        self.assertEqual(decoded["token"]["expires_in"], 3599)
+        self.assertEqual(decoded["auth_method"], "consumer")
+        self.assertEqual(decoded["id_token_email"], "cakeid66@gmail.com")
+        self.assertEqual(decoded["id_token"], "")
+        self.assertEqual(decoded["writer_id"], "wid-keep-99")
 
         with self.assertRaises(ValueError):
             build_macos_keychain_stdin_command("bad\nline")
+
+
+class TestV461UnblockAndStaleCacheGuard(unittest.TestCase):
+    def setUp(self):
+        self.tmp_dir = tempfile.mkdtemp(prefix="agy_v461_unblock_")
+        self.hub_dir = os.path.join(self.tmp_dir, "data")
+        self.tools_acc_dir = os.path.join(self.tmp_dir, "tools_accounts")
+        os.makedirs(self.hub_dir, exist_ok=True)
+        os.makedirs(self.tools_acc_dir, exist_ok=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def test_probe_and_watch_unblock_refreshes_expired_token_and_recovers(self):
+        import hub.server as hs
+
+        acc_id = "01fe17be-8835-4726-b55d-24520cc25649"
+        hub_file = os.path.join(self.hub_dir, "accounts_hub.json")
+        old_url = "https://accounts.google.com/v3/signin/continue?plt=OLD_PLT&authuser"
+        new_url = "https://accounts.google.com/v3/signin/continue?plt=FRESH_PLT&authuser"
+        with open(hub_file, "w", encoding="utf-8") as f:
+            json.dump({
+                "active_email": "dunova888@gmail.com",
+                "accounts": {
+                    "dunova8888@gmail.com": {
+                        "id": acc_id,
+                        "email": "dunova8888@gmail.com",
+                        "access_token": "expired_at",
+                        "refresh_token": "1//valid_rt",
+                        "expiry_timestamp": 1000,
+                        "validation_blocked": True,
+                        "validation_blocked_reason": "VALIDATION_REQUIRED",
+                        "validation_url": old_url,
+                        "validation_cooldown_until": 0,
+                    }
+                },
+            }, f)
+
+        tools_file = os.path.join(self.tools_acc_dir, f"{acc_id}.json")
+        with open(tools_file, "w", encoding="utf-8") as f:
+            json.dump({"id": acc_id, "email": "dunova8888@gmail.com", "validation_blocked": False}, f)
+        os.utime(tools_file, (time.time() - 600, time.time() - 600))
+
+        with patch.object(hs, "ACCOUNTS_HUB_FILE", hub_file), \
+             patch.object(hs, "ANTIGRAVITY_TOOLS_ACCOUNTS_DIR", self.tools_acc_dir), \
+             patch.object(hs, "HUB_DIR", self.hub_dir):
+            eng = hs.HubEngine()
+            # 1. load_accounts must NOT let older tools file clear validation_blocked
+            loaded = eng.load_accounts()
+            self.assertTrue(loaded["accounts"]["dunova8888@gmail.com"]["validation_blocked"])
+
+            # 2. probe_and_prepare_unblock must refresh token BEFORE fetch_live_quota and update fresh validation_url
+            seen_tokens = []
+            def fake_refresh(acc_obj, force=False):
+                acc_obj["access_token"] = "fresh_at"
+                acc_obj["expires_at"] = int(time.time()) + 3600
+                acc_obj["expiry_timestamp"] = int(time.time()) + 3600
+                return "fresh_at", True
+
+            def fake_quota_blocked(token, **kwargs):
+                seen_tokens.append(token)
+                return {}, {}, new_url
+
+            with patch.object(eng, "ensure_fresh_token", side_effect=fake_refresh), \
+                 patch.object(eng, "fetch_live_quota", side_effect=fake_quota_blocked):
+                prep = eng.probe_and_prepare_unblock("dunova8888@gmail.com")
+
+            self.assertTrue(prep["found"])
+            self.assertFalse(prep["unblocked"])
+            self.assertEqual(seen_tokens, ["fresh_at"])
+            self.assertIn("FRESH_PLT", urllib.parse.unquote(prep["smart_url"]))
+            self.assertIn("authuser=dunova8888%40gmail.com", urllib.parse.unquote(prep["smart_url"]))
+
+            # 3. watch_unblock_recovery must refresh/use non-expired token and clear validation_blocked on recovery
+            watch_tokens = []
+            def fake_quota_recover(token, **kwargs):
+                watch_tokens.append(token)
+                return {"gemini-5h": 1.0}, {}, None
+
+            with patch.object(eng, "ensure_fresh_token", side_effect=fake_refresh), \
+                 patch.object(eng, "fetch_live_quota", side_effect=fake_quota_recover):
+                eng.watch_unblock_recovery("dunova8888@gmail.com", acc_id, max_attempts=2, poll_interval=0.0)
+
+            self.assertEqual(watch_tokens, ["fresh_at"])
+            after = eng.load_accounts()["accounts"]["dunova8888@gmail.com"]
+            self.assertFalse(after["validation_blocked"])
+            self.assertIsNone(after["validation_url"])
 
 
 if __name__ == "__main__":

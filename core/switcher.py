@@ -470,6 +470,43 @@ class AntigravityPhysicalManager:
             logger.warning(f"⚠️ 探测配额接口网络异常: {e}")
             return quotas, resets, None
 
+    def _build_keyring_payload(
+        self,
+        access_token: str,
+        refresh_token: str,
+        email: str = "",
+        expiry_str: str = "",
+    ) -> Dict[str, Any]:
+        """构造对齐 Antigravity 2.37+ 原生密钥环/钥匙串的反序列化结构（Mac/Linux 共用）"""
+        existing_writer_id = ""
+        existing_email = ""
+        try:
+            curr_cred = self.read_system_credential()
+            if curr_cred and isinstance(curr_cred, dict):
+                existing_writer_id = str(curr_cred.get("writer_id") or "")
+                existing_email = str(curr_cred.get("id_token_email") or "")
+        except Exception:
+            pass
+
+        import secrets
+        final_writer_id = existing_writer_id if existing_writer_id else secrets.token_urlsafe(16)
+        clean_expiry = format_rfc3339(expiry_str)
+        final_email = str(email or existing_email or "").strip()
+
+        return {
+            "token": {
+                "access_token": str(access_token),
+                "token_type": "Bearer",
+                "refresh_token": str(refresh_token),
+                "expiry": clean_expiry,
+                "expires_in": 3599,
+            },
+            "auth_method": "consumer",
+            "id_token_email": final_email,
+            "id_token": "",
+            "writer_id": final_writer_id,
+        }
+
     def write_to_linux_secret(self, access_token: str, refresh_token: str, email: str = "", expiry_str: str = "") -> bool:
         """
         写入 Linux Secret Service (secret-tool)，100% 对齐官方 Go 语言服务器反序列化标准与上游 v5.0.3 规范：
@@ -485,31 +522,10 @@ class AntigravityPhysicalManager:
             logger.error("❌ write_to_linux_secret: access_token 或 refresh_token 为空")
             return False
 
-        existing_writer_id = ""
-        try:
-            curr_cred = self.read_system_credential()
-            if curr_cred and isinstance(curr_cred, dict):
-                existing_writer_id = str(curr_cred.get("writer_id") or "")
-        except Exception:
-            pass
-
-        import secrets
-        final_writer_id = existing_writer_id if existing_writer_id else secrets.token_urlsafe(16)
-        clean_expiry = format_rfc3339(expiry_str)
-
-        payload_obj = {
-            "token": {
-                "access_token": str(access_token),
-                "token_type": "Bearer",
-                "refresh_token": str(refresh_token),
-                "expiry": clean_expiry,
-                "expires_in": 3599
-            },
-            "auth_method": "consumer",
-            "id_token_email": email or "",
-            "id_token": "",
-            "writer_id": final_writer_id
-        }
+        payload_obj = self._build_keyring_payload(
+            access_token, refresh_token, email=email, expiry_str=expiry_str
+        )
+        clean_expiry = payload_obj["token"]["expiry"]
         raw_val = json.dumps(payload_obj)
 
         commands_to_execute = [
@@ -583,23 +599,18 @@ class AntigravityPhysicalManager:
                 pass
         return None
 
-    def write_to_macos_keychain(self, access_token: str, refresh_token: str, expiry_str: str = "") -> bool:
+    def write_to_macos_keychain(self, access_token: str, refresh_token: str, expiry_str: str = "", email: str = "") -> bool:
         """
-        写入 macOS 系统钥匙串 (security -U)，直接供 Antigravity 原生应用读取。
+        写入 macOS 系统钥匙串 (security -U)，严格对齐 Antigravity 2.37+ 原生 Keychain 结构
+        (含 expires_in, id_token_email, id_token, writer_id 与 RFC3339 expiry)，直接供语言服务读取。
         """
         if not access_token or not refresh_token:
             logger.error("❌ write_to_macos_keychain: access_token 或 refresh_token 为空")
             return False
 
-        payload_obj = {
-            "token": {
-                "access_token": str(access_token),
-                "token_type": "Bearer",
-                "refresh_token": str(refresh_token),
-                "expiry": str(expiry_str or "")
-            },
-            "auth_method": "consumer"
-        }
+        payload_obj = self._build_keyring_payload(
+            access_token, refresh_token, email=email, expiry_str=expiry_str
+        )
         b64_str = base64.b64encode(json.dumps(payload_obj).encode("utf-8")).decode("utf-8")
         full_val = f"go-keyring-base64:{b64_str}"
 
@@ -634,7 +645,7 @@ class AntigravityPhysicalManager:
         exp_rfc = format_rfc3339(expiry_ts or (time.time() + 3600))
         ok_sec = False
         if sys.platform == "darwin":
-            ok_sec = self.write_to_macos_keychain(access_token, refresh_token, expiry_str=exp_rfc)
+            ok_sec = self.write_to_macos_keychain(access_token, refresh_token, expiry_str=exp_rfc, email=email)
         elif sys.platform.startswith("linux"):
             ok_sec = self.write_to_linux_secret(access_token, refresh_token, email=email, expiry_str=exp_rfc)
         if installation_id:
@@ -749,14 +760,23 @@ class AntigravityPhysicalManager:
         except Exception as e:
             logger.error(f"❌ 同步 google_accounts.json 失败: {e}")
 
-        # 4. 同步 Electron app_storage.json 的 lastLoginUsername 锁定（绝不清理任何对话缓存）
+        # 4. 同步 Electron app_storage.json 的登录引导指针（绝不清理任何对话缓存）
         try:
             app_storage_path = get_app_storage_path()
             if os.path.isfile(app_storage_path):
                 with open(app_storage_path, "r", encoding="utf-8") as f:
                     storage_data = json.load(f)
+                changed_app_storage = False
                 if storage_data.get("agy.onboarding.lastLoginUsername") != email:
                     storage_data["agy.onboarding.lastLoginUsername"] = email
+                    changed_app_storage = True
+                if str(storage_data.get("agy.onboarding.lastLoginIsGcpTos") or "") != "false":
+                    storage_data["agy.onboarding.lastLoginIsGcpTos"] = "false"
+                    changed_app_storage = True
+                if str(storage_data.get("ide-install-wizard-shown") or "") != "true":
+                    storage_data["ide-install-wizard-shown"] = "true"
+                    changed_app_storage = True
+                if changed_app_storage:
                     atomic_write_json(app_storage_path, storage_data)
                     logger.info(f"✅ Electron 登录指针已成功注入: {app_storage_path} -> {email}")
         except Exception as e:
@@ -895,7 +915,7 @@ class AntigravityPhysicalManager:
                         t_dev_prof = target_account.get("device_profile") if isinstance(target_account.get("device_profile"), dict) else None
                         t_exp_rfc = format_rfc3339(t_exp)
                         if sys.platform == "darwin":
-                            self.write_to_macos_keychain(t_at, t_rt, expiry_str=t_exp_rfc)
+                            self.write_to_macos_keychain(t_at, t_rt, expiry_str=t_exp_rfc, email=t_email)
                         elif sys.platform.startswith("linux"):
                             self.write_to_linux_secret(t_at, t_rt, email=t_email, expiry_str=t_exp_rfc)
                         self.sync_local_credentials(t_email, t_at, t_rt, t_exp, installation_id=t_inst, device_profile=t_dev_prof)
@@ -1050,9 +1070,9 @@ class AntigravityPhysicalManager:
 
         exp_rfc = format_rfc3339(final_exp)
 
-        # 1. 写入系统钥匙串/密钥环 (100% 对齐 RFC3339 纳秒时间戳)
+        # 1. 写入系统钥匙串/密钥环 (100% 对齐 RFC3339 纳秒时间戳与 id_token_email/writer_id)
         if sys.platform == "darwin":
-            self.write_to_macos_keychain(final_at, rt, expiry_str=exp_rfc)
+            self.write_to_macos_keychain(final_at, rt, expiry_str=exp_rfc, email=target_email)
         elif sys.platform.startswith("linux"):
             self.write_to_linux_secret(final_at, rt, email=target_email, expiry_str=exp_rfc)
 

@@ -14,6 +14,7 @@ import os
 import sys
 import json
 import time
+import re
 import base64
 import random
 import urllib.request
@@ -35,10 +36,10 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "4.6.0"
-__canonical_version_tag__ = "20261202-v4.6.0-UPSTREAM_HARDENING_SUITE"
-__last_updated__ = "2026-12-02 18:15:00"
-__canonical_doctrine__ = "Antigravity Hub v4.6.0：全面吸收上游无感热切免弹窗、每号设备遥测隔离、动态官方 UA、错峰抖动、403 精细分诊、快照防覆盖与智能预热守卫"
+__version__ = "4.6.1"
+__canonical_version_tag__ = "20261203-v4.6.1-MACOS_KEYCHAIN_AND_UNBLOCK_FIX"
+__last_updated__ = "2026-12-03 11:10:00"
+__canonical_doctrine__ = "Antigravity Hub v4.6.1：对齐 Antigravity 2.37+ macOS Keychain 全字段结构体、修复一键解封 Token 续签/401 死循环与跨平台风控状态融合"
 
 # 纳管并注册导入引擎兼容别名，彻底根除跨平台模块丢失隐患
 from hub import importer as import_accounts_hub
@@ -845,12 +846,14 @@ class HubEngine:
                 data = {"active_email": "", "accounts": {}}
 
             # 动态双向融合 ~/.antigravity_tools/accounts/<id>.json 中的风控拦截标记
+            hub_mtime = os.path.getmtime(ACCOUNTS_HUB_FILE) if os.path.exists(ACCOUNTS_HUB_FILE) else 0.0
             for email, acc in data.get("accounts", {}).items():
                 acc_id = acc.get("id")
                 if acc_id:
                     df = os.path.join(ANTIGRAVITY_TOOLS_ACCOUNTS_DIR, f"{acc_id}.json")
                     if os.path.exists(df):
                         try:
+                            df_mtime = os.path.getmtime(df)
                             with open(df, "r", encoding="utf-8") as dff:
                                 detail = json.load(dff)
                             is_blocked = bool(detail.get("validation_blocked", False))
@@ -860,8 +863,8 @@ class HubEngine:
                                 acc["validation_blocked"] = True
                                 acc["validation_url"] = detail.get("validation_url") or acc.get("validation_url")
                                 acc["validation_blocked_reason"] = detail.get("validation_blocked_reason", "VALIDATION_REQUIRED")
-                            elif local_val_cd > now_merge and acc.get("validation_blocked"):
-                                # 本地存在未过期验证冷却锁时，不被外部工具旧缓存清空 validation_url
+                            elif acc.get("validation_blocked") and (local_val_cd > now_merge or df_mtime <= hub_mtime):
+                                # 本地存在未过期验证冷却锁，或外部旧缓存文件陈旧于 accounts_hub.json 时，保留 Hub 风控状态不被洗白
                                 pass
                             else:
                                 acc["validation_blocked"] = False
@@ -2018,7 +2021,7 @@ class HubEngine:
             mgr = AntigravityPhysicalManager()
             exp_rfc = format_rfc3339(expiry_ts or (time.time() + 3600))
             if sys.platform == "darwin":
-                mgr.write_to_macos_keychain(access_token, refresh_token, expiry_str=exp_rfc)
+                mgr.write_to_macos_keychain(access_token, refresh_token, expiry_str=exp_rfc, email=email)
             elif sys.platform.startswith("linux"):
                 mgr.write_to_linux_secret(access_token, refresh_token, email=email, expiry_str=exp_rfc)
             mgr.sync_local_credentials(email, access_token, refresh_token, expiry_ts)
@@ -2027,6 +2030,127 @@ class HubEngine:
         except Exception as e:
             logger.error(f"❌ 同步活跃凭据至系统失败: {e}")
             return False
+
+    @staticmethod
+    def _build_unblock_smart_url(email: str, raw_url: str) -> str:
+        """构造保留 plt 挑战参数且准确填入 authuser 的 Google 解封跳转 URL"""
+        clean_raw = str(raw_url or "").strip()
+        if not clean_raw:
+            clean_raw = f"https://myaccount.google.com/security?authuser={urllib.parse.quote(email)}"
+        if "&authuser=" in clean_raw or "?authuser=" in clean_raw:
+            fixed_raw = clean_raw
+        elif clean_raw.endswith("&authuser") or "&authuser&" in clean_raw:
+            fixed_raw = re.sub(r"([?&]authuser)(?=&|$)", rf"\1={urllib.parse.quote(email)}", clean_raw, count=1)
+        else:
+            sep = "&" if "?" in clean_raw else "?"
+            fixed_raw = f"{clean_raw}{sep}authuser={urllib.parse.quote(email)}"
+        return f"https://accounts.google.com/AccountChooser?Email={urllib.parse.quote(email)}&continue={urllib.parse.quote(fixed_raw)}"
+
+    def probe_and_prepare_unblock(self, email: str) -> Dict[str, Any]:
+        """解封前先确保 Token 新鲜，向 Google 拉取实时配额或最新 plt 验证链接并落盘更新"""
+        data = self.load_accounts()
+        acc = data.get("accounts", {}).get(email)
+        if not isinstance(acc, dict):
+            return {"found": False, "unblocked": False}
+
+        acc_id = str(acc.get("id") or "")
+        proxy_url = str(acc.get("proxy_url") or "").strip()
+        at, was_refreshed = self.ensure_fresh_token(acc)
+        quotas, _, fresh_val_url = (
+            (self.fetch_live_quota(at, proxy_url=proxy_url) if proxy_url else self.fetch_live_quota(at))
+            if at else ({}, {}, None)
+        )
+        triage = self._pop_last_403(at) if at else None
+        if not quotas and not fresh_val_url and triage is None and (acc.get("refresh_token") or (acc.get("token") or {}).get("refresh_token")):
+            at_forced, ok_forced = self.ensure_fresh_token(acc, force=True)
+            if ok_forced and at_forced:
+                at = at_forced
+                was_refreshed = True
+                quotas, _, fresh_val_url = (
+                    self.fetch_live_quota(at, proxy_url=proxy_url) if proxy_url else self.fetch_live_quota(at)
+                )
+                self._pop_last_403(at)
+
+        if quotas:
+            acc["validation_blocked"] = False
+            acc["validation_url"] = None
+            acc["validation_blocked_reason"] = None
+            acc["validation_cooldown_until"] = 0
+            self._sync_antigravity_tools_cache(acc_id, validation_blocked=False)
+            self.save_accounts(data)
+            logger.info(f"🎉 [一键解封] 账号 {email} 云端已恢复健康，直接自动解锁！")
+            return {"found": True, "unblocked": True, "acc_id": acc_id}
+
+        raw_url = fresh_val_url or acc.get("validation_url") or ""
+        dirty = was_refreshed
+        if fresh_val_url and fresh_val_url != acc.get("validation_url"):
+            acc["validation_url"] = fresh_val_url
+            acc["validation_blocked"] = True
+            acc["validation_blocked_reason"] = "VALIDATION_REQUIRED"
+            self._sync_antigravity_tools_cache(acc_id, validation_blocked=True, val_url=fresh_val_url)
+            dirty = True
+        if dirty:
+            self.save_accounts(data)
+
+        return {
+            "found": True,
+            "unblocked": False,
+            "acc_id": acc_id,
+            "smart_url": self._build_unblock_smart_url(email, raw_url),
+        }
+
+    def watch_unblock_recovery(self, email: str, acc_id: str, max_attempts: int = 45, poll_interval: float = 4.0) -> None:
+        """后台监听解封结果，每轮自动确保有效 Token，彻底杜绝过期 Token 401 刷屏死循环"""
+        with self.lock:
+            watchers = getattr(self, "_active_unblock_watchers", None)
+            if watchers is None:
+                watchers = set()
+                self._active_unblock_watchers = watchers
+            if email in watchers:
+                return
+            watchers.add(email)
+
+        try:
+            for _ in range(max_attempts):
+                if poll_interval > 0:
+                    time.sleep(poll_interval)
+                d_now = self.load_accounts()
+                a_now = d_now.get("accounts", {}).get(email)
+                if not isinstance(a_now, dict) or not a_now.get("validation_blocked"):
+                    break
+                p_url = str(a_now.get("proxy_url") or "").strip()
+                cur_at, refreshed_now = self.ensure_fresh_token(a_now)
+                if not cur_at:
+                    continue
+                q_res, _, fresh_val = (
+                    self.fetch_live_quota(cur_at, proxy_url=p_url) if p_url else self.fetch_live_quota(cur_at)
+                )
+                triage = self._pop_last_403(cur_at)
+                if not q_res and fresh_val is None and triage is None:
+                    cur_at_2, ok_2 = self.ensure_fresh_token(a_now, force=True)
+                    if ok_2 and cur_at_2:
+                        refreshed_now = True
+                        q_res, _, fresh_val = (
+                            self.fetch_live_quota(cur_at_2, proxy_url=p_url) if p_url else self.fetch_live_quota(cur_at_2)
+                        )
+                        self._pop_last_403(cur_at_2)
+                if q_res:
+                    a_now["validation_blocked"] = False
+                    a_now["validation_url"] = None
+                    a_now["validation_blocked_reason"] = None
+                    a_now["validation_cooldown_until"] = 0
+                    self._sync_antigravity_tools_cache(acc_id, validation_blocked=False)
+                    self.save_accounts(d_now)
+                    logger.info(f"🎉 [后台监听解封成功] 账号 {email} 验证通过，已自动复权！")
+                    break
+                if fresh_val and fresh_val != a_now.get("validation_url"):
+                    a_now["validation_url"] = fresh_val
+                    refreshed_now = True
+                if refreshed_now:
+                    self.save_accounts(d_now)
+        finally:
+            with self.lock:
+                getattr(self, "_active_unblock_watchers", set()).discard(email)
 
     def ensure_fresh_token(self, acc: Dict[str, Any], force: bool = False) -> Tuple[Optional[str], bool]:
         """
@@ -7474,54 +7598,21 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
         elif parsed.path == "/api/unblock":
             email = params.get("email", [""])[0]
             if email:
-                data = ENGINE.load_accounts()
-                acc = data.get("accounts", {}).get(email)
-                if acc:
-                    acc_id = acc.get("id", "")
-                    at = acc.get("access_token", "")
-                    quotas, resets, fresh_val_url = ENGINE.fetch_live_quota(at) if at else ({}, {}, None)
-                    if quotas:
-                        acc["validation_blocked"] = False
-                        acc["validation_url"] = None
-                        acc["validation_blocked_reason"] = None
-                        acc["validation_cooldown_until"] = 0
-                        ENGINE._sync_antigravity_tools_cache(acc_id, validation_blocked=False)
-                        ENGINE.save_accounts(data)
-                        logger.info(f"🎉 [一键解封] 账号 {email} 云端已恢复健康，直接自动解锁！")
-                    else:
-                        raw_url = fresh_val_url or acc.get("validation_url", "")
-                        if not raw_url:
-                            raw_url = f"https://myaccount.google.com/security?authuser={urllib.parse.quote(email)}"
+                prep = ENGINE.probe_and_prepare_unblock(email)
+                if prep.get("found") and not prep.get("unblocked"):
+                    smart_url = prep["smart_url"]
+                    acc_id = prep.get("acc_id", "")
+                    profile_name = get_account_browser_profile(email)
 
-                        if "&authuser" in raw_url:
-                            fixed_raw = raw_url.replace("&authuser", f"&authuser={urllib.parse.quote(email)}")
-                        else:
-                            fixed_raw = f"{raw_url}&authuser={urllib.parse.quote(email)}"
-                        smart_url = f"https://accounts.google.com/AccountChooser?Email={urllib.parse.quote(email)}&continue={urllib.parse.quote(fixed_raw)}"
-                        profile_name = get_account_browser_profile(email)
+                    # 方案 A 强隔离：强制使用该账号专属独立浏览器容器 (--user-data-dir)，彻底杜绝 Cookie 串号
+                    launch_browser_for_auth(smart_url, isolated=True, profile_name=profile_name)
+                    logger.info(f"🚀 [一键解封·独立容器] 已为 {email} 拉起独立容器 ({profile_name}): {smart_url}")
 
-                        # 方案 A 强隔离：强制使用该账号专属独立浏览器容器 (--user-data-dir)，彻底杜绝 Cookie 串号
-                        launch_browser_for_auth(smart_url, isolated=True, profile_name=profile_name)
-                        logger.info(f"🚀 [一键解封·独立容器] 已为 {email} 拉起独立容器 ({profile_name}): {smart_url}")
-
-                        def _watch_unblock(target_email: str, target_id: str, token: str):
-                            for _ in range(45):
-                                time.sleep(4)
-                                q_res, r_res, _ = ENGINE.fetch_live_quota(token)
-                                if q_res:
-                                    d_now = ENGINE.load_accounts()
-                                    a_now = d_now.get("accounts", {}).get(target_email)
-                                    if a_now:
-                                        a_now["validation_blocked"] = False
-                                        a_now["validation_url"] = None
-                                        a_now["validation_blocked_reason"] = None
-                                        a_now["validation_cooldown_until"] = 0
-                                        ENGINE._sync_antigravity_tools_cache(target_id, validation_blocked=False)
-                                        ENGINE.save_accounts(d_now)
-                                        logger.info(f"🎉 [后台监听解封成功] 账号 {target_email} 验证通过，已自动复权！")
-                                    break
-
-                        threading.Thread(target=_watch_unblock, args=(email, acc_id, at), daemon=True).start()
+                    threading.Thread(
+                        target=ENGINE.watch_unblock_recovery,
+                        args=(email, acc_id),
+                        daemon=True,
+                    ).start()
 
             html = render_table_rows(include_oob=True)
             self.send_response(200)
