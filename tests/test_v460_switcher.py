@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sqlite3
+import sys
 import tempfile
 import time
 import unittest
@@ -339,6 +340,164 @@ class TestV461UnblockAndStaleCacheGuard(unittest.TestCase):
             after = eng.load_accounts()["accounts"]["dunova8888@gmail.com"]
             self.assertFalse(after["validation_blocked"])
             self.assertIsNone(after["validation_url"])
+
+
+class TestV462SwitchHardeningAndAntiBounce(unittest.TestCase):
+    def setUp(self):
+        self.tmp_dir = tempfile.mkdtemp(prefix="agy_v462_")
+        self.hub_dir = os.path.join(self.tmp_dir, "data")
+        os.makedirs(self.hub_dir, exist_ok=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def test_perform_real_switch_propagates_force_and_syncs_user_scope(self):
+        from core.switch_hardening import compute_credential_user_scope, sync_credential_user_scope
+
+        self.assertEqual(compute_credential_user_scope("101145727051619955651"), "u6497d0078def2579")
+        self.assertEqual(compute_credential_user_scope("104154839235742582631"), "ude517fd647f23c36")
+        self.assertEqual(compute_credential_user_scope(""), "")
+
+        scope_file = os.path.join(self.tmp_dir, "credential-user-scope")
+        self.assertTrue(sync_credential_user_scope("104154839235742582631", scope_path=scope_file))
+        with open(scope_file, "r", encoding="utf-8") as f:
+            self.assertEqual(f.read(), "ude517fd647f23c36")
+        self.assertTrue(sync_credential_user_scope("", scope_path=scope_file, remove_if_unknown=True))
+        self.assertFalse(os.path.exists(scope_file))
+
+        mgr = AntigravityPhysicalManager(data_dir=self.tmp_dir)
+        hub_path = os.path.join(self.hub_dir, "accounts_hub.json")
+        with open(hub_path, "w", encoding="utf-8") as f:
+            json.dump({
+                "active_email": "old@example.com",
+                "accounts": {
+                    "old@example.com": {"email": "old@example.com", "refresh_token": "rt_old", "access_token": "at_old", "expiry_timestamp": int(time.time()) + 3600},
+                    "new@example.com": {"email": "new@example.com", "refresh_token": "rt_new", "access_token": "at_new", "expiry_timestamp": int(time.time()) + 3600},
+                },
+            }, f)
+
+        hot_calls = []
+        with patch.object(mgr, "fetch_google_sub", return_value="104154839235742582631"), \
+             patch.object(mgr, "write_to_macos_keychain", return_value=True), \
+             patch.object(mgr, "write_to_linux_secret", return_value=True), \
+             patch.object(mgr, "sync_local_credentials") as mock_sync, \
+             patch.object(mgr, "execute_hot_switch", side_effect=lambda **kw: hot_calls.append(kw) or True):
+            ok = mgr.perform_real_switch("new@example.com", restart_app=True, force=True, inject_recovery=False)
+
+        self.assertTrue(ok)
+        self.assertEqual(len(hot_calls), 1)
+        self.assertTrue(hot_calls[0]["force"])
+        self.assertEqual(hot_calls[0]["target_account"]["google_sub"], "104154839235742582631")
+        self.assertEqual(mock_sync.call_args.kwargs["google_sub"], "104154839235742582631")
+        self.assertTrue(mock_sync.call_args.kwargs["clear_stale_user_scope"])
+
+        saved = mgr.load_hub_accounts()
+        self.assertEqual(saved["active_email"], "new@example.com")
+        self.assertEqual(saved["last_switch_from"], "old@example.com")
+        self.assertEqual(saved["last_switch_to"], "new@example.com")
+        self.assertEqual(saved["accounts"]["new@example.com"]["google_sub"], "104154839235742582631")
+
+    def test_wait_for_pids_exit_and_auto_ingest_anti_bounce(self):
+        import hub.server as hs
+        from core.switch_hardening import wait_for_pids_exit
+
+        probes = iter([{"901"}, {"901"}, set()])
+        with patch("core.switch_hardening.time.sleep"):
+            self.assertTrue(wait_for_pids_exit({"901"}, timeout_sec=1.0, pid_probe=lambda: next(probes)))
+        with patch("core.switch_hardening.time.sleep"):
+            self.assertFalse(wait_for_pids_exit({"901"}, timeout_sec=0.5, pid_probe=lambda: {"901"}, max_checks=3))
+
+        now_ts = int(time.time())
+        data = {
+            "active_email": "cakeid66@gmail.com",
+            "last_switch_ts": now_ts - 45,
+            "last_switch_from": "dunova888@gmail.com",
+            "last_switch_to": "cakeid66@gmail.com",
+            "accounts": {
+                "cakeid66@gmail.com": {
+                    "email": "cakeid66@gmail.com",
+                    "access_token": "at_cake",
+                    "refresh_token": "rt_cake",
+                    "expires_at": now_ts + 3600,
+                },
+                "dunova888@gmail.com": {
+                    "email": "dunova888@gmail.com",
+                    "access_token": "at_888",
+                    "refresh_token": "rt_888_same",
+                    "expires_at": now_ts + 3600,
+                    "gemini": {"quota_5h": 0.0, "quota_weekly": 0.0},
+                },
+            },
+        }
+        # 1. Same refresh_token bouncing back within 120s must be rejected
+        rej, reason = hs.HubEngine.should_reject_system_account_bounce(
+            data, "dunova888@gmail.com", incoming_refresh_token="rt_888_same", now_ts=now_ts, active_ls_email="cakeid66@gmail.com"
+        )
+        self.assertTrue(rej)
+        self.assertEqual(reason, "recent_switch_grace")
+
+        # 2. Brand-new refresh_token (genuine user IDE sign-in) must NOT be blocked
+        rej2, _ = hs.HubEngine.should_reject_system_account_bounce(
+            data, "dunova888@gmail.com", incoming_refresh_token="rt_888_brand_new", now_ts=now_ts, active_ls_email="cakeid66@gmail.com"
+        )
+        self.assertFalse(rej2)
+
+        # 3. End-to-end auto_ingest_system_account re-anchors back to cakeid66 when Keychain bounces to dunova888
+        eng = hs.HubEngine()
+        bounced_kd = json.dumps({
+            "token": {"access_token": "bounced_at", "refresh_token": "rt_888_same", "expiry": "2030-01-01T00:00:00Z"},
+            "id_token_email": "dunova888@gmail.com",
+        })
+        if sys.platform == "darwin":
+            cmd_out = "go-keyring-base64:" + base64.b64encode(bounced_kd.encode()).decode()
+        else:
+            cmd_out = bounced_kd
+        mock_proc = MagicMock(returncode=0, stdout=cmd_out)
+
+        with patch("subprocess.run", return_value=mock_proc), \
+             patch.object(hs, "CLI_OAUTH_TOKEN_PATH", ""), \
+             patch.object(hs, "get_manual_override_lock", return_value=None), \
+             patch.object(eng, "load_accounts", return_value=data), \
+             patch.object(eng, "save_accounts") as mock_save, \
+             patch.object(eng, "_probe_active_language_server_email", return_value="cakeid66@gmail.com"), \
+             patch.object(eng, "sync_active_credentials_to_system") as mock_reassert:
+            res = eng.auto_ingest_system_account()
+
+        self.assertEqual(res, ("cakeid66@gmail.com", False))
+        self.assertEqual(data["active_email"], "cakeid66@gmail.com")
+        mock_reassert.assert_called_once()
+        self.assertEqual(mock_reassert.call_args[0][0], "cakeid66@gmail.com")
+        mock_save.assert_not_called()
+
+    def test_rotator_clears_stale_manual_lock_on_auto_switch(self):
+        from core.rotator import AntigravityQuotaRotator
+
+        rot_cfg_path = os.path.join(self.tmp_dir, "auto_rotation_config.json")
+        hub_cfg_path = os.path.join(self.hub_dir, "hub_settings.json")
+        acc_path = os.path.join(self.hub_dir, "accounts_hub.json")
+        lock_path = os.path.join(self.tmp_dir, "manual_override_lock.json")
+
+        for p, obj in (
+            (rot_cfg_path, {"mode": "gemini", "enabled": True, "policy": "gemini_first"}),
+            (hub_cfg_path, {"rotation_strategy": "highest-quota", "gemini_threshold": 0.0, "claude_threshold": 0.0}),
+            (lock_path, {"manual_account": "a@test.com", "locked_until": int(time.time()) + 600}),
+            (acc_path, {
+                "active_email": "a@test.com",
+                "accounts": {
+                    "a@test.com": {"email": "a@test.com", "refresh_token": "rt1", "tier": "PAID_PRO", "has_5h": True, "gemini": {"quota_5h": 0.0, "quota_weekly": 0.0}, "claude": {"quota_5h": 1.0, "quota_weekly": 1.0}},
+                    "b@test.com": {"email": "b@test.com", "refresh_token": "rt2", "tier": "PAID_PRO", "has_5h": True, "gemini": {"quota_5h": 1.0, "quota_weekly": 0.9}, "claude": {"quota_5h": 1.0, "quota_weekly": 1.0}},
+                },
+            }),
+        ):
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(obj, f)
+
+        rot = AntigravityQuotaRotator(data_dir=self.tmp_dir)
+        rot.switcher.ensure_fresh_token = MagicMock(return_value=(None, False))
+        rot.switcher.switch_account = MagicMock(return_value=(True, "ok"))
+
+        self.assertTrue(rot.check_and_rotate_once())
+        self.assertFalse(os.path.exists(lock_path))
 
 
 if __name__ == "__main__":

@@ -821,7 +821,8 @@ class TestRotatorPrecision(unittest.TestCase):
              patch.object(eng, "fetch_live_quota") as mock_eng_fetch, \
              patch("hub.server.AntigravityPhysicalManager.switch_account", return_value=(True, "ok")) if hasattr(__import__("hub.server"), "AntigravityPhysicalManager") else patch("core.switcher.AntigravityPhysicalManager.switch_account", return_value=(True, "ok")), \
              patch("core.rotator.BASE_DATA_DIR", self.data_dir), \
-             patch("core.switcher.BASE_DATA_DIR", self.data_dir):
+             patch("core.switcher.BASE_DATA_DIR", self.data_dir), \
+             patch("hub.server.BASE_DATA_DIR", self.data_dir):
             res = eng.rotate_on_429(exhausted_email="cur@test.com", bucket="gemini")
         self.assertTrue(res["ok"])
         self.assertEqual(res["to"], "exp_soon_80@test.com")
@@ -886,7 +887,8 @@ class TestRotatorPrecision(unittest.TestCase):
              patch.object(eng, "save_accounts"), \
              patch("core.switcher.AntigravityPhysicalManager.switch_account", return_value=(True, "ok")), \
              patch("core.rotator.BASE_DATA_DIR", self.data_dir), \
-             patch("core.switcher.BASE_DATA_DIR", self.data_dir):
+             patch("core.switcher.BASE_DATA_DIR", self.data_dir), \
+             patch("hub.server.BASE_DATA_DIR", self.data_dir):
             res = eng.rotate_on_429(exhausted_email="cur@test.com", bucket="gemini", reset_sec=3600)
         self.assertTrue(res["rotated"])
         self.assertEqual(res["to"], "standby@test.com")

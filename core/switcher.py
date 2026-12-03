@@ -37,9 +37,11 @@ from .switch_hardening import (
     cleanup_stale_session_scope_caches,
     ensure_account_device_profile,
     probe_language_server_pids,
+    sync_credential_user_scope,
     sync_device_profile_to_storage,
     sync_state_vscdb_onboarding,
     wait_for_new_language_server_pid,
+    wait_for_pids_exit,
 )
 from .warmup_guard import (
     WarmupDedupGuard,
@@ -334,7 +336,17 @@ class AntigravityPhysicalManager:
             try:
                 hub_data = self.load_hub_accounts()
                 if email and email == hub_data.get("active_email"):
-                    self.sync_all_active_credentials(email, new_at, rt, new_exp, installation_id="")
+                    acc_sub = str(
+                        account.get("google_sub")
+                        or (hub_data.get("accounts", {}).get(email) or {}).get("google_sub")
+                        or ""
+                    ).strip()
+                    if acc_sub:
+                        self.sync_all_active_credentials(
+                            email, new_at, rt, new_exp, installation_id="", google_sub=acc_sub
+                        )
+                    else:
+                        self.sync_all_active_credentials(email, new_at, rt, new_exp, installation_id="")
             except Exception as se:
                 logger.warning(f"同步活跃账号凭据至系统异常 ({email}): {se}")
 
@@ -631,7 +643,40 @@ class AntigravityPhysicalManager:
                     time.sleep(0.1 * attempt)
             return False
 
-    def sync_all_active_credentials(self, email: str, access_token: str, refresh_token: str, expiry_ts: float, installation_id: str = "") -> bool:
+    def fetch_google_sub(self, access_token: str, proxy_url: str = "") -> str:
+        """轻量探测 Google OAuth 用户的唯一 subject ID（用于计算 credential-user-scope），失败返回空串"""
+        if not access_token:
+            return ""
+        req = urllib.request.Request(
+            "https://www.googleapis.com/oauth2/v2/userinfo",
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "User-Agent": NATIVE_OAUTH_USER_AGENT,
+            },
+            method="GET",
+        )
+        ctx = ssl.create_default_context()
+        try:
+            if proxy_url:
+                opener = build_account_opener(proxy_url, ctx)
+                resp_cm = opener.open(req, timeout=3)
+            else:
+                resp_cm = urllib.request.urlopen(req, timeout=3, context=ctx)
+            with resp_cm as resp:
+                data = json.loads(_safe_decode_resp(resp.read()))
+            return str(data.get("id") or data.get("sub") or "").strip()
+        except Exception:
+            return ""
+
+    def sync_all_active_credentials(
+        self,
+        email: str,
+        access_token: str,
+        refresh_token: str,
+        expiry_ts: float,
+        installation_id: str = "",
+        google_sub: str = "",
+    ) -> bool:
         """
         【活跃账号全端凭据强一致性同步 · 物理对齐 Mac 原版与 Linux Secret Service】
         将最新签发的 access_token 同步至：
@@ -648,8 +693,13 @@ class AntigravityPhysicalManager:
             ok_sec = self.write_to_macos_keychain(access_token, refresh_token, expiry_str=exp_rfc, email=email)
         elif sys.platform.startswith("linux"):
             ok_sec = self.write_to_linux_secret(access_token, refresh_token, email=email, expiry_str=exp_rfc)
+        sync_kwargs: Dict[str, Any] = {}
         if installation_id:
-            self.sync_local_credentials(email, access_token, refresh_token, expiry_ts, installation_id=installation_id)
+            sync_kwargs["installation_id"] = installation_id
+        if google_sub:
+            sync_kwargs["google_sub"] = google_sub
+        if sync_kwargs:
+            self.sync_local_credentials(email, access_token, refresh_token, expiry_ts, **sync_kwargs)
         else:
             self.sync_local_credentials(email, access_token, refresh_token, expiry_ts)
         logger.info(f"🔄 [活跃凭据原子同步] 账号 {email} 最新 Token 已原子同步至系统钥匙串与 ~/.gemini/ 凭据池！")
@@ -663,6 +713,8 @@ class AntigravityPhysicalManager:
         expiry_ts: float,
         installation_id: str = "",
         device_profile: Optional[Dict[str, str]] = None,
+        google_sub: str = "",
+        clear_stale_user_scope: bool = False,
     ):
         """
         同步本地文件凭据 (对齐官方 Standalone 架构与方案 A 设备指纹隔离，100% 保留对话缓存):
@@ -776,11 +828,24 @@ class AntigravityPhysicalManager:
                 if str(storage_data.get("ide-install-wizard-shown") or "") != "true":
                     storage_data["ide-install-wizard-shown"] = "true"
                     changed_app_storage = True
+                if not str(storage_data.get("onboardingPersonaId") or "").strip():
+                    storage_data["onboardingPersonaId"] = "engineering"
+                    changed_app_storage = True
                 if changed_app_storage:
                     atomic_write_json(app_storage_path, storage_data)
                     logger.info(f"✅ Electron 登录指针已成功注入: {app_storage_path} -> {email}")
         except Exception as e:
             logger.warning(f"⚠️ 同步 app_storage.json 登录指针异常: {e}")
+
+        # 4.5 同步 Antigravity 2.37+ credential-user-scope 作用域文件，避免账号切换后作用域错配回登录页
+        if google_sub or clear_stale_user_scope:
+            try:
+                sync_credential_user_scope(
+                    google_sub=str(google_sub or "").strip(),
+                    remove_if_unknown=bool(clear_stale_user_scope),
+                )
+            except Exception as e:
+                logger.warning(f"⚠️ 同步 credential-user-scope 异常: {e}")
 
         # 5. 写入该账号专属独立 installation_id（内容一致则跳过写入，避免会话中途不必要触碰磁盘文件）
         inst_id = str(installation_id or "").strip()
@@ -900,8 +965,9 @@ class AntigravityPhysicalManager:
                     subprocess.run(["kill", "-TERM", pid], capture_output=True)
                     killed_pids.add(pid)
 
-                # 杀进程后等待 100ms 再执行二次补写，避免退出钩子回写旧会话凭据
+                # 杀进程后等待 100ms 并有界确认旧进程彻底退出，再执行二次补写，彻底杜绝退出钩子回写旧会话凭据竞态
                 time.sleep(0.1)
+                wait_for_pids_exit(killed_pids, timeout_sec=0.8, poll_interval_sec=0.05, max_checks=16)
 
                 # [Post-Kill Re-assert 权威二次断言] (对齐 upstream v5.0.3 规范)
                 # 语言服务子进程终止后立即补写一次凭据，覆盖退出钩子可能向 Keyring/文件回写陈旧 Session Token 的竞态！
@@ -913,12 +979,22 @@ class AntigravityPhysicalManager:
                         t_exp = target_account.get("expiry_timestamp", 0)
                         t_inst = str(target_account.get("installation_id") or "")
                         t_dev_prof = target_account.get("device_profile") if isinstance(target_account.get("device_profile"), dict) else None
+                        t_sub = str(target_account.get("google_sub") or "").strip()
                         t_exp_rfc = format_rfc3339(t_exp)
                         if sys.platform == "darwin":
                             self.write_to_macos_keychain(t_at, t_rt, expiry_str=t_exp_rfc, email=t_email)
                         elif sys.platform.startswith("linux"):
                             self.write_to_linux_secret(t_at, t_rt, email=t_email, expiry_str=t_exp_rfc)
-                        self.sync_local_credentials(t_email, t_at, t_rt, t_exp, installation_id=t_inst, device_profile=t_dev_prof)
+                        self.sync_local_credentials(
+                            t_email,
+                            t_at,
+                            t_rt,
+                            t_exp,
+                            installation_id=t_inst,
+                            device_profile=t_dev_prof,
+                            google_sub=t_sub,
+                            clear_stale_user_scope=True,
+                        )
                         logger.info(f"🛡️ [Post-Kill Re-assert] 凭据权威二次补写断言成功: {t_email}")
                     except Exception as rex:
                         logger.warning(f"⚠️ [Post-Kill Re-assert] 补写告警: {rex}")
@@ -1003,7 +1079,14 @@ class AntigravityPhysicalManager:
             time.sleep(1.0)
         return False
 
-    def switch_account(self, target_email: str, force_hot_switch: bool = True, relay_prompt: str = DEFAULT_RELAY_PROMPT, inject_recovery: bool = True) -> Tuple[bool, str]:
+    def switch_account(
+        self,
+        target_email: str,
+        force_hot_switch: bool = True,
+        relay_prompt: str = DEFAULT_RELAY_PROMPT,
+        inject_recovery: bool = True,
+        force: bool = False,
+    ) -> Tuple[bool, str]:
         """完整账号切换流：快照 -> 刷新 Token -> 写入 Keychain -> 同步文件 -> 原生热切号 -> 异步精准接力"""
         # 0. 切号前瞬间锁定真正活跃中的根会话快照 (仅纳入 RUNNING 与 180s 内意外报错中断会话)
         snapshot_sessions = None
@@ -1040,6 +1123,7 @@ class AntigravityPhysicalManager:
         proxy_url = str(target_acc.get("proxy_url") or "").strip()
 
         # 确保 Token 新鲜并回写更新账本，杜绝 Post-Kill Re-assert 或账本滞后回吐旧令牌
+        google_sub = str(target_acc.get("google_sub") or "").strip()
         fresh_acc = {
             "email": target_email,
             "access_token": at,
@@ -1049,6 +1133,7 @@ class AntigravityPhysicalManager:
             "installation_id": inst_id,
             "device_profile": device_profile,
             "proxy_url": proxy_url,
+            "google_sub": google_sub,
         }
         live_at, refreshed = self.ensure_fresh_token(fresh_acc)
         final_at = live_at or at
@@ -1056,6 +1141,12 @@ class AntigravityPhysicalManager:
 
         if not final_at or not rt:
             return False, f"目标账号 {target_email} 缺少有效凭据"
+
+        if not google_sub:
+            google_sub = self.fetch_google_sub(final_at, proxy_url=proxy_url)
+            if google_sub:
+                target_acc["google_sub"] = google_sub
+                fresh_acc["google_sub"] = google_sub
 
         target_acc["access_token"] = final_at
         if final_exp > 0:
@@ -1076,7 +1167,7 @@ class AntigravityPhysicalManager:
         elif sys.platform.startswith("linux"):
             self.write_to_linux_secret(final_at, rt, email=target_email, expiry_str=exp_rfc)
 
-        # 2. 同步本地凭据文件、账号专属 installation_id 与设备遥测指纹（绝不清理对话缓存）
+        # 2. 同步本地凭据文件、账号专属 installation_id、device_profile 与 credential-user-scope（绝不清理对话缓存）
         self.sync_local_credentials(
             target_email,
             final_at,
@@ -1084,18 +1175,25 @@ class AntigravityPhysicalManager:
             final_exp,
             installation_id=inst_id,
             device_profile=device_profile,
+            google_sub=google_sub,
+            clear_stale_user_scope=True,
         )
 
-        # 3. 更新 Hub 活跃标记与最近使用时间戳 (供 least-used 策略排序)
+        # 3. 更新 Hub 活跃标记、切号防回弹锚点与最近使用时间戳 (供 least-used 策略排序)
         now_epoch = int(time.time())
+        prev_active_email = str(hub_data.get("active_email") or "").strip()
         target_acc["last_used_time"] = now_epoch
         hub_data["active_email"] = target_email
         hub_data["last_updated"] = now_epoch
+        hub_data["last_switch_ts"] = now_epoch
+        if prev_active_email and prev_active_email != target_email:
+            hub_data["last_switch_from"] = prev_active_email
+        hub_data["last_switch_to"] = target_email
         self.save_hub_accounts(hub_data)
 
-        # 4. 执行原生热切号 (带 post-kill 二次权威断言)
+        # 4. 执行原生热切号 (带 post-kill 二次权威断言，支持手动强切 force=True 穿透 35s 防抖)
         if force_hot_switch:
-            self.execute_hot_switch(target_account=fresh_acc)
+            self.execute_hot_switch(target_account=fresh_acc, force=force)
 
         # 5. 原生断点接力投递（空快照瞬时收敛；有活跃会话则后台异步投递，避免阻塞 /api/switch HTTP 响应超时）
         if inject_recovery:
@@ -1132,7 +1230,13 @@ class AntigravityPhysicalManager:
 
     def perform_real_switch(self, target_email: str, restart_app: bool = True, relay_prompt: str = DEFAULT_RELAY_PROMPT, force: bool = False, inject_recovery: bool = True) -> bool:
         """执行完整账号切换（兼容旧接口）"""
-        ok, msg = self.switch_account(target_email, force_hot_switch=restart_app, relay_prompt=relay_prompt, inject_recovery=inject_recovery)
+        ok, msg = self.switch_account(
+            target_email,
+            force_hot_switch=restart_app,
+            relay_prompt=relay_prompt,
+            inject_recovery=inject_recovery,
+            force=force,
+        )
         return ok
 
     def load_warmup_schedule(self) -> Dict[str, Any]:

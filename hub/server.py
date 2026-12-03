@@ -36,7 +36,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "4.6.1"
+__version__ = "4.6.2"
 __canonical_version_tag__ = "20261203-v4.6.1-MACOS_KEYCHAIN_AND_UNBLOCK_FIX"
 __last_updated__ = "2026-12-03 11:10:00"
 __canonical_doctrine__ = "Antigravity Hub v4.6.1：对齐 Antigravity 2.37+ macOS Keychain 全字段结构体、修复一键解封 Token 续签/401 死循环与跨平台风控状态融合"
@@ -1130,6 +1130,16 @@ class HubEngine:
                 old_active = data.get("active_email", "")
                 prev_active_g4 = accounts.get(old_active, {}).get("gemini4") if (old_active and old_active != email and old_active in accounts) else None
                 if old_active != email:
+                    lock_info = get_manual_override_lock()
+                    locked_acc = (lock_info.get("manual_account") or "") if lock_info else ""
+                    last_sw_ts = float(data.get("last_switch_ts") or 0)
+                    last_sw_to = str(data.get("last_switch_to") or "")
+                    if locked_acc and locked_acc == old_active and locked_acc != email:
+                        logger.debug(f"🛡️ [LS状态保护] 人工锁定于 {locked_acc}，跳过回退 active_email={email}")
+                        continue
+                    if last_sw_ts > 0 and (time.time() - last_sw_ts) < 20.0 and old_active == last_sw_to:
+                        logger.debug(f"🛡️ [热切换过渡保护] 距切号到 {old_active} 仅 {time.time() - last_sw_ts:.1f}s，跳过旧 LS 进程({pid})反向覆盖")
+                        continue
                     data["active_email"] = email
                     updated_any = True
                     if old_active and old_active in accounts:
@@ -1378,6 +1388,102 @@ class HubEngine:
             self.save_accounts(data)
         return updated_any
 
+    @staticmethod
+    def should_reject_system_account_bounce(
+        data: Dict[str, Any],
+        detected_email: str,
+        incoming_refresh_token: str = "",
+        now_ts: Optional[float] = None,
+        active_ls_email: str = "",
+    ) -> Tuple[bool, str]:
+        """
+        判定系统钥匙串 / CLI 中出现的旧账号是否为切号后的残留反写回弹 (Anti-Bounce Guard)：
+        - 若是用户新授权的新 refresh_token（与 Hub 记录不同），放行真实登录；
+        - 若仍携带同一 refresh_token 且 Hub 刚在 120s 内切换到另一健康账号（或 300s 内 LS 仍锚定活跃账号，或目标旧号处于耗尽/风控状态且 LS 未切换），
+          判定为后台/IDE 旧会话反写，拒绝回弹覆盖。
+        """
+        accounts = data.get("accounts") or {}
+        active_email = str(data.get("active_email") or "").strip()
+        if not active_email or active_email.lower() == detected_email.lower() or active_email not in accounts:
+            return False, ""
+        det_acc = accounts.get(detected_email)
+        if not isinstance(det_acc, dict):
+            return False, ""
+        existing_rt = str(det_acc.get("refresh_token") or (det_acc.get("token") or {}).get("refresh_token") or "").strip()
+        same_rt = bool(existing_rt and incoming_refresh_token and existing_rt == str(incoming_refresh_token).strip())
+        if not same_rt:
+            return False, ""
+
+        now_t = float(now_ts if now_ts is not None else time.time())
+        last_sw_ts = float(data.get("last_switch_ts") or 0)
+        last_sw_to = str(data.get("last_switch_to") or "").strip().lower()
+        ls_anchored = bool(active_ls_email and active_ls_email.strip().lower() == active_email.lower())
+
+        if last_sw_ts > 0 and (now_t - last_sw_ts) < 120.0 and active_email.lower() == last_sw_to:
+            return True, "recent_switch_grace"
+
+        g_bkt = det_acc.get("gemini") if isinstance(det_acc.get("gemini"), dict) else {}
+        g5h = g_bkt.get("quota_5h")
+        gwk = g_bkt.get("quota_weekly")
+        det_degraded = bool(
+            det_acc.get("validation_blocked")
+            or float(det_acc.get("validation_cooldown_until") or 0) > now_t
+            or (g5h is not None and float(g5h) <= 0.0001)
+            or (gwk is not None and float(gwk) <= 0.0001)
+        )
+        if ls_anchored and (det_degraded or (last_sw_ts > 0 and (now_t - last_sw_ts) < 300.0)):
+            return True, "ls_anchored_active"
+
+        return False, ""
+
+    def _probe_active_language_server_email(self) -> str:
+        """快速查询当前存活 language_server 的已认证邮箱，失败返回空串"""
+        import glob
+        daemon_dir = os.path.expanduser("~/.gemini/antigravity/daemon")
+        if not os.path.isdir(daemon_dir):
+            return ""
+        daemon_files = sorted(
+            glob.glob(os.path.join(daemon_dir, "*.json")),
+            key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0,
+            reverse=True,
+        )
+        for jf in daemon_files:
+            try:
+                with open(jf, "r", encoding="utf-8") as f:
+                    d_info = json.load(f)
+                pid = d_info.get("pid")
+                http_port = d_info.get("httpPort")
+                csrf_token = d_info.get("csrfToken")
+                if not pid or not http_port or not csrf_token:
+                    continue
+                os.kill(int(pid), 0)
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{http_port}/exa.language_server_pb.LanguageServerService/GetUserStatus",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json", "x-codeium-csrf-token": str(csrf_token)},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=1.5) as resp:
+                    u_status = json.loads(resp.read().decode("utf-8", errors="ignore")).get("userStatus", {})
+                em = str(u_status.get("email") or "").strip().lower()
+                if em:
+                    return em
+            except Exception:
+                continue
+        return ""
+
+    def _reassert_account_to_system(self, data: Dict[str, Any], target_email: str) -> None:
+        """在拦截凭据回弹后，把底层钥匙串与本地凭据重新锚定回权威活跃账号"""
+        acc = (data.get("accounts") or {}).get(target_email)
+        if not isinstance(acc, dict):
+            return
+        tok = acc.get("token") if isinstance(acc.get("token"), dict) else {}
+        at = str(acc.get("access_token") or tok.get("access_token") or "").strip()
+        rt = str(acc.get("refresh_token") or tok.get("refresh_token") or "").strip()
+        exp = float(acc.get("expiry_timestamp") or acc.get("expires_at") or tok.get("expiry_timestamp") or 0)
+        if at and rt:
+            self.sync_active_credentials_to_system(target_email, at, rt, exp)
+
     def auto_ingest_system_account(self) -> Optional[Tuple[str, bool]]:
         """
         【新登录账号 100% 自动热维护纳管 · 兼容 IDE 钥匙串与 agy CLI 文件凭据】
@@ -1548,16 +1654,36 @@ class HubEngine:
                         self.sync_active_credentials_to_system(detected_email, hub_at, rt, hub_exp)
                         hub_pushed_to_system = True
                 if data.get("active_email") != detected_email:
-                    # 人工干预保护优先门禁：若当前处于有效锁定保护期，杜绝被意外覆盖
+                    # 1. 人工干预保护优先门禁：若当前处于有效锁定保护期，杜绝被意外覆盖
                     lock_info = get_manual_override_lock()
                     if lock_info and lock_info.get("manual_account") and lock_info.get("locked_until", 0) > time.time():
                         locked_acc = lock_info.get("manual_account")
                         if locked_acc != detected_email:
                             logger.warning(
                                 f"🛡️ [人工锁抗回弹防御] 系统凭据检测为 {detected_email}，但当前处于用户指定保护期 ({locked_acc})！"
-                                f"保持锁定状态，跳过自动覆盖（严禁后台反向自激 kill 进程）。"
+                                f"保持锁定状态并重锚系统凭据（严禁后台反向自激 kill 进程）。"
                             )
+                            self._reassert_account_to_system(data, locked_acc)
                             return locked_acc, False
+
+                    # 2. 切号防回弹冷却窗门禁：阻止切号后旧会话/IDE 反写旧号 refresh_token 把活跃账号翻回旧号
+                    ls_email = self._probe_active_language_server_email()
+                    rejected, reject_reason = self.should_reject_system_account_bounce(
+                        data,
+                        detected_email,
+                        incoming_refresh_token=rt,
+                        now_ts=now_ts,
+                        active_ls_email=ls_email,
+                    )
+                    if rejected:
+                        cur_active = str(data.get("active_email") or "")
+                        logger.warning(
+                            f"🛡️ [切号防回弹拦截:{reject_reason}] 拦截到外部凭据回漂为 {detected_email}，"
+                            f"重新锚定权威活跃账号 -> {cur_active}"
+                        )
+                        self._reassert_account_to_system(data, cur_active)
+                        return cur_active, False
+
                     old_active = data.get("active_email", "")
                     data["active_email"] = detected_email
                     sync_local_needed = True
@@ -2006,7 +2132,14 @@ class HubEngine:
         except Exception as e:
             logger.warning(f"同步 ~/.antigravity_tools 缓存失败 {acc_id}: {e}")
 
-    def sync_active_credentials_to_system(self, email: str, access_token: str, refresh_token: str, expiry_ts: float) -> bool:
+    def sync_active_credentials_to_system(
+        self,
+        email: str,
+        access_token: str,
+        refresh_token: str,
+        expiry_ts: float,
+        google_sub: str = "",
+    ) -> bool:
         """
         【活跃账号全端凭据强一致性同步 · 物理对齐 Mac 原版与 Linux Secret Service】
         将最新签发的 access_token 同步至：
@@ -2015,6 +2148,7 @@ class HubEngine:
         3. ~/.gemini/jetski-standalone-oauth-token (语言服务优先回退凭据)
         4. ~/.gemini/google_accounts.json (活跃指针)
         5. ~/.config/Antigravity/app_storage.json (防止 Electron 掉登录页)
+        6. credential-user-scope (防账号作用域错配)
         """
         try:
             from core.switcher import AntigravityPhysicalManager, format_rfc3339
@@ -2024,7 +2158,16 @@ class HubEngine:
                 mgr.write_to_macos_keychain(access_token, refresh_token, expiry_str=exp_rfc, email=email)
             elif sys.platform.startswith("linux"):
                 mgr.write_to_linux_secret(access_token, refresh_token, email=email, expiry_str=exp_rfc)
-            mgr.sync_local_credentials(email, access_token, refresh_token, expiry_ts)
+            resolved_sub = str(google_sub or "").strip()
+            if not resolved_sub:
+                try:
+                    resolved_sub = str((self.load_accounts().get("accounts", {}).get(email) or {}).get("google_sub") or "").strip()
+                except Exception:
+                    resolved_sub = ""
+            if resolved_sub:
+                mgr.sync_local_credentials(email, access_token, refresh_token, expiry_ts, google_sub=resolved_sub)
+            else:
+                mgr.sync_local_credentials(email, access_token, refresh_token, expiry_ts)
             logger.info(f"🔄 [活跃凭据自愈同步] 账号 {email} 最新 Token 已原子同步至系统钥匙串与 ~/.gemini/ 凭据池！")
             return True
         except Exception as e:
@@ -2873,7 +3016,13 @@ class HubEngine:
             latest_accs[next_email]["last_used_time"] = now_ep
         latest["active_email"] = next_email
         latest["last_updated"] = now_ep
+        latest["last_switch_ts"] = now_ep
+        latest["last_switch_from"] = cur_email
+        latest["last_switch_to"] = next_email
         self.save_accounts(latest)
+        lock_info = get_manual_override_lock()
+        if lock_info and (lock_info.get("manual_account") or "").lower() != next_email.lower():
+            clear_manual_override_lock()
         return {"ok": True, "rotated": True, "from": cur_email, "to": next_email}
 
     def switch_account(self, target_email: str) -> Tuple[bool, str]:
@@ -7420,12 +7569,13 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
 
         if parsed.path == "/api/switch":
             email = params.get("email", [""])[0]
+            ok, msg = (True, "")
             if email:
                 ok, msg = ENGINE.switch_account(email)
                 logger.info(f"切换结果: {email} -> {ok}, {msg}")
-            # 返回最新渲染的表格行与顶栏 OOB 状态
+            # 返回最新渲染的表格行与顶栏 OOB 状态；若切换失败返回 500 阻止前端误报成功
             html = render_table_rows(include_oob=True)
-            self.send_response(200)
+            self.send_response(200 if ok else 500)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
             self.wfile.write(html.encode("utf-8"))

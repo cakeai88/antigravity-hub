@@ -34,6 +34,77 @@ DEFAULT_STALE_SCOPE_CACHE_PATHS = (
 )
 
 
+def get_credential_user_scope_path() -> str:
+    """返回当前平台的 Antigravity credential-user-scope 文件路径"""
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Application Support/Antigravity/credential-user-scope")
+    if sys.platform.startswith("linux"):
+        return os.path.expanduser("~/.config/Antigravity/credential-user-scope")
+    appdata = os.environ.get("APPDATA") or os.path.expanduser("~/AppData/Roaming")
+    return os.path.join(appdata, "Antigravity", "credential-user-scope")
+
+
+def compute_credential_user_scope(google_sub: str) -> str:
+    """按 Antigravity 2.37+ 规范计算 credential-user-scope: 'u' + sha256(sub)[:16]"""
+    clean_sub = str(google_sub or "").strip()
+    if not clean_sub:
+        return ""
+    digest = hashlib.sha256(clean_sub.encode("utf-8")).hexdigest()[:16]
+    return f"u{digest}"
+
+
+def sync_credential_user_scope(
+    google_sub: str = "",
+    scope_path: Optional[str] = None,
+    remove_if_unknown: bool = False,
+) -> bool:
+    """
+    原子同步 Antigravity 2.37+ `credential-user-scope` 文件，消除切号后的账号作用域错配。
+    - 目录不存在时不凭空创建，安全跳过；
+    - 已知 google_sub 时，在 macOS 或原文件已存在场景下原子写入 `u<sha256(sub)[:16]>`；
+    - 未知 google_sub 且 remove_if_unknown=True 时删除残留旧账号文件，防止触发 aborted_auth_change。
+    """
+    target_path = scope_path or get_credential_user_scope_path()
+    parent_dir = os.path.dirname(os.path.abspath(target_path))
+    if not os.path.isdir(parent_dir):
+        return False
+
+    scope_val = compute_credential_user_scope(google_sub)
+    if not scope_val:
+        if remove_if_unknown and os.path.isfile(target_path):
+            try:
+                os.remove(target_path)
+                logger.info(f"🧹 [credential-user-scope] 目标账号 sub 未知，已清理陈旧作用域文件避免登录错配: {target_path}")
+                return True
+            except Exception as exc:
+                logger.warning(f"⚠️ 清理陈旧 credential-user-scope 失败: {exc}")
+        return False
+
+    if sys.platform != "darwin" and scope_path is None and not os.path.isfile(target_path):
+        return False
+
+    try:
+        if os.path.isfile(target_path):
+            with open(target_path, "r", encoding="utf-8", errors="ignore") as rf:
+                if rf.read().strip() == scope_val:
+                    return True
+        tmp_path = f"{target_path}.tmp.{os.getpid()}.{time.time()}"
+        with open(tmp_path, "w", encoding="utf-8") as wf:
+            wf.write(scope_val)
+            wf.flush()
+            os.fsync(wf.fileno())
+        os.replace(tmp_path, target_path)
+        try:
+            os.chmod(target_path, 0o600)
+        except Exception:
+            pass
+        logger.info(f"✅ [credential-user-scope] 已原子同步账号作用域: {target_path} -> {scope_val}")
+        return True
+    except Exception as exc:
+        logger.warning(f"⚠️ 同步 credential-user-scope 失败 ({target_path}): {exc}")
+        return False
+
+
 def get_global_storage_dir() -> str:
     """返回当前平台的 Antigravity User/globalStorage 目录路径"""
     if sys.platform == "darwin":
@@ -270,6 +341,31 @@ def probe_language_server_pids() -> Set[str]:
         return {tok.strip() for tok in (res.stdout or "").split() if tok.strip().isdigit()}
     except Exception:
         return set()
+
+
+def wait_for_pids_exit(
+    killed_pids: Set[str],
+    timeout_sec: float = 1.2,
+    poll_interval_sec: float = 0.05,
+    pid_probe: Optional[Callable[[], Set[str]]] = None,
+    max_checks: int = 24,
+) -> bool:
+    """有界确认被终止的旧 language_server PID 已退出，防止退出钩子与 Post-Kill 凭据补写竞态"""
+    if not killed_pids:
+        return True
+    probe = pid_probe or probe_language_server_pids
+    interval = max(0.01, float(poll_interval_sec))
+    checks_limit = max(1, int(max_checks))
+    deadline = time.monotonic() + max(0.0, float(timeout_sec))
+    for idx in range(checks_limit):
+        cur_pids = probe()
+        if not (cur_pids & killed_pids):
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or idx + 1 >= checks_limit:
+            return False
+        time.sleep(min(interval, remaining))
+    return False
 
 
 def wait_for_new_language_server_pid(

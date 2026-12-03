@@ -350,6 +350,21 @@ class AntigravityQuotaRotator:
         except Exception:
             return None
 
+    def clear_manual_lock(self) -> bool:
+        """清理过期或已被自动轮换穿破的陈旧人工干预保护锁"""
+        cleared = False
+        for lock_path in (
+            os.path.join(self.data_dir, "manual_override_lock.json"),
+            MANUAL_OVERRIDE_LOCK_PATH if self.data_dir == BASE_DATA_DIR else "",
+        ):
+            if lock_path and os.path.exists(lock_path):
+                try:
+                    os.remove(lock_path)
+                    cleared = True
+                except Exception:
+                    pass
+        return cleared
+
     def pick_best_standby_account(
         self,
         accounts: Dict[str, Any],
@@ -754,6 +769,10 @@ class AntigravityQuotaRotator:
         logger.info(f"🚀 [自动瀑布切号] 触发账号平滑轮换 ({rot_strategy}): {active_email} -> {next_email}")
         ok, msg = self.switcher.switch_account(next_email, force_hot_switch=True, inject_recovery=True)
         if ok:
+            # 若此前人工锁锁定的是被破锁切走的旧号，立即清理陈旧锁文件，避免干扰后续防回弹保护
+            cur_lock = self.get_manual_lock()
+            if cur_lock and (cur_lock.get("manual_account") or "").lower() != next_email.lower():
+                self.clear_manual_lock()
             # 成功切走后再给原账号施加 30 分钟防乒乓冷却锁
             self.exhausted_cooldown_map[active_email] = time.time() + 1800.0
             logger.info(f"✅ {msg}")
