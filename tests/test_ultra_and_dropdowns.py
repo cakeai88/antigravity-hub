@@ -366,6 +366,122 @@ class UltraAndDropdownsTests(unittest.TestCase):
             self.assertIn("with self.lock:", src_sync)
             self.assertIn("latest_data = self.load_accounts()", src_sync)
 
+    def test_hyd_quota_persistence_proto3_zero_and_expired_reset_recovery(self):
+        import datetime as _dt
+        import os
+        import pathlib
+        import tempfile
+        from core.rotator import AntigravityQuotaRotator
+
+        now_utc = _dt.datetime.now(_dt.timezone.utc)
+        fut_5h = (now_utc + _dt.timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        fut_wk = (now_utc + _dt.timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        past_iso = (now_utc - _dt.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        # 1. proto3 0.0 省略 remainingFraction 识别 vs 空桶跳过
+        self.assertEqual(server._extract_quota_fraction(None, fut_5h), 0.0)
+        self.assertIsNone(server._extract_quota_fraction(None, ""))
+
+        # 2. sync_from_local_language_server(data=None) 持久化 Hyd 配额与 active_email
+        with tempfile.TemporaryDirectory() as td:
+            hub_dir = pathlib.Path(td)
+            data_dir = hub_dir / "data"
+            daemon_dir = hub_dir / "daemon"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            daemon_dir.mkdir(parents=True, exist_ok=True)
+            (daemon_dir / "hub_1.json").write_text(json.dumps({"pid": os.getpid(), "httpPort": 19999, "csrfToken": "tok"}))
+            seed = {
+                "active_email": "other@gmail.com",
+                "accounts_order": ["quantgo88@gmail.com", "other@gmail.com"],
+                "accounts": {
+                    "quantgo88@gmail.com": {
+                        "email": "quantgo88@gmail.com",
+                        "tier": "PAID_PRO",
+                        "paid_tier_id": "g1-ultra-tier",
+                        "has_5h": True,
+                        "claude_version": "5.5",
+                        "gemini": {"quota_5h": 0.0, "quota_weekly": 0.9},
+                        "claude": {"quota_5h": 0.8, "quota_weekly": 0.9},
+                    },
+                    "other@gmail.com": {"email": "other@gmail.com", "tier": "FREE", "has_5h": False},
+                },
+            }
+            (hub_dir / "accounts_hub.json").write_text(json.dumps(seed))
+            (data_dir / "accounts_hub.json").write_text(json.dumps(seed))
+
+            class _MockHTTPResp:
+                def __init__(self, obj):
+                    self._b = json.dumps(obj).encode("utf-8")
+                def __enter__(self): return self
+                def __exit__(self, *a): return False
+                def read(self): return self._b
+
+            def _fake_urlopen(req, *a, **kw):
+                u = req.full_url if hasattr(req, "full_url") else str(req)
+                if "GetUserStatus" in u:
+                    return _MockHTTPResp({
+                        "userStatus": {
+                            "email": "quantgo88@gmail.com",
+                            "cascadeModelConfigData": {
+                                "clientModelConfigs": [
+                                    {"modelId": "gemini-3-flash", "label": "Flash", "quotaInfo": {"remainingFraction": 0.0, "resetTime": fut_wk}},
+                                    {"modelId": "gemini-4-hydrogen-sonar", "label": "Hydrogen", "quotaInfo": {"remainingFraction": 0.96, "resetTime": fut_5h}},
+                                    {"modelId": "claude-opus-5-5-high", "label": "Opus", "quotaInfo": {"remainingFraction": 0.82, "resetTime": fut_5h}},
+                                ]
+                            },
+                        }
+                    })
+                return _MockHTTPResp({"response": {"groups": []}})
+
+            with patch.object(server, "BASE_DATA_DIR", str(hub_dir)), \
+                 patch.object(server, "HUB_DIR", str(data_dir)), \
+                 patch.object(server, "ACCOUNTS_HUB_FILE", str(data_dir / "accounts_hub.json")), \
+                 patch("os.path.expanduser", side_effect=lambda p: str(daemon_dir) if "daemon" in p else p), \
+                 patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+                eng = server.HubEngine()
+                changed = eng.sync_from_local_language_server()
+                self.assertTrue(changed)
+                reloaded = eng.load_accounts()
+                self.assertEqual(reloaded["active_email"], "quantgo88@gmail.com")
+                q_g = reloaded["accounts"]["quantgo88@gmail.com"]["gemini"]
+                self.assertAlmostEqual(q_g["quota_5h"], 0.96, places=3)
+                self.assertAlmostEqual(q_g["quota_weekly"], 0.9, places=3)
+
+        # 3. 过期 5h/周窗口本地展示自愈 + rotator 不误切号
+        expired_data = {
+            "active_email": "quantgo88@gmail.com",
+            "accounts": {
+                "quantgo88@gmail.com": {
+                    "email": "quantgo88@gmail.com",
+                    "tier": "PAID_PRO",
+                    "paid_tier_id": "g1-ultra-tier",
+                    "has_5h": True,
+                    "has_neon": True,
+                    "claude_version": "5.5",
+                    "refresh_token": "rt-q",
+                    "gemini": {"quota_5h": 0.0, "quota_weekly": 0.0, "reset_time_5h": past_iso, "reset_time_weekly": past_iso},
+                    "claude": {"quota_5h": 0.9, "quota_weekly": 0.9, "reset_time_5h": fut_5h, "reset_time_weekly": fut_wk},
+                }
+            },
+        }
+        with patch.object(server.ENGINE, "load_accounts", return_value=expired_data):
+            html = server.render_table_rows(include_oob=False)
+        self.assertIn('data-gemini-5h="1.0"', html)
+        self.assertIn('data-gemini-w="1.0"', html)
+        self.assertNotIn("用尽", html)
+
+        with tempfile.TemporaryDirectory() as rtd:
+            rot = AntigravityQuotaRotator(data_dir=rtd)
+            rot.log_watcher = None
+            rot_dir = pathlib.Path(rtd) / "data"
+            rot_dir.mkdir(parents=True, exist_ok=True)
+            (rot_dir / "accounts_hub.json").write_text(json.dumps(expired_data))
+            (pathlib.Path(rtd) / "auto_rotation_config.json").write_text(json.dumps({"mode": "ultra_only", "enabled": True}))
+            (rot_dir / "hub_settings.json").write_text(json.dumps({"background_usage_polling": False, "gemini_threshold": 0}))
+            with patch.object(rot.switcher, "ensure_fresh_token", return_value=("at", False)):
+                rotated = rot.check_and_rotate_once()
+            self.assertFalse(rotated)
+
 
 if __name__ == "__main__":
     unittest.main()

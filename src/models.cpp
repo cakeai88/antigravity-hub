@@ -354,7 +354,9 @@ void AccountModel::loadFromDisk() {
             has5h = true;
         } else if (tierRaw == QStringLiteral("PAID_PRO")) {
             isPaidPro = true;
-            has5h = true;
+            if (!a.contains(QStringLiteral("has_5h"))) {
+                has5h = true;
+            }
             hasNeon = hasNeon || (explicitVer != QStringLiteral("4.6"));
         } else if (tierRaw == QStringLiteral("STUDENT_PRO")) {
             isStudentPro = true;
@@ -379,7 +381,7 @@ void AccountModel::loadFromDisk() {
             item.tierDisplay = item.isUltra ? QStringLiteral("20x ULTRA") : QStringLiteral("付费 PRO");
             item.tierRank = 0;
             item.pro = true;
-            item.has5h = true;
+            item.has5h = has5h;
             item.hasNeon = hasNeon;
             item.hasClaude55 = hasNeon;
         } else if (isStudentPro) {
@@ -448,10 +450,14 @@ void AccountModel::loadFromDisk() {
             item.gemini4Valid = false;
         }
 
-        // Gemini 配额解析 (带周耗尽短路；FREE 账号无 5H)
+        // Gemini 配额解析 (带过期自动归满与周耗尽短路；FREE 账号无 5H)
         item.gemini38QuotaW = geminiObj.value(QStringLiteral("quota_weekly")).toDouble(1.0);
         const QString gResetWIso = geminiObj.value(QStringLiteral("reset_time_weekly")).toString();
         item.gemini38ResetWTs = parseIsoTimestamp(gResetWIso);
+        if (item.gemini38QuotaW < 0.01 && item.gemini38ResetWTs > 0 && item.gemini38ResetWTs <= nowEpoch - 60) {
+            item.gemini38QuotaW = 1.0;
+            item.gemini38ResetWTs = 0;
+        }
         item.gemini38ResetW = formatCountdown(item.gemini38ResetWTs, nowEpoch);
 
         if (!item.has5h) {
@@ -475,10 +481,14 @@ void AccountModel::loadFromDisk() {
             }
         }
 
-        // Claude 配额解析 (带周耗尽短路；FREE 账号无 5H)
+        // Claude 配额解析 (带过期自动归满与周耗尽短路；FREE 账号无 5H)
         item.claudeQuotaW = claudeObj.value(QStringLiteral("quota_weekly")).toDouble(1.0);
         const QString cResetWIso = claudeObj.value(QStringLiteral("reset_time_weekly")).toString();
         item.claudeResetWTs = parseIsoTimestamp(cResetWIso);
+        if (item.claudeQuotaW < 0.01 && item.claudeResetWTs > 0 && item.claudeResetWTs <= nowEpoch - 60) {
+            item.claudeQuotaW = 1.0;
+            item.claudeResetWTs = 0;
+        }
         item.claudeResetW = formatCountdown(item.claudeResetWTs, nowEpoch);
 
         if (!item.has5h) {
@@ -495,6 +505,9 @@ void AccountModel::loadFromDisk() {
                 item.claudeQuota5h = claudeObj.value(QStringLiteral("quota_5h")).toDouble(1.0);
                 const QString cReset5hIso = claudeObj.value(QStringLiteral("reset_time_5h")).toString();
                 item.claudeReset5hTs = parseIsoTimestamp(cReset5hIso);
+                if (item.claudeQuota5h < 0.01 && item.claudeReset5hTs > 0 && item.claudeReset5hTs <= nowEpoch - 60) {
+                    item.claudeQuota5h = 1.0;
+                }
                 item.claudeReset5h = format5hCountdown(item.claudeReset5hTs, nowEpoch);
             }
         }
@@ -664,16 +677,31 @@ void AccountModel::onSecondTick() {
             if (g38R5 != acc.gemini38Reset5h) { acc.gemini38Reset5h = g38R5; anyChanged = true; }
         }
 
+        if (acc.gemini38QuotaW < 0.01 && acc.gemini38ResetWTs > 0 && acc.gemini38ResetWTs <= nowEpoch - 60) {
+            acc.gemini38QuotaW = 1.0;
+            acc.gemini38ResetWTs = 0;
+            anyChanged = true;
+        }
         const QString g38RW = formatCountdown(acc.gemini38ResetWTs, nowEpoch);
         if (g38RW != acc.gemini38ResetW) { acc.gemini38ResetW = g38RW; anyChanged = true; }
 
         if (acc.has5h) {
+            if (acc.claudeQuotaW >= 0.01 && acc.claudeQuota5h < 0.01 &&
+                acc.claudeReset5hTs > 0 && acc.claudeReset5hTs <= nowEpoch - 60) {
+                acc.claudeQuota5h = 1.0;
+                anyChanged = true;
+            }
             const QString cR5 = (acc.claudeQuotaW < 0.01)
                 ? QStringLiteral("用尽")
                 : format5hCountdown(acc.claudeReset5hTs, nowEpoch);
             if (cR5 != acc.claudeReset5h) { acc.claudeReset5h = cR5; anyChanged = true; }
         }
 
+        if (acc.claudeQuotaW < 0.01 && acc.claudeResetWTs > 0 && acc.claudeResetWTs <= nowEpoch - 60) {
+            acc.claudeQuotaW = 1.0;
+            acc.claudeResetWTs = 0;
+            anyChanged = true;
+        }
         const QString cRW = formatCountdown(acc.claudeResetWTs, nowEpoch);
         if (cRW != acc.claudeResetW) { acc.claudeResetW = cRW; anyChanged = true; }
     }
@@ -681,8 +709,8 @@ void AccountModel::onSecondTick() {
     if (anyChanged && !m_accounts.isEmpty()) {
         emit dataChanged(index(0), index(m_accounts.size() - 1), {
             ManualLockRemainingRole, ManualLockRemainingStrRole,
-            Gemini4ResetRole, Gemini38Quota5hRole, Gemini38Reset5hRole, Gemini38ResetWRole,
-            ClaudeReset5hRole, ClaudeResetWRole
+            Gemini4ResetRole, Gemini38Quota5hRole, Gemini38Reset5hRole, Gemini38QuotaWRole, Gemini38ResetWRole,
+            ClaudeQuota5hRole, ClaudeReset5hRole, ClaudeQuotaWRole, ClaudeResetWRole
         });
     }
 }

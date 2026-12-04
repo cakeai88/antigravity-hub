@@ -36,7 +36,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "4.7.0"
+__version__ = "4.7.1"
 __canonical_version_tag__ = "20261203-v4.6.1-MACOS_KEYCHAIN_AND_UNBLOCK_FIX"
 __last_updated__ = "2026-12-03 11:10:00"
 __canonical_doctrine__ = "Antigravity Hub v4.6.1：对齐 Antigravity 2.37+ macOS Keychain 全字段结构体、修复一键解封 Token 续签/401 死循环与跨平台风控状态融合"
@@ -618,6 +618,44 @@ def _parse_iso_to_epoch(iso_str: str) -> int:
         return 0
 
 
+def _extract_quota_fraction(rem: Any, rst: Any) -> Optional[float]:
+    """解析 proto3 JSON remainingFraction；0.0 被省略且带有效 resetTime 时按 0.0 计，双空则跳过。"""
+    if rem is not None:
+        return float(rem)
+    if rst and _parse_iso_to_epoch(str(rst)) > 0:
+        return 0.0
+    return None
+
+
+def _resolve_display_bucket_quota(bucket: Dict[str, Any], has_5h: bool, now_ep: int) -> Tuple[Optional[float], float, str, str]:
+    """计算单个配额分组在界面层的有效百分比与重置倒计时（仅对已耗尽且已过期的窗口本地自愈）。"""
+    bkt = bucket if isinstance(bucket, dict) else {}
+    raw_w_rst = str(bkt.get("reset_time_weekly", bkt.get("reset_time", "")) or "")
+    w_rst_ts = _parse_iso_to_epoch(raw_w_rst)
+    w_val = _safe_float(bkt.get("quota_weekly", 1.0), 1.0)
+    if w_val < 0.01 and w_rst_ts > 0 and w_rst_ts <= (now_ep - 60):
+        w_val = 1.0
+        reset_w_str = "--"
+    else:
+        reset_w_str = format_reset_time(raw_w_rst)
+
+    if not has_5h:
+        return None, w_val, "", reset_w_str
+
+    if w_val < 0.01:
+        return 0.0, w_val, "", reset_w_str
+
+    raw_5h = bkt.get("quota_5h")
+    raw_5h_rst = str(bkt.get("reset_time_5h", "") or "")
+    rst_5h_ts = _parse_iso_to_epoch(raw_5h_rst)
+    cd_until = float(bkt.get("cooldown_until") or 0.0)
+    val_5h = _safe_float(raw_5h, 1.0)
+    if val_5h < 0.01 and rst_5h_ts > 0 and rst_5h_ts <= (now_ep - 60) and cd_until <= now_ep:
+        val_5h = 1.0
+    reset_5h_str = _format_live_5h_reset_str(raw_5h_rst, now_ep)
+    return val_5h, w_val, reset_5h_str, reset_w_str
+
+
 class HubEngine:
     def __init__(self):
         self.lock = threading.RLock()
@@ -696,6 +734,15 @@ class HubEngine:
         is_5h_win = bool(has_5h_bucket and rst_ts > 0 and (now_ep - 3600) <= rst_ts <= (now_ep + 6 * 3600))
         changed = False
 
+        if has_5h_bucket and not rst_str and rem_val >= 0.999:
+            if g_d.get("quota_5h") != rem_val:
+                g_d["quota_5h"] = rem_val
+                changed = True
+            if not g_d.get("reset_time_weekly") and g_d.get("quota_weekly") != rem_val:
+                g_d["quota_weekly"] = rem_val
+                changed = True
+            return changed
+
         if is_5h_win:
             if g_d.get("quota_5h") != rem_val:
                 g_d["quota_5h"] = rem_val
@@ -714,13 +761,21 @@ class HubEngine:
             if g_d.get("reset_time_5h", "") != prev_rst5:
                 changed = True
         else:
-            if g_d.get("quota_weekly") != rem_val:
-                g_d["quota_weekly"] = rem_val
-                changed = True
-            if rst_str and (g_d.get("reset_time_weekly") != rst_str or g_d.get("reset_time") != rst_str):
-                g_d["reset_time_weekly"] = rst_str
-                g_d["reset_time"] = rst_str
-                changed = True
+            old_rw_ts = _parse_iso_to_epoch(str(g_d.get("reset_time_weekly") or ""))
+            is_genuine_weekly = (not has_5h_bucket) or (rst_ts > (now_ep + 6 * 3600))
+            is_full_recovery = (rem_val >= 0.999) and (old_rw_ts <= now_ep)
+            if is_genuine_weekly or is_full_recovery:
+                if g_d.get("quota_weekly") != rem_val:
+                    g_d["quota_weekly"] = rem_val
+                    changed = True
+                if is_full_recovery and old_rw_ts > 0 and old_rw_ts <= now_ep:
+                    g_d["reset_time_weekly"] = ""
+                    g_d["reset_time"] = ""
+                    changed = True
+                elif rst_str and is_genuine_weekly and (g_d.get("reset_time_weekly") != rst_str or g_d.get("reset_time") != rst_str):
+                    g_d["reset_time_weekly"] = rst_str
+                    g_d["reset_time"] = rst_str
+                    changed = True
             if not has_5h_bucket:
                 if g_d.get("quota_5h") is not None or g_d.get("reset_time_5h") or g_d.get("warmup_active"):
                     g_d["quota_5h"] = None
@@ -1163,14 +1218,14 @@ class HubEngine:
                         ls_seen_any_bucket = False
                         for grp in q_groups:
                             grp_name = grp.get("displayName", "")
-                            is_g4_grp = ("gemini 4" in grp_name.lower() or "argon" in grp_name.lower())
+                            is_g4_grp = ("gemini 4" in grp_name.lower() or "argon" in grp_name.lower() or "hydrogen" in grp_name.lower())
                             for bkt in grp.get("buckets", []):
                                 bid = bkt.get("bucketId", "")
                                 rem = bkt.get("remainingFraction")
                                 rst = bkt.get("resetTime")
-                                if rem is not None:
+                                val = _extract_quota_fraction(rem, rst)
+                                if val is not None:
                                     ls_seen_any_bucket = True
-                                    val = float(rem)
                                     if bid == "gemini-weekly":
                                         ls_has_gemini_group = True
                                         g_d = acc.setdefault("gemini", {})
@@ -1245,13 +1300,15 @@ class HubEngine:
                 has_46 = False
                 c_models = []
                 g_pairs: List[Tuple[float, str]] = []
+                hyd_pairs: List[Tuple[float, str]] = []
                 g4_pairs: List[Tuple[float, str]] = []
                 for m in configs:
-                    m_id = str(m.get("modelId") or "")
+                    m_alias = m.get("modelOrAlias") if isinstance(m.get("modelOrAlias"), dict) else {}
+                    m_id = str(m.get("modelId") or m_alias.get("model") or "")
                     m_lbl = str(m.get("label") or "")
                     q_info = m.get("quotaInfo") or {}
-                    rem = q_info.get("remainingFraction")
                     reset = str(q_info.get("resetTime") or "")
+                    rem = _extract_quota_fraction(q_info.get("remainingFraction"), reset)
                     m_id_low = m_id.lower()
                     m_lbl_low = m_lbl.lower()
 
@@ -1281,19 +1338,21 @@ class HubEngine:
                             g4_pairs.append((float(rem), reset))
                             if "hydrogen" in m_id_low or "hydrogen" in m_lbl_low:
                                 has_hydrogen = True
+                                hyd_pairs.append((float(rem), reset))
                             if argon_found is None and ("argon" in m_id_low or "argon" in m_lbl_low):
                                 argon_found = {
                                     "quota_weekly": float(rem),
                                     "reset_time_weekly": reset
                                 }
 
-                    if "gemini" in m_id_low and "tab_" not in m_id_low and "disabled" not in m_id_low and rem is not None:
+                    if ("gemini" in m_id_low or "hydrogen" in m_id_low) and "tab_" not in m_id_low and "disabled" not in m_id_low and rem is not None:
                         g_pairs.append((float(rem), reset))
 
-                # 当 RetrieveUserQuotaSummary 省略 Gemini Models 分组时，从 clientModelConfigs 读取 gemini-* 实时分数更新 5H
-                if not ls_has_gemini_group and g_pairs:
+                # 当 RetrieveUserQuotaSummary 省略 Gemini Models 分组时，优先用 Hydrogen (hyd) 实时分数更新 5H，避免无关子模型污染
+                effective_g_pairs = hyd_pairs or g_pairs
+                if not ls_has_gemini_group and effective_g_pairs:
                     g_model_rem, g_model_rst = min(
-                        g_pairs,
+                        effective_g_pairs,
                         key=lambda p: (p[0], _parse_iso_to_epoch(p[1]) or 10**18),
                     )
                     g_rst_ts = _parse_iso_to_epoch(g_model_rst)
@@ -1367,6 +1426,8 @@ class HubEngine:
                     if not g4_sup and acc.get("gemini4") is not None:
                         acc["gemini4"] = None
                         updated_any = True
+                if updated_any:
+                    acc["last_refreshed_ts"] = int(time.time())
             except Exception as e:
                 logger.debug(f"本地 language_server 状态同步跳过 ({jf}): {e}")
 
@@ -1374,9 +1435,11 @@ class HubEngine:
             with self.lock:
                 latest_data = self.load_accounts()
                 latest_accounts = latest_data.setdefault("accounts", {})
+                if data.get("active_email") and data["active_email"] in latest_accounts:
+                    latest_data["active_email"] = data["active_email"]
                 for em_k, acc_v in accounts.items():
                     if em_k in latest_accounts and isinstance(acc_v, dict):
-                        for fld in ("claude_models", "claude_version", "claude_disabled", "hdy_only", "has_neon", "tier", "tier_display", "pro", "gemini4_supported", "gemini4"):
+                        for fld in ("claude_models", "claude_version", "claude_disabled", "hdy_only", "has_neon", "tier", "tier_display", "pro", "gemini4_supported", "gemini4", "gemini", "claude", "has_5h", "last_refreshed_ts"):
                             if fld in acc_v:
                                 latest_accounts[em_k][fld] = acc_v[fld]
                 self.save_accounts(latest_data)
@@ -1854,26 +1917,27 @@ class HubEngine:
             def _parse_groups(groups_list: list) -> None:
                 for group in groups_list or []:
                     grp_name = group.get("displayName", "")
-                    is_g4_grp = ("gemini 4" in grp_name.lower() or "gemini-4" in grp_name.lower() or "argon" in grp_name.lower())
+                    is_g4_grp = ("gemini 4" in grp_name.lower() or "gemini-4" in grp_name.lower() or "argon" in grp_name.lower() or "hydrogen" in grp_name.lower())
                     for bucket in group.get("buckets", []):
                         b_id = bucket.get("bucketId", "")
                         rem = bucket.get("remainingFraction")
                         reset = bucket.get("resetTime")
-                        if b_id:
+                        val = _extract_quota_fraction(rem, reset)
+                        if b_id and val is not None:
                             if b_id not in quotas:
-                                quotas[b_id] = float(rem) if rem is not None else 0.0
+                                quotas[b_id] = val
                             if reset and b_id not in resets:
                                 resets[b_id] = str(reset)
-                            if is_g4_grp or "gemini-4" in b_id.lower() or "gemini4" in b_id.lower() or "argon" in b_id.lower():
+                            if is_g4_grp or "gemini-4" in b_id.lower() or "gemini4" in b_id.lower() or "argon" in b_id.lower() or "hydrogen" in b_id.lower():
                                 if "gemini4-weekly" not in quotas:
-                                    quotas["gemini4-weekly"] = float(rem) if rem is not None else 0.0
+                                    quotas["gemini4-weekly"] = val
                                 if reset and "gemini4-weekly" not in resets:
                                     resets["gemini4-weekly"] = str(reset)
 
             _parse_groups(data.get("groups", []))
 
-            # 当 daily-cloudcode-pa 省略 Gemini Models 分组时，回退请求官方 aicode remote:getUserQuotaSummary 补全真实 Gemini 周/5H 桶
-            if "gemini-weekly" not in quotas and "gemini-5h" not in quotas:
+            # 当 daily-cloudcode-pa 省略 Gemini 周或 5H 分组时，回退请求官方 aicode remote:getUserQuotaSummary 补全真实 Gemini 周/5H 桶
+            if "gemini-weekly" not in quotas or "gemini-5h" not in quotas:
                 try:
                     ai_req = urllib.request.Request(
                         AICODE_QUOTA_SUMMARY_ENDPOINT,
@@ -1890,11 +1954,15 @@ class HubEngine:
                         ai_cm = urllib.request.urlopen(ai_req, timeout=8, context=ctx)
                     with ai_cm as ai_resp:
                         ai_data = json.loads(_safe_decode_resp(ai_resp.read()))
-                    ai_groups = (
-                        ai_data.get("summary", {}).get("response", {}).get("groups", [])
-                        if isinstance(ai_data, dict)
-                        else []
-                    )
+                    if isinstance(ai_data, dict):
+                        ai_groups = (
+                            ai_data.get("summary", {}).get("response", {}).get("groups")
+                            or ai_data.get("response", {}).get("groups")
+                            or ai_data.get("groups")
+                            or []
+                        )
+                    else:
+                        ai_groups = []
                     _parse_groups(ai_groups)
                 except Exception:
                     pass
@@ -1975,6 +2043,7 @@ class HubEngine:
                                 has_46 = True
 
             g_pairs: List[Tuple[float, str]] = []
+            hyd_pairs: List[Tuple[float, str]] = []
             g4_pairs: List[Tuple[float, str]] = []
             c_pairs: List[Tuple[float, str]] = []
 
@@ -1983,8 +2052,8 @@ class HubEngine:
                     continue
                 ml = str(m_id).lower()
                 qi = m_obj.get("quotaInfo") or {}
-                rem_raw = qi.get("remainingFraction")
                 rst_raw = str(qi.get("resetTime") or "")
+                rem_raw = _extract_quota_fraction(qi.get("remainingFraction"), rst_raw)
                 if "claude" in ml:
                     if "disabled" in ml:
                         saw_disabled_claude = True
@@ -1997,11 +2066,13 @@ class HubEngine:
                             has_46 = True
                     if rem_raw is not None:
                         c_pairs.append((float(rem_raw), rst_raw))
-                elif "gemini" in ml and "tab_" not in ml and "disabled" not in ml:
+                elif ("gemini" in ml or "hydrogen" in ml) and "tab_" not in ml and "disabled" not in ml:
                     if "gemini-4" in ml or "hydrogen" in ml or "argon" in ml or "carbon" in ml:
                         if rem_raw is not None:
                             result["has_hydrogen"] = True
                             g4_pairs.append((float(rem_raw), rst_raw))
+                            if "hydrogen" in ml:
+                                hyd_pairs.append((float(rem_raw), rst_raw))
                     if rem_raw is not None:
                         g_pairs.append((float(rem_raw), rst_raw))
 
@@ -2016,8 +2087,9 @@ class HubEngine:
             result["claude_version"] = ver
             result["claude_models"] = c_models
             result["claude_disabled"] = bool(saw_disabled_claude and not c_models)
-            if g_pairs:
-                g_rem, g_rst = min(g_pairs, key=lambda p: (p[0], _parse_iso_to_epoch(p[1]) or 10**18))
+            effective_g = hyd_pairs or g_pairs
+            if effective_g:
+                g_rem, g_rst = min(effective_g, key=lambda p: (p[0], _parse_iso_to_epoch(p[1]) or 10**18))
                 result["gemini_rem"] = g_rem
                 result["gemini_rst"] = g_rst
             if g4_pairs:
@@ -2481,7 +2553,7 @@ class HubEngine:
             or acc.get("claude_disabled")
             or acc.get("hdy_only")
             or not quotas
-            or ("gemini-weekly" not in quotas and "gemini-5h" not in quotas)
+            or ("gemini-weekly" not in quotas or "gemini-5h" not in quotas)
         )
         if need_model_probe:
             if using_mock_fetch_models:
@@ -2550,11 +2622,23 @@ class HubEngine:
                 acc["gemini"]["warmup_active"] = False
 
             if has_gemini_group:
-                if should_accept_quota_snapshot(acc["gemini"].get("reset_time_weekly", ""), resets.get("gemini-weekly", ""), prev_obs_ts, now_ep, now_ep):
-                    acc["gemini"]["quota_weekly"] = quotas.get("gemini-weekly", acc["gemini"].get("quota_weekly", 1.0))
-                    if resets.get("gemini-weekly"):
-                        acc["gemini"]["reset_time_weekly"] = resets["gemini-weekly"]
-                        acc["gemini"]["reset_time"] = resets["gemini-weekly"]
+                if "gemini-weekly" in quotas:
+                    in_g_w_rst = resets.get("gemini-weekly", "")
+                    if should_accept_quota_snapshot(acc["gemini"].get("reset_time_weekly", ""), in_g_w_rst, prev_obs_ts, now_ep, now_ep):
+                        g_w_val = quotas["gemini-weekly"]
+                        acc["gemini"]["quota_weekly"] = g_w_val
+                        if in_g_w_rst:
+                            acc["gemini"]["reset_time_weekly"] = in_g_w_rst
+                            acc["gemini"]["reset_time"] = in_g_w_rst
+                        elif float(g_w_val) >= 0.999:
+                            old_gw_ts = _parse_iso_to_epoch(str(acc["gemini"].get("reset_time_weekly") or ""))
+                            if old_gw_ts > 0 and old_gw_ts <= now_ep:
+                                acc["gemini"]["reset_time_weekly"] = ""
+                                acc["gemini"]["reset_time"] = ""
+                elif g_model_rem is not None and g_model_rst_ts > (now_ep + 6 * 3600):
+                    self._apply_gemini_model_fallback(
+                        email, acc, float(g_model_rem), g_model_rst, has_5h_bucket, sched_entry=sched_entry
+                    )
                 if "gemini-5h" in quotas:
                     if should_accept_quota_snapshot(acc["gemini"].get("reset_time_5h", ""), resets.get("gemini-5h", ""), prev_obs_ts, now_ep, now_ep):
                         g_5h = quotas["gemini-5h"]
@@ -2634,12 +2718,21 @@ class HubEngine:
             )
             if not acc["gemini4_supported"]:
                 acc["gemini4"] = None
-            elif not isinstance(acc.get("gemini4"), dict):
+            elif not isinstance(acc.get("gemini4"), dict) or not quotas or quotas.get("gemini4-weekly") is None:
                 g_cur = acc.get("gemini") if isinstance(acc.get("gemini"), dict) else {}
-                acc["gemini4"] = {
-                    "quota_weekly": _safe_float(g_cur.get("quota_weekly"), 1.0),
-                    "reset_time_weekly": str(g_cur.get("reset_time_weekly") or ""),
-                }
+                g4_rem_m = model_meta.get("gemini4_rem") if model_meta.get("ok") else None
+                g4_rst_m = str(model_meta.get("gemini4_rst") or "") if model_meta.get("ok") else ""
+                g4_rst_ts = _parse_iso_to_epoch(g4_rst_m)
+                if g4_rem_m is not None and g4_rst_ts > (int(time.time()) + 6 * 3600):
+                    acc["gemini4"] = {
+                        "quota_weekly": _safe_float(g4_rem_m, 1.0),
+                        "reset_time_weekly": g4_rst_m,
+                    }
+                else:
+                    acc["gemini4"] = {
+                        "quota_weekly": _safe_float(g_cur.get("quota_weekly"), 1.0),
+                        "reset_time_weekly": str(g_cur.get("reset_time_weekly") or ""),
+                    }
 
         g4_from_summary = (quotas.get("gemini4-weekly") is not None) if quotas else False
         g4_from_models = bool(model_meta.get("ok") and model_meta.get("has_hydrogen"))
@@ -2769,8 +2862,14 @@ class HubEngine:
                     if ok:
                         success_count += 1
 
-            self.sync_from_local_language_server(data)
-            self.save_accounts(data)
+            with self.lock:
+                latest_data = self.load_accounts()
+                latest_accounts = latest_data.setdefault("accounts", {})
+                for email, refreshed_acc in items:
+                    if email in latest_accounts:
+                        latest_accounts[email] = refreshed_acc
+                self.sync_from_local_language_server(latest_data)
+                self.save_accounts(latest_data)
             logger.info(f"✅ 全池配额低并发错峰刷新完成！成功: {success_count}/{len(accounts)}")
             return success_count
         finally:
@@ -3355,7 +3454,7 @@ def render_quota_cell(h5_pct: Optional[float], weekly_pct: float, reset_5h_info:
     </div>
     """
 
-    raw_5h = max(0.0, min(1.0, float(h5_pct if h5_pct is not None else 0.0)))
+    raw_5h = max(0.0, min(1.0, float(h5_pct if h5_pct is not None else 1.0)))
     is_weekly_exhausted = (raw_w < 0.01)
     val_5h = 0 if is_weekly_exhausted else format_quota_int_pct(raw_5h)
     c_5h = "#16A34A" if val_5h >= 50 else ("#EA580C" if val_5h >= 15 else "#DC2626")
@@ -3577,29 +3676,15 @@ def render_table_rows(include_oob: bool = False) -> str:
         has_real_55 = any(("5-5" in m or "5.5" in m) for m in c_models) if c_models else (acc.get("claude_version") == "5.5")
         claude_ver = "5.5" if has_real_55 else "4.6"
 
-        # Gemini 配额 (官方统一 Gemini 分组：Pro 双轨 5H+W，FREE 单轨 W)
-        g_w = _safe_float(acc.get("gemini", {}).get("quota_weekly", 1.0), 1.0)
-        if not acc_has_5h:
-            g_5h = None
-            g_reset_5h = ""
-        else:
-            raw_g5h = acc.get("gemini", {}).get("quota_5h")
-            g_5h = 0.0 if g_w < 0.01 else _safe_float(raw_g5h, 1.0)
-            g_reset_5h = "" if g_w < 0.01 else _format_live_5h_reset_str(acc.get("gemini", {}).get("reset_time_5h", ""), now)
-        g_reset_w = format_reset_time(acc.get("gemini", {}).get("reset_time_weekly", acc.get("gemini", {}).get("reset_time", "")))
+        # Gemini 配额 (官方统一 Gemini 分组：Pro 双轨 5H+W，FREE 单轨 W；过期窗口自动按满额展示)
+        g_5h, g_w, g_reset_5h, g_reset_w = _resolve_display_bucket_quota(acc.get("gemini") or {}, acc_has_5h, now)
         g_cell = render_quota_cell(g_5h, g_w, g_reset_5h, g_reset_w, model_type="gemini", has_5h=acc_has_5h)
 
         # Claude 配额 (官方统一 Claude 分组：Pro 双轨 5H+W，FREE 单轨 W；仅 HDY 账号明确标示已禁用)
         is_c_disabled = bool(acc.get("claude_disabled") or acc.get("hdy_only"))
-        c_w = _safe_float(acc.get("claude", {}).get("quota_weekly", 1.0), 1.0)
-        if not acc_has_5h or is_c_disabled:
-            c_5h = None
-            c_reset_5h = ""
-        else:
-            raw_c5h = acc.get("claude", {}).get("quota_5h")
-            c_5h = 0.0 if c_w < 0.01 else _safe_float(raw_c5h, 1.0)
-            c_reset_5h = "" if c_w < 0.01 else _format_live_5h_reset_str(acc.get("claude", {}).get("reset_time_5h", ""), now)
-        c_reset_w = format_reset_time(acc.get("claude", {}).get("reset_time_weekly", acc.get("claude", {}).get("reset_time", "")))
+        c_5h, c_w, c_reset_5h, c_reset_w = _resolve_display_bucket_quota(
+            acc.get("claude") or {}, bool(acc_has_5h and not is_c_disabled), now
+        )
         c_cell = render_quota_cell(c_5h, c_w, c_reset_5h, c_reset_w, model_type="claude", claude_ver=claude_ver, has_5h=acc_has_5h, claude_disabled=is_c_disabled)
 
         short_name = email.split("@")[0] if "@" in email else email

@@ -731,29 +731,50 @@ class AntigravityQuotaRotator:
                 ENGINE.save_accounts(hub_data)
         else:
             active_acc = accounts[active_email]
-            at, was_ref = self.switcher.ensure_fresh_token(active_acc)
-            if was_ref:
-                self.switcher.save_hub_accounts(hub_data)
-            if bg_usage_polling and at:
-                quotas, resets, val_url = self.switcher.fetch_live_quota(at)
-                if val_url:
-                    active_acc["validation_blocked"] = True
-                    active_acc["validation_url"] = val_url
+            if now_ts - self.last_full_refresh_ts >= 60.0:
+                at, was_ref = self.switcher.ensure_fresh_token(active_acc)
+                if was_ref:
                     self.switcher.save_hub_accounts(hub_data)
-                elif quotas:
-                    has_5h_bkt = ("gemini-5h" in quotas)
-                    active_acc["has_5h"] = has_5h_bkt
-                    active_acc.setdefault("gemini", {})["quota_weekly"] = quotas.get("gemini-weekly", 1.0)
-                    active_acc["gemini"]["quota_5h"] = quotas["gemini-5h"] if has_5h_bkt and "gemini-5h" in quotas else None
-                    if "3p-weekly" in quotas:
-                        active_acc.setdefault("claude", {})["quota_weekly"] = quotas["3p-weekly"]
-                    if has_5h_bkt and "3p-5h" in quotas:
-                        active_acc.setdefault("claude", {})["quota_5h"] = quotas["3p-5h"]
-                    elif not has_5h_bkt:
-                        active_acc.setdefault("claude", {})["quota_5h"] = None
-                    if "gemini4-weekly" in quotas:
-                        active_acc.setdefault("gemini4", {})["quota_weekly"] = quotas["gemini4-weekly"]
-                    self.switcher.save_hub_accounts(hub_data)
+                if bg_usage_polling and at:
+                    quotas, resets, val_url = self.switcher.fetch_live_quota(at)
+                    if val_url:
+                        active_acc["validation_blocked"] = True
+                        active_acc["validation_url"] = val_url
+                        self.switcher.save_hub_accounts(hub_data)
+                    elif quotas:
+                        if "gemini-weekly" in quotas or "gemini-5h" in quotas:
+                            has_5h_bkt = ("gemini-5h" in quotas)
+                            active_acc["has_5h"] = has_5h_bkt
+                            g_obj = active_acc.setdefault("gemini", {})
+                            if "gemini-weekly" in quotas:
+                                g_obj["quota_weekly"] = quotas["gemini-weekly"]
+                            if resets.get("gemini-weekly"):
+                                g_obj["reset_time_weekly"] = resets["gemini-weekly"]
+                                g_obj["reset_time"] = resets["gemini-weekly"]
+                            if has_5h_bkt:
+                                g_obj["quota_5h"] = quotas["gemini-5h"]
+                                if resets.get("gemini-5h"):
+                                    g_obj["reset_time_5h"] = resets["gemini-5h"]
+                            else:
+                                g_obj["quota_5h"] = None
+                                g_obj["reset_time_5h"] = ""
+                        if "3p-weekly" in quotas:
+                            c_obj = active_acc.setdefault("claude", {})
+                            c_obj["quota_weekly"] = quotas["3p-weekly"]
+                            if resets.get("3p-weekly"):
+                                c_obj["reset_time_weekly"] = resets["3p-weekly"]
+                        if "3p-5h" in quotas:
+                            c_obj = active_acc.setdefault("claude", {})
+                            c_obj["quota_5h"] = quotas["3p-5h"]
+                            if resets.get("3p-5h"):
+                                c_obj["reset_time_5h"] = resets["3p-5h"]
+                        if "gemini4-weekly" in quotas:
+                            g4_obj = active_acc.setdefault("gemini4", {})
+                            g4_obj["quota_weekly"] = quotas["gemini4-weekly"]
+                            if resets.get("gemini4-weekly"):
+                                g4_obj["reset_time_weekly"] = resets["gemini4-weekly"]
+                        self.switcher.save_hub_accounts(hub_data)
+                self.last_full_refresh_ts = now_ts
 
         active_acc = accounts[active_email]
         is_opus_55_mode = (rot_mode == "opus_55")
@@ -766,6 +787,14 @@ class AntigravityQuotaRotator:
         else:
             check_5h = _safe_float(raw_5h, 1.0)
         check_wk = _safe_float(bucket_info.get("quota_weekly", 1.0), 1.0)
+        cd_until = float(bucket_info.get("cooldown_until") or 0.0)
+        if cd_until <= now_ts:
+            wk_rst_ts = _parse_reset_ts(bucket_info.get("reset_time_weekly", bucket_info.get("reset_time", "")), now_ts=now_ts)
+            if wk_rst_ts > 0 and wk_rst_ts <= (now_ts - 60):
+                check_wk = 1.0
+            h5_rst_ts = _parse_reset_ts(bucket_info.get("reset_time_5h", ""), now_ts=now_ts)
+            if h5_rst_ts > 0 and h5_rst_ts <= (now_ts - 60):
+                check_5h = 1.0
         if check_wk <= EXHAUSTED_EPS:
             check_5h = 0.0
 
