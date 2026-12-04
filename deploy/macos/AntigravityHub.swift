@@ -50,7 +50,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     }
 
     private func setupWindow() {
-        let compactSize = NSSize(width: 820, height: 804)
+        let compactSize = NSSize(width: 640, height: 804)
         let rect = NSRect(origin: .zero, size: compactSize)
         window = NSWindow(
             contentRect: rect,

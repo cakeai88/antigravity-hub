@@ -20,6 +20,7 @@
   "Switch to top Gemini account (G)": "Switch to top Gemini account (G)",
   "Gemini": "Gemini",
   "Global Gemini": "Global Gemini",
+  "Ultra Only": "Ultra Only",
   "Paid Pro Only": "Paid Pro Only",
   "All Pro": "All Pro",
   "Free Only": "Free Only",
@@ -346,5 +347,19 @@
   "Auto-rotation: Paid Pro Only (click for Opus 5.5)": "Auto-rotation: Paid Pro Only (click for Opus 5.5)",
   "Auto-rotation: Opus 5.5 (Claude bucket + earliest weekly reset, click for All Pro)": "Auto-rotation: Opus 5.5 (Claude bucket + earliest weekly reset, click for All Pro)",
   "仅 HDY": "HDY Only",
-  "禁用 (仅HDY)": "Disabled (HDY)"
+  "禁用 (仅HDY)": "Disabled (HDY)",
+  "20x ULTRA": "20x ULTRA",
+  "Google AI Ultra (Gemini 4 Neon + Claude 5.5, click to cycle tier)": "Google AI Ultra (Gemini 4 Neon + Claude 5.5, click to cycle tier)",
+  "Select auto-rotation mode": "Select auto-rotation mode",
+  "Status: All": "Status: All",
+  "Status: Usable": "Status: Usable",
+  "Status: Plentiful": "Status: Plentiful",
+  "Status: Warning": "Status: Warning",
+  "Status: Exhausted": "Status: Exhausted",
+  "Tier: All": "Tier: All",
+  "Tier: Paid Pro": "Tier: Paid Pro",
+  "Tier: Student Pro": "Tier: Student Pro",
+  "Tier: Free Pro": "Tier: Free Pro",
+  "Tier: Free": "Tier: Free",
+  "Add": "Add"
 }

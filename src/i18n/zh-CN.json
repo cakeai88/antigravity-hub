@@ -20,6 +20,7 @@
   "Switch to top Gemini account (G)": "一键切至全池 Gemini 最高额度账号 (快捷键: G)",
   "Gemini": "Gemini",
   "Global Gemini": "全局 Gemini",
+  "Ultra Only": "仅限 Ultra 轮转",
   "Paid Pro Only": "付费 PRO 轮转",
   "All Pro": "所有 PRO 轮转",
   "Free Only": "仅限免费轮转",
@@ -340,5 +341,19 @@
   "Auto-rotation: Paid Pro Only (click for Opus 5.5)": "自动轮转: 付费 PRO 仅用 Gemini (点击切换 Opus 5.5)",
   "Auto-rotation: Opus 5.5 (Claude bucket + earliest weekly reset, click for All Pro)": "自动轮转: Opus 5.5 专属 (盯 Claude 桶+最早周重置，点击切所有 PRO)",
   "仅 HDY": "仅 HDY",
-  "禁用 (仅HDY)": "禁用 (仅HDY)"
+  "禁用 (仅HDY)": "禁用 (仅HDY)",
+  "20x ULTRA": "20x ULTRA",
+  "Google AI Ultra (Gemini 4 Neon + Claude 5.5, click to cycle tier)": "Google AI Ultra（满血 Opus 5.5 + Gemini 4，点击可切换来源类别）",
+  "Select auto-rotation mode": "点击下拉选择自动轮转模式",
+  "Status: All": "状态: 全部",
+  "Status: Usable": "状态: 可用",
+  "Status: Plentiful": "状态: 充足",
+  "Status: Warning": "状态: 告急",
+  "Status: Exhausted": "状态: 枯竭",
+  "Tier: All": "类别: 全部",
+  "Tier: Paid Pro": "类别: 付费 PRO",
+  "Tier: Student Pro": "类别: 学生 PRO",
+  "Tier: Free Pro": "类别: 免费 PRO",
+  "Tier: Free": "类别: FREE",
+  "Add": "添加"
 }

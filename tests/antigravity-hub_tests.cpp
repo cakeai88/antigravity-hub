@@ -1436,6 +1436,8 @@ void AntigravityHubTests::accountListViewVisualDenoisingInvariants() {
              "v4.2.0 VIOLATION: TopG label must be removed from HeaderBar.qml");
     QVERIFY2(!headerContent.contains(QStringLiteral("prewarmCapsule")),
              "v4.2.0 VIOLATION: Prewarm button capsule must be removed from HeaderBar.qml (toggle lives in Settings)");
+    QVERIFY2(headerContent.contains(QStringLiteral("\"ultra_only\"")),
+             "HeaderBar missing ultra_only auto-rotation mode");
     QVERIFY2(headerContent.contains(QStringLiteral("\"paid_pro\"")),
              "v3.1.1 HeaderBar missing paid_pro auto-rotation mode");
     QVERIFY2(!headerContent.contains(QStringLiteral("currentMode === \"claude\"")),
@@ -1468,16 +1470,16 @@ void AntigravityHubTests::v250WindowGeometryLockInvariants() {
     mainFile.close();
 
     QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bwidth\s*:\s*minimumWidth\b)"))), "Main.qml default width must equal minimumWidth");
-    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bminimumWidth\s*:\s*720\b)"))), "Main.qml minimumWidth != 720");
+    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bminimumWidth\s*:\s*640\b)"))), "Main.qml minimumWidth != 640");
+    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bmaximumWidth\s*:\s*640\b)"))), "Main.qml maximumWidth must lock horizontal width at 640");
     QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bminimumHeight\s*:\s*460\b)"))), "Main.qml minimumHeight must align with omarchy-control (460)");
-    QVERIFY2(!mainContent.contains(QRegularExpression(QStringLiteral(R"((?m)^\s*maximumWidth\s*:)"))), "Main.qml ApplicationWindow must NOT set maximumWidth so horizontal resizing stays free");
     QVERIFY2(!mainContent.contains(QRegularExpression(QStringLiteral(R"((?m)^\s*maximumHeight\s*:)"))), "Main.qml ApplicationWindow must NOT set maximumHeight (minHeight==maxHeight forces Hyprland to float and refuse scrolling/tiling)");
     QVERIFY2(!mainContent.contains(QStringLiteral("mainScrollView")), "Main.qml must use direct root ColumnLayout like omarchy-control instead of outer ScrollView");
     QVERIFY2(!mainContent.contains(QStringLiteral("Layout.maximumHeight")), "AccountListView must NOT lock Layout.maximumHeight so tall scrolling/tiled windows have zero bottom dead gap");
     QVERIFY2(mainContent.contains(QStringLiteral("Layout.fillHeight: true")), "AccountListView must fill available window height cleanly");
     QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bfixedVisibleRows\s*:\s*15\b)"))), "Main.qml fixedVisibleRows != 15");
     QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bheight\s*:\s*fixedWindowHeight\b)"))), "Main.qml default height must equal fixedWindowHeight (814px)");
-    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bcontentWidth\s*:\s*696\b)"))), "Main.qml contentWidth != 696");
+    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bcontentWidth\s*:\s*616\b)"))), "Main.qml contentWidth != 616");
     QVERIFY2(!mainContent.contains(QStringLiteral("switchTopGemini")), "v4.2.0: Main.qml must not keep TopG shortcut");
     QVERIFY2(!mainContent.contains(QStringLiteral("triggerPrewarm")), "v4.2.0: Main.qml must not keep manual Prewarm shortcut");
 
@@ -1538,12 +1540,13 @@ void AntigravityHubTests::v250WindowGeometryLockInvariants() {
     QQuickWindow *win = qobject_cast<QQuickWindow*>(rootObj.data());
     QVERIFY2(win != nullptr, "Main.qml root object is not a QQuickWindow");
 
-    QCOMPARE(win->width(), 720);
-    QCOMPARE(win->property("minimumWidth").toInt(), 720);
+    QCOMPARE(win->width(), 640);
+    QCOMPARE(win->property("minimumWidth").toInt(), 640);
+    QCOMPARE(win->property("maximumWidth").toInt(), 640);
     QCOMPARE(win->property("minimumHeight").toInt(), 460);
     QCOMPARE(win->property("fixedVisibleRows").toInt(), 15);
     QCOMPARE(win->property("fixedWindowHeight").toInt(), 814);
-    QCOMPARE(win->property("contentWidth").toInt(), 696);
+    QCOMPARE(win->property("contentWidth").toInt(), 616);
     QCOMPARE(win->height(), 814);
 
     win->show();
@@ -1553,17 +1556,43 @@ void AntigravityHubTests::v250WindowGeometryLockInvariants() {
     QVERIFY2(listViewObj != nullptr, "accountListView item not found in Main.qml");
     QCOMPARE(qRound(listViewObj->height()), 692);
 
-    // Tiling/scrolling stretch test: stretching window to 1280x1040 expands AccountListView all the way down (zero bottom dead space)
+    // HeaderBar Add Account capsule must stay visible, labeled "Add" (zh-CN: "添加"), and fit inside 640px without overlap
+    auto *addCapsule = rootObj->findChild<QQuickItem*>(QStringLiteral("addAccountCapsule"));
+    auto *addLabel = rootObj->findChild<QObject*>(QStringLiteral("addAccountLabel"));
+    auto *verBadge = rootObj->findChild<QQuickItem*>(QStringLiteral("versionBadge"));
+    auto *rotCombo = rootObj->findChild<QQuickItem*>(QStringLiteral("rotationCombo"));
+    QVERIFY2(addCapsule != nullptr && addCapsule->isVisible(), "addAccountCapsule must be present and visible in HeaderBar");
+    QVERIFY2(addLabel != nullptr, "addAccountLabel not found in HeaderBar");
+    QVERIFY2(addLabel->property("text").toString() == QStringLiteral("Add") ||
+             addLabel->property("text").toString() == QStringLiteral("添加"),
+             qPrintable(QStringLiteral("Unexpected addAccountLabel text: ") + addLabel->property("text").toString()));
+    QVERIFY2(verBadge != nullptr && rotCombo != nullptr, "versionBadge/rotationCombo not found in HeaderBar");
+    const qreal verRight = verBadge->mapToScene(QPointF(verBadge->width(), 0)).x();
+    const qreal addLeft = addCapsule->mapToScene(QPointF(0, 0)).x();
+    const qreal rotRight = rotCombo->mapToScene(QPointF(rotCombo->width(), 0)).x();
+    QVERIFY2(addLeft > verRight, qPrintable(QStringLiteral("addAccountCapsule overlaps versionBadge: %1 <= %2").arg(addLeft).arg(verRight)));
+    QVERIFY2(rotRight <= 640.0, qPrintable(QStringLiteral("rotationCombo clips right edge at 640px: %1").arg(rotRight)));
+
+    QFile zhFile(QStringLiteral(":/i18n/zh-CN.json"));
+    QVERIFY(zhFile.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QJsonObject zhObj = QJsonDocument::fromJson(zhFile.readAll()).object();
+    QCOMPARE(zhObj.value(QStringLiteral("Add")).toString(), QStringLiteral("添加"));
+    QFile enFile(QStringLiteral(":/i18n/en.json"));
+    QVERIFY(enFile.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QJsonObject enObj = QJsonDocument::fromJson(enFile.readAll()).object();
+    QCOMPARE(enObj.value(QStringLiteral("Add")).toString(), QStringLiteral("Add"));
+
+    // Locked-width vertical stretch test: horizontal width remains locked at 640 while height adapts cleanly
     win->resize(1280, 1040);
     QCoreApplication::processEvents();
-    QCOMPARE(win->width(), 1280);
+    QCOMPARE(win->width(), 640);
     QCOMPARE(win->height(), 1040);
     QCOMPARE(qRound(listViewObj->height()), 1040 - 122);
 
     // Floating compact shrink test: shrinking window to minimumHeight 460 keeps layout clean without clipping chrome
-    win->resize(720, 460);
+    win->resize(640, 460);
     QCoreApplication::processEvents();
-    QCOMPARE(win->width(), 720);
+    QCOMPARE(win->width(), 640);
     QCOMPARE(win->height(), 460);
     QCOMPARE(qRound(listViewObj->height()), 460 - 122);
 }
@@ -1578,18 +1607,19 @@ void AntigravityHubTests::v250TableColumnsFixedGeometryInvariants() {
     // Verify v4.2.0 ultra-compact 7-column geometry (Status column removed; Check + # preserved)
     QVERIFY2(!content.contains(QStringLiteral("colStatusWidth")), "v4.2.0 VIOLATION: colStatusWidth must be removed");
     QVERIFY2(!content.contains(QStringLiteral("qsTr(\"Prewarm\")")), "v4.2.0 VIOLATION: Prewarm button must be removed from AccountListView");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolCheckWidth\s*:\s*24\b)"))), "colCheckWidth != 24");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolIndexWidth\s*:\s*24\b)"))), "colIndexWidth != 24");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolTierWidth\s*:\s*74\b)"))), "colTierWidth != 74");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolAccountWidth\s*:\s*128\b)"))), "colAccountWidth base != 128");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolGeminiWidth\s*:\s*182\b)"))), "colGeminiWidth base != 182");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolClaudeWidth\s*:\s*182\b)"))), "colClaudeWidth base != 182");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolActionWidth\s*:\s*60\b)"))), "colActionWidth != 60");
+    QVERIFY2(!content.contains(QStringLiteral("visible: tierBadge.isProRow")), "v4.7.0 VIOLATION: meaningless square dot inside tierBadge must be removed");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolCheckWidth\s*:\s*22\b)"))), "colCheckWidth != 22");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolIndexWidth\s*:\s*22\b)"))), "colIndexWidth != 22");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolTierWidth\s*:\s*66\b)"))), "colTierWidth != 66");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolAccountWidth\s*:\s*112\b)"))), "colAccountWidth base != 112");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolGeminiWidth\s*:\s*159\b)"))), "colGeminiWidth base != 159");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolClaudeWidth\s*:\s*159\b)"))), "colClaudeWidth base != 159");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolActionWidth\s*:\s*54\b)"))), "colActionWidth != 54");
     QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\browHeight\s*:\s*42\b)"))), "rowHeight != 42");
 
-    // Exact arithmetic base sum check: 24 + 24 + 74 + 128 + 182 + 182 + 60 == 674 (+ 22px overhead = 696px)
-    const int baseColumnWidth = 24 + 24 + 74 + 128 + 182 + 182 + 60;
-    QCOMPARE(baseColumnWidth, 674);
+    // Exact arithmetic base sum check: 22 + 22 + 66 + 112 + 159 + 159 + 54 == 594 (+ 22px overhead = 616px)
+    const int baseColumnWidth = 22 + 22 + 66 + 112 + 159 + 159 + 54;
+    QCOMPARE(baseColumnWidth, 594);
 
     // Verify v4.3.1 paging (20 per page) and adaptive scrollbar (shows when > 15 accounts)
     QVERIFY2(content.contains(QStringLiteral("pageSize: 20")), "AccountListView.qml must enforce 20 accounts per page");
@@ -1669,16 +1699,16 @@ void AntigravityHubTests::v250TableColumnsFixedGeometryInvariants() {
     QScopedPointer<QObject> listObj(listComp.create());
     QVERIFY(listObj != nullptr);
 
-    listObj->setProperty("width", 696);
+    listObj->setProperty("width", 616);
     QCoreApplication::processEvents();
-    const int sum696 = listObj->property("colCheckWidth").toInt() +
+    const int sum616 = listObj->property("colCheckWidth").toInt() +
                          listObj->property("colIndexWidth").toInt() +
                          listObj->property("colTierWidth").toInt() +
                          listObj->property("colAccountWidth").toInt() +
                          listObj->property("colGeminiWidth").toInt() +
                          listObj->property("colClaudeWidth").toInt() +
                          listObj->property("colActionWidth").toInt();
-    QCOMPARE(sum696, 674);
+    QCOMPARE(sum616, 594);
 
     listObj->setProperty("width", 1872);
     QCoreApplication::processEvents();
@@ -2547,7 +2577,7 @@ void AntigravityHubTests::v431AdaptiveHeightAndScrollbarInvariants() {
 
     QQuickWindow *win1 = qobject_cast<QQuickWindow*>(root1.data());
     QVERIFY(win1 != nullptr);
-    QCOMPARE(win1->property("minimumWidth").toInt(), 720);
+    QCOMPARE(win1->property("minimumWidth").toInt(), 640);
     QCOMPARE(win1->property("minimumHeight").toInt(), 460);
     QCOMPARE(win1->property("fixedVisibleRows").toInt(), 15);
     QCOMPARE(win1->property("fixedWindowHeight").toInt(), 814);
@@ -2660,6 +2690,25 @@ void AntigravityHubTests::v440FourTierGoldNeonAndIsolationInvariants() {
     aFree["has_5h"] = false;
     accs["free_demo@example.com"] = aFree;
 
+    // 6. 禁用 Claude + 过期 PAID_PRO 覆写：无 5H 时必须显示 FREE，有 5H 时显示 FREE_PRO（忽略 paid_tier_id）
+    QJsonObject aDowngradedFree;
+    aDowngradedFree["email"] = "downgraded_free@example.com";
+    aDowngradedFree["tier"] = "PAID_PRO";
+    aDowngradedFree["tier_override"] = "PAID_PRO";
+    aDowngradedFree["paid_tier_id"] = "g1-pro-tier";
+    aDowngradedFree["claude_disabled"] = true;
+    aDowngradedFree["claude_version"] = "hdy";
+    aDowngradedFree["has_5h"] = false;
+    accs["downgraded_free@example.com"] = aDowngradedFree;
+
+    QJsonObject aHdy5h;
+    aHdy5h["email"] = "hdy_5h@example.com";
+    aHdy5h["paid_tier_id"] = "g1-pro-tier";
+    aHdy5h["claude_disabled"] = true;
+    aHdy5h["claude_version"] = "hdy";
+    aHdy5h["has_5h"] = true;
+    accs["hdy_5h@example.com"] = aHdy5h;
+
     QJsonObject doc;
     doc["active_email"] = "gold_free_demo@example.com";
     doc["accounts"] = accs;
@@ -2672,11 +2721,11 @@ void AntigravityHubTests::v440FourTierGoldNeonAndIsolationInvariants() {
     qputenv("ANTIGRAVITY_HUB_DIR", tempDir.path().toLocal8Bit());
 
     AccountModel model;
-    QCOMPARE(model.rowCount(), 5);
+    QCOMPARE(model.rowCount(), 7);
     QCOMPARE(model.paidProCount(), 1);
     QCOMPARE(model.studentProCount(), 1);
-    QCOMPARE(model.freeProCount(), 2);
-    QCOMPARE(model.freeCount(), 1);
+    QCOMPARE(model.freeProCount(), 3);
+    QCOMPARE(model.freeCount(), 2);
     QCOMPARE(model.activeTier(), QStringLiteral("FREE_PRO"));
     QCOMPARE(model.activeHasNeon(), true);
 
@@ -2684,7 +2733,11 @@ void AntigravityHubTests::v440FourTierGoldNeonAndIsolationInvariants() {
     const int rGoldFree = model.findIndexByEmail("gold_free_demo@example.com");
     const int rNormalFreePro = model.findIndexByEmail("normal_freepro@example.com");
     const int rFree = model.findIndexByEmail("free_demo@example.com");
-    QVERIFY(rStu >= 0 && rGoldFree >= 0 && rNormalFreePro >= 0 && rFree >= 0);
+    const int rDowngraded = model.findIndexByEmail("downgraded_free@example.com");
+    const int rHdy5h = model.findIndexByEmail("hdy_5h@example.com");
+    QVERIFY(rStu >= 0 && rGoldFree >= 0 && rNormalFreePro >= 0 && rFree >= 0 && rDowngraded >= 0 && rHdy5h >= 0);
+    QCOMPARE(model.data(model.index(rDowngraded, 0), AccountModel::TierRole).toString(), QStringLiteral("FREE"));
+    QCOMPARE(model.data(model.index(rHdy5h, 0), AccountModel::TierRole).toString(), QStringLiteral("FREE_PRO"));
 
     QCOMPARE(model.data(model.index(rStu, 0), AccountModel::TierRole).toString(), QStringLiteral("STUDENT_PRO"));
     QCOMPARE(model.data(model.index(rStu, 0), AccountModel::HasNeonRole).toBool(), true);

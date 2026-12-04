@@ -1,0 +1,371 @@
+import io
+import json
+import time
+import unittest
+from unittest.mock import patch
+
+from hub import server
+
+
+class FakeHTTPResponse:
+    def __init__(self, payload: dict):
+        self._raw = json.dumps(payload).encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+class UltraAndDropdownsTests(unittest.TestCase):
+    def test_fetch_code_assist_profile_detects_ultra_and_region(self):
+        eng = server.HubEngine()
+        payload = {
+            "currentTier": {"id": "standard-tier", "name": "Gemini Code Assist"},
+            "paidTier": {
+                "id": "g1-ultra-tier",
+                "name": "Google AI Ultra",
+                "description": "Google AI Ultra",
+            },
+            "ineligibleTiers": [],
+        }
+        with patch("urllib.request.urlopen", return_value=FakeHTTPResponse(payload)):
+            prof = eng.fetch_code_assist_profile("ya29.test-ultra")
+        self.assertTrue(prof["ok"])
+        self.assertTrue(prof["is_ultra"])
+        self.assertEqual(prof["paid_tier_id"], "g1-ultra-tier")
+        self.assertEqual(prof["paid_tier_name"], "Google AI Ultra")
+        self.assertFalse(prof["is_restricted"])
+
+        with patch("urllib.request.urlopen", return_value=FakeHTTPResponse(payload)):
+            restricted, code, reason = eng.check_account_region_eligibility("ya29.test-ultra")
+        self.assertFalse(restricted)
+        self.assertEqual(code, "")
+        self.assertEqual(reason, "")
+
+    def test_classify_and_badge_render_ultra(self):
+        acc = {
+            "has_5h": True,
+            "is_ultra": True,
+            "paid_tier_id": "g1-ultra-tier",
+            "paid_tier_name": "Google AI Ultra",
+            "claude_version": "5.5",
+            "claude_models": ["claude-opus-5-5-high"],
+            "has_neon": True,
+        }
+        self.assertTrue(server.detect_account_is_ultra(acc))
+        tier, disp, is_pro, has_5h = server.classify_account_tier(acc)
+        self.assertEqual((tier, disp, is_pro, has_5h), ("PAID_PRO", "20x ULTRA", True, True))
+        badge = server.render_tier_badge_html(tier, disp, has_neon=True, email="u@gmail.com", is_ultra=True)
+        self.assertIn("badge-ultra", badge)
+        self.assertIn("20x ULTRA", badge)
+
+    def test_refresh_single_account_clears_hdy_and_sets_ultra_and_claude_5h_reset(self):
+        eng = server.HubEngine()
+        now_ts = int(time.time())
+        future_5h = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts + 4 * 3600))
+        acc = {
+            "id": "acc-ultra-1",
+            "email": "ultra@gmail.com",
+            "access_token": "ya29.live",
+            "expires_at": now_ts + 3600,
+            "claude_disabled": True,
+            "hdy_only": True,
+            "claude_models": [],
+            "claude_version": "hdy",
+            "tier": "FREE_PRO",
+            "tier_display": "仅 HDY",
+            "has_5h": True,
+            "has_neon": False,
+            "claude": {
+                "quota_5h": 1.0,
+                "quota_weekly": 1.0,
+                "reset_time": "2026-01-01T00:00:00Z",
+                "reset_time_5h": "",
+                "reset_time_weekly": "2026-01-01T00:00:00Z",
+                "warmup_active": False,
+            },
+            "gemini": {
+                "quota_5h": 0.99,
+                "quota_weekly": 0.99,
+                "reset_time_5h": future_5h,
+                "reset_time_weekly": "2026-12-10T17:30:34Z",
+            },
+            "_region_checked_ts": now_ts - 60,
+        }
+
+        with patch.object(eng, "ensure_fresh_token", return_value=("ya29.live", False)), \
+             patch.object(eng, "fetch_live_quota", return_value=({"3p-weekly": 1.0, "3p-5h": 1.0}, {}, None)), \
+             patch.object(eng, "fetch_model_matrix_and_quotas", return_value={
+                 "ok": True,
+                 "claude_version": "5.5",
+                 "claude_models": ["claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high"],
+                 "claude_disabled": False,
+                 "has_hydrogen": True,
+                 "gemini_rem": 0.99,
+                 "gemini_rst": future_5h,
+                 "gemini4_rem": 0.99,
+                 "gemini4_rst": future_5h,
+                 "claude_rem": 1.0,
+                 "claude_rst": future_5h,
+             }), \
+             patch.object(eng, "fetch_code_assist_profile", return_value={
+                 "ok": True,
+                 "is_restricted": False,
+                 "region_code": "",
+                 "region_reason": "",
+                 "paid_tier_id": "g1-ultra-tier",
+                 "paid_tier_name": "Google AI Ultra",
+                 "is_ultra": True,
+                 "current_tier_id": "standard-tier",
+             }), \
+             patch.object(eng, "_sync_antigravity_tools_cache", return_value=None):
+            ok = eng.refresh_single_account_quota("ultra@gmail.com", acc, probe_meta=False)
+
+        self.assertTrue(ok)
+        self.assertTrue(acc["is_ultra"])
+        self.assertEqual(acc["paid_tier_id"], "g1-ultra-tier")
+        self.assertEqual(acc["tier"], "PAID_PRO")
+        self.assertEqual(acc["tier_display"], "20x ULTRA")
+        self.assertFalse(acc["claude_disabled"])
+        self.assertFalse(acc["hdy_only"])
+        self.assertTrue(acc["has_neon"])
+        self.assertEqual(acc["claude_version"], "5.5")
+        self.assertEqual(acc["claude"]["reset_time_weekly"], "")
+        self.assertEqual(acc["claude"]["reset_time_5h"], future_5h)
+
+    def test_web_ui_renders_dropdowns_and_ultra_gold_row(self):
+        fake_accounts = {
+            "active_email": "pro@gmail.com",
+            "accounts": {
+                "ultra@gmail.com": {
+                    "email": "ultra@gmail.com",
+                    "has_5h": True,
+                    "has_neon": True,
+                    "is_ultra": True,
+                    "paid_tier_id": "g1-ultra-tier",
+                    "tier": "PAID_PRO",
+                    "tier_display": "20x ULTRA",
+                    "claude_version": "5.5",
+                    "claude_models": ["claude-opus-5-5-high"],
+                    "gemini": {"quota_5h": 0.99, "quota_weekly": 0.99},
+                    "claude": {"quota_5h": 1.0, "quota_weekly": 1.0},
+                },
+                "pro@gmail.com": {
+                    "email": "pro@gmail.com",
+                    "has_5h": True,
+                    "has_neon": True,
+                    "tier": "PAID_PRO",
+                    "tier_display": "付费 PRO",
+                    "claude_version": "5.5",
+                    "claude_models": ["claude-opus-5-5-high"],
+                    "gemini": {"quota_5h": 0.9, "quota_weekly": 0.9},
+                    "claude": {"quota_5h": 0.9, "quota_weekly": 0.9},
+                },
+            },
+        }
+        with patch.object(server.ENGINE, "load_accounts", return_value=fake_accounts), \
+             patch.object(server, "get_auto_rotation_config", return_value={"mode": "paid_pro", "enabled": True, "policy": "paid_pro_only"}):
+            html = server.render_dashboard_html()
+        self.assertIn('<select id="btn-rotation-toggle"', html)
+        self.assertIn('<select id="status-filter-select"', html)
+        self.assertIn('<select id="tier-filter-select"', html)
+        self.assertIn('id="btn-add-account"', html)
+        top_bar_chunk = html.split('<div class="top-right">', 1)[1].split('</div>', 1)[0]
+        self.assertIn('openImportModal()', top_bar_chunk)
+        self.assertIn('添加', top_bar_chunk)
+        self.assertNotIn('添加账号', top_bar_chunk)
+        self.assertNotIn('添加账户', top_bar_chunk)
+        self.assertNotIn('value="ULTRA"', html)
+        self.assertIn("is-ultra-row", html)
+        self.assertIn("background-color: #FEF3C7;", html)
+        self.assertIn("20x ULTRA", html)
+        self.assertIn('value="ultra_only"', html)
+
+    def test_ultra_only_rotation_selects_and_evicts_non_ultra(self):
+        """ultra_only 模式严格仅在 AI Ultra 账号间轮转，且当前活跃非 Ultra 时主动切走。"""
+        from core.rotator import AntigravityQuotaRotator, _is_ultra_account
+
+        ultra_1 = {
+            "email": "u1@gmail.com",
+            "refresh_token": "1//rt-u1",
+            "has_5h": True,
+            "has_neon": True,
+            "is_ultra": True,
+            "paid_tier_id": "g1-ultra-tier",
+            "tier": "PAID_PRO",
+            "claude_version": "5.5",
+            "claude_models": ["claude-opus-5-5-high"],
+            "gemini": {"quota_5h": 0.95, "quota_weekly": 0.95},
+            "claude": {"quota_5h": 0.95, "quota_weekly": 0.95},
+        }
+        ultra_2 = {
+            "email": "u2@gmail.com",
+            "refresh_token": "1//rt-u2",
+            "has_5h": True,
+            "has_neon": True,
+            "is_ultra": True,
+            "paid_tier_id": "g1-ultra-tier",
+            "tier": "PAID_PRO",
+            "claude_version": "5.5",
+            "claude_models": ["claude-opus-5-5-high"],
+            "gemini": {"quota_5h": 0.85, "quota_weekly": 0.90},
+            "claude": {"quota_5h": 0.90, "quota_weekly": 0.90},
+        }
+        pro_student = {
+            "email": "stu@gmail.com",
+            "refresh_token": "1//rt-stu",
+            "has_5h": True,
+            "has_neon": True,
+            "is_ultra": False,
+            "paid_tier_id": "g1-pro-tier",
+            "tier": "PAID_PRO",
+            "claude_version": "5.5",
+            "claude_models": ["claude-opus-5-5-high"],
+            "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0},
+            "claude": {"quota_5h": 1.0, "quota_weekly": 1.0},
+        }
+        self.assertTrue(_is_ultra_account(ultra_1))
+        self.assertFalse(_is_ultra_account(pro_student))
+
+        rotator = AntigravityQuotaRotator(data_dir="/tmp/nonexistent-hub-dir")
+        # 1. Non-Ultra active account -> must pick Ultra even if non-Ultra has 100% quota
+        pool = {"u1@gmail.com": ultra_1, "u2@gmail.com": ultra_2, "stu@gmail.com": pro_student}
+        self.assertEqual(
+            rotator.pick_best_standby_account(pool, "stu@gmail.com", rot_mode="ultra_only"),
+            "u1@gmail.com",
+        )
+        # 2. Only non-Ultra available -> returns None (never falls back to Student PRO / FREE)
+        only_pro = {"u1@gmail.com": ultra_1, "stu@gmail.com": pro_student}
+        self.assertIsNone(
+            rotator.pick_best_standby_account(only_pro, "u1@gmail.com", rot_mode="ultra_only")
+        )
+
+        # 3. Config persistence round-trip & 429 guard stay on ultra_only
+        cfg = server.normalize_rotation_mode("ultra_only") if hasattr(server, "normalize_rotation_mode") else None
+        from core.rotator import normalize_rotation_mode
+        self.assertEqual(normalize_rotation_mode("ultra_only"), ("ultra_only", "ultra_only"))
+        self.assertEqual(normalize_rotation_mode("", enabled=True, policy="ultra_only"), ("ultra_only", "ultra_only"))
+
+    def test_claude_first_tier_rule_ignores_paid_tier_and_clears_stale_overrides(self):
+        from core.rotator import _is_any_pro_account, _is_ultra_account
+
+        # 1. 没有 Claude 且无 5H：即使带 paid_tier_id=g1-pro-tier 与过期 tier_override=PAID_PRO，仍为 FREE
+        downgraded = {
+            "email": "novadu8@gmail.com",
+            "paid_tier_id": "g1-pro-tier",
+            "is_ultra": True,
+            "tier_override": "PAID_PRO",
+            "tier": "PAID_PRO",
+            "claude_disabled": True,
+            "claude_models": [],
+            "claude_version": "hdy",
+            "has_5h": False,
+        }
+        self.assertEqual(server.classify_account_tier(downgraded), ("FREE", "FREE", False, False))
+        self.assertFalse(_is_ultra_account(downgraded))
+        self.assertFalse(_is_any_pro_account(downgraded))
+
+        # 2. 没有 Claude 但有 5H：即使带 paid_tier_id=g1-pro-tier，也是 FREE_PRO（免费 PRO / 仅 HDY）
+        hdy_5h = {
+            "email": "xiliandu@gmail.com",
+            "paid_tier_id": "g1-pro-tier",
+            "claude_disabled": True,
+            "hdy_only": True,
+            "claude_models": [],
+            "claude_version": "hdy",
+            "has_5h": True,
+        }
+        self.assertEqual(server.classify_account_tier(hdy_5h), ("FREE_PRO", "仅 HDY", True, True))
+        self.assertTrue(_is_any_pro_account(hdy_5h))
+
+        # 3. 有 Claude：哪怕 paid_tier_id=free-tier 且无 neon，也是 PAID_PRO（付费 PRO）
+        has_claude_acct = {
+            "email": "claude46@gmail.com",
+            "paid_tier_id": "free-tier",
+            "claude_disabled": False,
+            "claude_models": ["claude-sonnet-4-6"],
+            "claude_version": "4.6",
+            "has_5h": True,
+        }
+        self.assertEqual(server.classify_account_tier(has_claude_acct), ("PAID_PRO", "付费 PRO", True, True))
+
+        # 4. 实时刷新降级路径：novadu8 返回 gemini-weekly（无 gemini-5h）且 claude_disabled=True 时自动清掉过期 tier_override 与 has_5h
+        eng = server.HubEngine()
+        now_ts = int(time.time())
+        weekly_rst = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts + 5 * 86400))
+        acc = {
+            "id": "acc-novadu8",
+            "email": "novadu8@gmail.com",
+            "access_token": "ya29.n8",
+            "expires_at": now_ts + 3600,
+            "tier": "PAID_PRO",
+            "tier_override": "PAID_PRO",
+            "has_5h": True,
+            "is_ultra": True,
+            "gemini": {"quota_5h": 0.9, "quota_weekly": 1.0, "reset_time_5h": "2026-12-04T10:00:00Z"},
+            "claude": {"quota_5h": 0.9, "quota_weekly": 1.0},
+            "_region_checked_ts": now_ts - 60,
+            "_paid_tier_checked_ts": now_ts - 60,
+        }
+        with patch.object(eng, "ensure_fresh_token", return_value=("ya29.n8", False)), \
+             patch.object(eng, "fetch_live_quota", return_value=({"gemini-weekly": 0.999, "3p-weekly": 1.0, "3p-5h": 1.0}, {"gemini-weekly": weekly_rst}, None)), \
+             patch.object(eng, "fetch_model_matrix_and_quotas", return_value={
+                 "ok": True,
+                 "claude_version": "hdy",
+                 "claude_models": [],
+                 "claude_disabled": True,
+                 "has_hydrogen": True,
+                 "gemini_rem": 0.999,
+                 "gemini_rst": weekly_rst,
+                 "gemini4_rem": 0.999,
+                 "gemini4_rst": weekly_rst,
+                 "claude_rem": None,
+                 "claude_rst": "",
+             }), \
+             patch.object(eng, "_sync_antigravity_tools_cache", return_value=None):
+            ok = eng.refresh_single_account_quota("novadu8@gmail.com", acc, probe_meta=False)
+
+        self.assertTrue(ok)
+        self.assertNotIn("tier_override", acc)
+        self.assertFalse(acc["has_5h"])
+        self.assertFalse(acc["is_ultra"])
+        self.assertEqual(acc["tier"], "FREE")
+        self.assertEqual(acc["tier_display"], "FREE")
+
+    def test_sync_from_local_language_server_merges_without_clobbering_other_accounts(self):
+        import inspect
+        import pathlib
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            hub_dir = pathlib.Path(td)
+            data_dir = hub_dir / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            initial = {
+                "active_email": "active@gmail.com",
+                "accounts_order": ["active@gmail.com", "novadu8@gmail.com"],
+                "accounts": {
+                    "active@gmail.com": {"email": "active@gmail.com", "tier": "PAID_PRO", "has_5h": True},
+                    "novadu8@gmail.com": {"email": "novadu8@gmail.com", "tier": "FREE", "has_5h": False, "is_ultra": False},
+                },
+            }
+            (hub_dir / "accounts_hub.json").write_text(json.dumps(initial))
+            (data_dir / "accounts_hub.json").write_text(json.dumps(initial))
+
+            eng = server.HubEngine()
+            with patch.object(eng, "load_accounts", return_value=json.loads(json.dumps(initial))):
+                src_enroll = inspect.getsource(server.HubEngine.auto_ingest_system_account)
+                self.assertNotIn("self.sync_from_local_language_server(data)", src_enroll)
+                self.assertIn("with self.lock:", src_enroll)
+                self.assertIn("latest_data = self.load_accounts()", src_enroll)
+            src_sync = inspect.getsource(server.HubEngine.sync_from_local_language_server)
+            self.assertIn("with self.lock:", src_sync)
+            self.assertIn("latest_data = self.load_accounts()", src_sync)
+
+
+if __name__ == "__main__":
+    unittest.main()

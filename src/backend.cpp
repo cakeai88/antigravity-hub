@@ -211,8 +211,22 @@ void BackendController::switchAccount(const QString &email)
 
 void BackendController::toggleRotation()
 {
+    setRotationMode(QString());
+}
+
+void BackendController::setRotationMode(const QString &mode)
+{
+    const QString trimmed = mode.trimmed();
+    QByteArray payload;
+    QString contentType;
+    if (!trimmed.isEmpty()) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("mode"), trimmed);
+        payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+        contentType = QStringLiteral("application/json");
+    }
     // 契约: POST /api/toggle-rotation
-    executePost(QStringLiteral("/api/toggle-rotation"), QByteArray(), QString(),
+    executePost(QStringLiteral("/api/toggle-rotation"), payload, contentType,
                 tr("Toggle Rotation"), [this](const QByteArray &body, int) {
         QJsonParseError parseErr;
         QJsonDocument doc = QJsonDocument::fromJson(body, &parseErr);
@@ -223,6 +237,8 @@ void BackendController::toggleRotation()
             QString modeLabel = tr("Off");
             if (m_rotationMode == QStringLiteral("gemini")) {
                 modeLabel = tr("Global Gemini");
+            } else if (m_rotationMode == QStringLiteral("ultra_only")) {
+                modeLabel = tr("Ultra Only");
             } else if (m_rotationMode == QStringLiteral("paid_pro")) {
                 modeLabel = tr("Paid Pro Only");
             } else if (m_rotationMode == QStringLiteral("opus_55")) {

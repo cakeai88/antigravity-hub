@@ -28,6 +28,7 @@ struct AccountItem {
     bool pro = false;
     bool has5h = false;
     bool hasNeon = false;       // 底层是否具备 Gemini 4 Neon / Claude 5.5 满血能力（黄金背景真源）
+    bool isUltra = false;       // Google AI Ultra 订阅标识（paid_tier_id == g1-ultra-tier）
     bool isActive = false;
     bool isBlocked = false;
     QString validationUrl;
@@ -73,6 +74,7 @@ class AccountModel : public QAbstractListModel {
     Q_PROPERTY(QString activeTier READ activeTier NOTIFY activeEmailChanged)
     Q_PROPERTY(QString activeTierDisplay READ activeTierDisplay NOTIFY activeEmailChanged)
     Q_PROPERTY(bool activeHasNeon READ activeHasNeon NOTIFY activeEmailChanged)
+    Q_PROPERTY(bool activeIsUltra READ activeIsUltra NOTIFY activeEmailChanged)
     Q_PROPERTY(int totalAccounts READ totalAccounts NOTIFY countChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
     Q_PROPERTY(int paidProCount READ paidProCount NOTIFY countChanged)
@@ -116,6 +118,7 @@ public:
         TierRankRole,
         Has5hRole,
         HasNeonRole,
+        IsUltraRole,
         ClaudeDisabledRole,
         HdyOnlyRole,
         IdRole
@@ -139,6 +142,7 @@ public:
     QString activeTier() const;
     QString activeTierDisplay() const;
     bool activeHasNeon() const;
+    bool activeIsUltra() const;
     bool isMasked() const { return m_isMasked; }
     Q_INVOKABLE void setIsMasked(bool masked);
 

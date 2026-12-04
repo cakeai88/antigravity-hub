@@ -8,21 +8,21 @@ Item {
     // =========================================================================
     // 0. 响应式共享列几何常数 (Strict Header-Data Row Synchronization)
     //    22px 固定开销 = 外框 2 + 左边距 8 + 右边距 8 + 4 条 1px 竖向分割线
-    //    674px 最小列总宽 + 22px = 696px (720px 最小/默认窗口，手动拉伸全屏自适应)
+    //    594px 最小列总宽 + 22px = 616px (640px 最小/默认窗口，手动拉伸全屏自适应)
     // =========================================================================
-    readonly property int availColsWidth: Math.max(674, Math.floor(width) - 22)
-    readonly property int extraColsWidth: Math.max(0, availColsWidth - 674)
+    readonly property int availColsWidth: Math.max(594, Math.floor(width) - 22)
+    readonly property int extraColsWidth: Math.max(0, availColsWidth - 594)
     readonly property int extraAccWidth: Math.round(extraColsWidth * 0.24)
     readonly property int extraGeminiWidth: Math.round(extraColsWidth * 0.38)
     readonly property int extraClaudeWidth: Math.max(0, extraColsWidth - extraAccWidth - extraGeminiWidth)
 
-    readonly property int colCheckWidth: 24
-    readonly property int colIndexWidth: 24
-    readonly property int colTierWidth: 74
-    readonly property int colAccountWidth: 128 + extraAccWidth
-    readonly property int colGeminiWidth: 182 + extraGeminiWidth
-    readonly property int colClaudeWidth: 182 + extraClaudeWidth
-    readonly property int colActionWidth: 60
+    readonly property int colCheckWidth: 22
+    readonly property int colIndexWidth: 22
+    readonly property int colTierWidth: 66
+    readonly property int colAccountWidth: 112 + extraAccWidth
+    readonly property int colGeminiWidth: 159 + extraGeminiWidth
+    readonly property int colClaudeWidth: 159 + extraClaudeWidth
+    readonly property int colActionWidth: 54
     readonly property int rowHeight: 42
     readonly property int pageSize: 20
     readonly property int pageCount: Math.max(1, Math.ceil(listView.count / pageSize))
@@ -907,18 +907,35 @@ Item {
                     btnUnblockMouse.containsMouse ||
                     btnInUseMouse.containsMouse
 
-                // Marker 7: 严格固定屏幕行交替斑马律 (index % 2 永恒交替，不受排序或激活行位置干扰)
+                readonly property bool isUltraRow: Boolean(model.isUltra)
+
+                // Marker 7: 严格固定屏幕行交替斑马律，Google AI Ultra 行叠加黄金底色
                 readonly property color rowBgColor: (index % 2 === 0) ?
                     ((theme && theme.rowEven) ? theme.rowEven : "#1c1c1c") :
                     ((theme && theme.rowOdd) ? theme.rowOdd : "#32302f")
 
-                // 点击某个账号不变色：完全消除点击选中引起的行背景变色与外边框，保持屏幕纯净与交替斑马纹
-                color: rowDelegate.isRowHovered ?
-                    ((theme && theme.surface3) ? theme.surface3 : "#3c3836") :
-                    (isRowActive ? Qt.tint(rowBgColor, Qt.alpha((theme && theme.accent) ? theme.accent : "#7daea3", 0.10)) : rowBgColor)
+                readonly property color ultraBaseBg: (theme && theme.mode === "light") ?
+                    (isRowActive ? "#FEF08A" : "#FEF3C7") :
+                    Qt.tint(rowBgColor, Qt.alpha("#F59E0B", isRowActive ? 0.36 : 0.28))
 
-                border.width: 0
-                border.color: "transparent"
+                // 点击某个账号不变色：保持屏幕纯净与交替斑马纹，AI Ultra 账号凸显黄金背景
+                color: {
+                    if (isUltraRow) {
+                        if (rowDelegate.isRowHovered) {
+                            return (theme && theme.mode === "light") ? "#FDE68A" : Qt.tint(rowBgColor, Qt.alpha("#F59E0B", 0.44));
+                        }
+                        return ultraBaseBg;
+                    }
+                    if (rowDelegate.isRowHovered) {
+                        return (theme && theme.surface3) ? theme.surface3 : "#3c3836";
+                    }
+                    return isRowActive ? Qt.tint(rowBgColor, Qt.alpha((theme && theme.accent) ? theme.accent : "#7daea3", 0.10)) : rowBgColor;
+                }
+
+                border.width: isUltraRow ? 1 : 0
+                border.color: isUltraRow ?
+                    ((theme && theme.mode === "light") ? "#D97706" : Qt.alpha("#FACC15", 0.55)) :
+                    "transparent"
 
                 // 拖拽排序顶部插入指示线 (Cyan/Accent 3px 对齐 Mac 原版 .drag-over-top)
                 Rectangle {
@@ -946,15 +963,17 @@ Item {
                              (accountListView.dragFromIndex !== index || accountListView.dragInsertBefore)
                 }
 
-                // Marker 7: 激活行左侧 3px 主题色指示竖条
+                // Marker 7: 激活行左侧 3px 主题色指示竖条，AI Ultra 行常驻 3px 亮金竖条
                 Rectangle {
                     anchors.left: parent.left
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
                     width: 3
                     radius: 0
-                    visible: isRowActive
-                    color: (theme && theme.accent) ? theme.accent : "#7daea3"
+                    visible: isRowActive || isUltraRow
+                    color: isUltraRow ?
+                           ((theme && theme.mode === "light") ? "#D97706" : "#FACC15") :
+                           ((theme && theme.accent) ? theme.accent : "#7daea3")
                     z: 2
                 }
 
@@ -1078,50 +1097,46 @@ Item {
 
                         Rectangle {
                             id: tierBadge
-                            readonly property bool isGoldNeon: Boolean(model.hasNeon)
+                            readonly property bool isUltraBadge: Boolean(model.isUltra)
+                            readonly property bool isGoldNeon: Boolean(model.hasNeon || model.isUltra)
                             readonly property bool isProRow: model.tier === "PAID_PRO" || model.tier === "STUDENT_PRO" || model.tier === "FREE_PRO"
                             anchors.centerIn: parent
-                            width: 64
+                            width: isUltraBadge ? 62 : 56
                             height: 20
                             radius: 0
-                            color: (isGoldNeon && model.tier !== "FREE") ?
-                                   ((theme && theme.mode === "light") ? "#FEF3C7" : Qt.alpha("#F59E0B", 0.22)) :
-                                   (isProRow ?
-                                       ((theme && theme.mode === "light") ? "#E0F2FE" : Qt.alpha("#06B6D4", 0.18)) :
-                                       ((theme && theme.mode === "light") ? "#F3F4F6" : Qt.alpha("#9CA3AF", 0.10)))
+                            color: (isUltraBadge && model.tier !== "FREE") ?
+                                   ((theme && theme.mode === "light") ? "#FACC15" : "#F59E0B") :
+                                   ((isGoldNeon && model.tier !== "FREE") ?
+                                       ((theme && theme.mode === "light") ? "#FEF3C7" : Qt.alpha("#F59E0B", 0.22)) :
+                                       (isProRow ?
+                                           ((theme && theme.mode === "light") ? "#E0F2FE" : Qt.alpha("#06B6D4", 0.18)) :
+                                           ((theme && theme.mode === "light") ? "#F3F4F6" : Qt.alpha("#9CA3AF", 0.10))))
                             border.width: 1
-                            border.color: (isGoldNeon && model.tier !== "FREE") ?
-                                          ((theme && theme.mode === "light") ? "#D97706" : "#F59E0B") :
-                                          (isProRow ?
-                                              ((theme && theme.mode === "light") ? "#0284C7" : "#22D3EE") :
-                                              ((theme && theme.mode === "light") ? "#D1D5DB" : "#4B5563"))
+                            border.color: (isUltraBadge && model.tier !== "FREE") ?
+                                          ((theme && theme.mode === "light") ? "#92400E" : "#FEF08A") :
+                                          ((isGoldNeon && model.tier !== "FREE") ?
+                                              ((theme && theme.mode === "light") ? "#D97706" : "#F59E0B") :
+                                              (isProRow ?
+                                                  ((theme && theme.mode === "light") ? "#0284C7" : "#22D3EE") :
+                                                  ((theme && theme.mode === "light") ? "#D1D5DB" : "#4B5563")))
 
-                            RowLayout {
+                            Text {
                                 anchors.centerIn: parent
-                                spacing: 4
-
-                                Rectangle {
-                                    width: 4
-                                    height: 4
-                                    radius: 0
-                                    visible: tierBadge.isProRow
-                                    color: tierBadge.isGoldNeon ? "#F59E0B" : "#22D3EE"
-                                }
-
-                                Text {
-                                    text: model.tier === "PAID_PRO" ? qsTr("Paid Pro") :
-                                          (model.tier === "STUDENT_PRO" ? qsTr("Student Pro") :
-                                          (model.tier === "FREE_PRO" ? ((model.hdyOnly || model.tierDisplay === "仅 HDY") ? qsTr("仅 HDY") : qsTr("Free Pro")) : qsTr("Free")))
-                                    font.family: theme.monoFont
-                                    font.pixelSize: 10
-                                    font.weight: (model.tier === "FREE") ? Font.DemiBold : Font.Bold
-                                    renderType: Text.NativeRendering
-                                    color: (tierBadge.isGoldNeon && model.tier !== "FREE") ?
+                                text: (tierBadge.isUltraBadge && model.tier !== "FREE") ? qsTr("20x ULTRA") :
+                                      (model.tier === "PAID_PRO" ? qsTr("Paid Pro") :
+                                      (model.tier === "STUDENT_PRO" ? qsTr("Student Pro") :
+                                      (model.tier === "FREE_PRO" ? ((model.hdyOnly || model.tierDisplay === "仅 HDY") ? qsTr("仅 HDY") : qsTr("Free Pro")) : qsTr("Free"))))
+                                font.family: theme.monoFont
+                                font.pixelSize: 10
+                                font.weight: (model.tier === "FREE") ? Font.DemiBold : Font.Bold
+                                renderType: Text.NativeRendering
+                                color: (tierBadge.isUltraBadge && model.tier !== "FREE") ?
+                                       "#1C1003" :
+                                       ((tierBadge.isGoldNeon && model.tier !== "FREE") ?
                                            ((theme && theme.mode === "light") ? "#B45309" : "#FBBF24") :
                                            (tierBadge.isProRow ?
                                                ((theme && theme.mode === "light") ? "#0369A1" : "#67E8F9") :
-                                               ((theme && theme.mode === "light") ? "#6B7280" : "#9CA3AF"))
-                                }
+                                               ((theme && theme.mode === "light") ? "#6B7280" : "#9CA3AF")))
                             }
 
                             MouseArea {
@@ -1133,6 +1148,9 @@ Item {
                                 ToolTip.text: {
                                     if (model.tier === "FREE") {
                                         return qsTr("Free account: Weekly quota only (no 5H limit)");
+                                    }
+                                    if (tierBadge.isUltraBadge) {
+                                        return qsTr("Google AI Ultra (Gemini 4 Neon + Claude 5.5, click to cycle tier)");
                                     }
                                     var baseLbl = model.tier === "PAID_PRO" ? qsTr("Paid Pro") :
                                                   (model.tier === "STUDENT_PRO" ? qsTr("Student Pro") : qsTr("Free Pro"));
@@ -1167,7 +1185,7 @@ Item {
                         // 1. 拖拽手柄图标 (⠿) - 支持真实纵向拖拽排序
                         Item {
                             id: dragHandle
-                            width: 20
+                            width: 18
                             height: parent.height
                             anchors.left: parent.left
                             anchors.verticalCenter: parent.verticalCenter
@@ -1398,8 +1416,8 @@ Item {
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 6
+                            anchors.leftMargin: 6
+                            anchors.rightMargin: 5
                             anchors.topMargin: 2
                             anchors.bottomMargin: 2
                             spacing: 3
@@ -1408,7 +1426,7 @@ Item {
                             RowLayout {
                                 visible: model.has5h
                                 Layout.fillWidth: true
-                                spacing: 4
+                                spacing: 3
 
                                 Rectangle {
                                     width: 20
@@ -1452,7 +1470,7 @@ Item {
                                 }
 
                                 Text {
-                                    Layout.preferredWidth: 30
+                                    Layout.preferredWidth: 28
                                     text: (model.gemini38QuotaW < 0.01) ? "0%" :
                                           accountListView.formatQuotaPct(model.gemini38Quota5h)
                                     font.family: theme.monoFont
@@ -1465,7 +1483,7 @@ Item {
                                 }
 
                                 Text {
-                                    Layout.preferredWidth: 50
+                                    Layout.preferredWidth: 46
                                     text: (model.gemini38QuotaW < 0.01) ? qsTr("用尽") :
                                           ((model.gemini38Reset5h === "待预热" || model.gemini38Reset5h === "满额" || model.gemini38Reset5h === "--" || !model.gemini38Reset5h) ? "4h 59m" :
                                               ((model.gemini38Reset5h === "即将恢复") ? "0s" : model.gemini38Reset5h))
@@ -1483,7 +1501,7 @@ Item {
                             // 下轨: 周度总配额
                             RowLayout {
                                 Layout.fillWidth: true
-                                spacing: 4
+                                spacing: 3
 
                                 Rectangle {
                                     width: 20
@@ -1526,7 +1544,7 @@ Item {
                                 }
 
                                 Text {
-                                    Layout.preferredWidth: 30
+                                    Layout.preferredWidth: 28
                                     text: accountListView.formatQuotaPct(model.gemini38QuotaW)
                                     font.family: theme.monoFont
                                     font.pixelSize: 11
@@ -1537,7 +1555,7 @@ Item {
                                 }
 
                                 Text {
-                                    Layout.preferredWidth: 50
+                                    Layout.preferredWidth: 46
                                     text: (model.gemini38ResetW === "即将恢复") ? "0s" :
                                           ((model.gemini38ResetW === "--" || !model.gemini38ResetW) ? "—" : model.gemini38ResetW)
                                     font.family: theme.monoFont
@@ -1591,8 +1609,8 @@ Item {
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 6
+                            anchors.leftMargin: 6
+                            anchors.rightMargin: 5
                             anchors.topMargin: 2
                             anchors.bottomMargin: 2
                             spacing: 3
@@ -1601,7 +1619,7 @@ Item {
                             RowLayout {
                                 visible: model.has5h
                                 Layout.fillWidth: true
-                                spacing: 4
+                                spacing: 3
 
                                 Rectangle {
                                     width: 20
@@ -1645,7 +1663,7 @@ Item {
                                 }
 
                                 Text {
-                                    Layout.preferredWidth: 30
+                                    Layout.preferredWidth: 28
                                     text: (model.claudeQuotaW < 0.01) ? "0%" :
                                           accountListView.formatQuotaPct(model.claudeQuota5h)
                                     font.family: theme.monoFont
@@ -1658,7 +1676,7 @@ Item {
                                 }
 
                                 Text {
-                                    Layout.preferredWidth: 50
+                                    Layout.preferredWidth: 46
                                     text: (model.claudeQuotaW < 0.01) ? qsTr("用尽") :
                                           ((model.claudeReset5h === "待预热" || model.claudeReset5h === "满额" || model.claudeReset5h === "--" || !model.claudeReset5h) ? "4h 59m" :
                                               ((model.claudeReset5h === "即将恢复") ? "0s" : model.claudeReset5h))
@@ -1676,7 +1694,7 @@ Item {
                             // 下轨: 周度总配额
                             RowLayout {
                                 Layout.fillWidth: true
-                                spacing: 4
+                                spacing: 3
 
                                 Rectangle {
                                     width: 20
@@ -1719,7 +1737,7 @@ Item {
                                 }
 
                                 Text {
-                                    Layout.preferredWidth: 30
+                                    Layout.preferredWidth: 28
                                     text: accountListView.formatQuotaPct(model.claudeQuotaW)
                                     font.family: theme.monoFont
                                     font.pixelSize: 11
@@ -1730,7 +1748,7 @@ Item {
                                 }
 
                                 Text {
-                                    Layout.preferredWidth: 50
+                                    Layout.preferredWidth: 46
                                     text: (model.claudeResetW === "即将恢复") ? "0s" :
                                           ((model.claudeResetW === "--" || !model.claudeResetW) ? "—" : model.claudeResetW)
                                     font.family: theme.monoFont

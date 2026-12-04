@@ -305,16 +305,38 @@ void AccountModel::loadFromDisk() {
             hasNeon = hasReal55 || (explicitVer != QStringLiteral("4.6") && hasValidG4Field);
         }
 
-        // 权威四档来源分类（零硬编码邮箱）：
-        // 1. PAID_PRO    (付费 PRO): 正规付费订阅 PRO（满血 Opus 5.5 呈黄金，仅 4.6 呈青蓝）
-        // 2. STUDENT_PRO (学生 PRO): 学生教育订阅 PRO
-        // 3. FREE_PRO    (免费 PRO): 18个月满血免费 PRO(黄金背景) 或 普通免费 PRO(青蓝背景)
-        // 4. FREE        (FREE):     无 5H，仅周限制
+        const QString paidTierId = a.value(QStringLiteral("paid_tier_id")).toString().trimmed().toLower();
+        const QString paidTierName = a.value(QStringLiteral("paid_tier_name")).toString().trimmed().toLower();
+        const bool isUltra = a.value(QStringLiteral("is_ultra")).toBool(false) ||
+                             paidTierId == QStringLiteral("g1-ultra-tier") ||
+                             paidTierId.contains(QStringLiteral("ultra")) ||
+                             paidTierName.contains(QStringLiteral("ultra"));
+
+        if (isUltra && !isClaudeDisabled) {
+            has5h = true;
+            if (!explicitNo55) {
+                hasNeon = true;
+            }
+        }
+
+        // 权威账号来源分类（只看 Claude 与 5H 实测能力，忽略 paid_tier 与禁用后的旧付费覆写）：
+        // 1. PAID_PRO    (付费 PRO / AI ULTRA): 具备有效 Claude 模型配额
+        // 2. STUDENT_PRO (学生 PRO): 具备 Claude 且显式标记为学生教育订阅 PRO
+        // 3. FREE_PRO    (免费 PRO / 仅 HDY): 无 Claude 但具备 5H 滑动窗口
+        // 4. FREE        (FREE): 无 Claude 且无 5H 滑动窗口
         bool isPaidPro = false;
         bool isStudentPro = false;
         bool isFreePro = false;
 
-        if (overrideTier == QStringLiteral("PAID_PRO")) {
+        if (isClaudeDisabled) {
+            hasNeon = false;
+            if (overrideTier == QStringLiteral("FREE") || !has5h) {
+                has5h = false;
+            } else {
+                isFreePro = true;
+                has5h = true;
+            }
+        } else if (overrideTier == QStringLiteral("PAID_PRO")) {
             isPaidPro = true;
             has5h = true;
             hasNeon = !explicitNo55 && (hasNeon || hasReal55 || (explicitVer != QStringLiteral("4.6")));
@@ -327,6 +349,9 @@ void AccountModel::loadFromDisk() {
         } else if (overrideTier == QStringLiteral("FREE")) {
             has5h = false;
             hasNeon = false;
+        } else if (isUltra) {
+            isPaidPro = true;
+            has5h = true;
         } else if (tierRaw == QStringLiteral("PAID_PRO")) {
             isPaidPro = true;
             has5h = true;
@@ -348,9 +373,10 @@ void AccountModel::loadFromDisk() {
             }
         }
 
+        item.isUltra = isUltra && !isClaudeDisabled && (overrideTier != QStringLiteral("FREE"));
         if (isPaidPro) {
             item.tier = QStringLiteral("PAID_PRO");
-            item.tierDisplay = QStringLiteral("付费 PRO");
+            item.tierDisplay = item.isUltra ? QStringLiteral("20x ULTRA") : QStringLiteral("付费 PRO");
             item.tierRank = 0;
             item.pro = true;
             item.has5h = true;
@@ -729,6 +755,13 @@ bool AccountModel::activeHasNeon() const {
     return false;
 }
 
+bool AccountModel::activeIsUltra() const {
+    for (const auto &a : m_accounts) {
+        if (a.isActive) return a.isUltra;
+    }
+    return false;
+}
+
 QVariant AccountModel::data(const QModelIndex &index, int role) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= m_accounts.size()) {
         return QVariant();
@@ -808,6 +841,8 @@ QVariant AccountModel::data(const QModelIndex &index, int role) const {
         return item.has5h;
     case HasNeonRole:
         return item.hasNeon;
+    case IsUltraRole:
+        return item.isUltra;
     case ClaudeDisabledRole:
         return item.claudeDisabled;
     case HdyOnlyRole:
@@ -854,6 +889,7 @@ QHash<int, QByteArray> AccountModel::roleNames() const {
     roles[TierRankRole] = "tierRank";
     roles[Has5hRole] = "has5h";
     roles[HasNeonRole] = "hasNeon";
+    roles[IsUltraRole] = "isUltra";
     roles[ClaudeDisabledRole] = "claudeDisabled";
     roles[HdyOnlyRole] = "hdyOnly";
     roles[IdRole] = "id";
@@ -896,6 +932,7 @@ QVariantMap AccountModel::getAccount(int row) const {
     map[QStringLiteral("tierDisplay")] = item.tierDisplay;
     map[QStringLiteral("tierRank")] = item.tierRank;
     map[QStringLiteral("has5h")] = item.has5h;
+    map[QStringLiteral("isUltra")] = item.isUltra;
     map[QStringLiteral("claudeDisabled")] = item.claudeDisabled;
     map[QStringLiteral("hdyOnly")] = item.hdyOnly;
     return map;
@@ -1143,6 +1180,7 @@ bool AccountFilterProxyModel::filterAcceptsRow(int sourceRow, const QModelIndex 
         if ((lowerFilter == QStringLiteral("paid") || lowerFilter == QStringLiteral("付费")) && tier == QStringLiteral("PAID_PRO")) return true;
         if ((lowerFilter == QStringLiteral("student") || lowerFilter == QStringLiteral("学生")) && tier == QStringLiteral("STUDENT_PRO")) return true;
         if ((lowerFilter == QStringLiteral("neon") || lowerFilter == QStringLiteral("黄金")) && sourceModel()->data(idx, AccountModel::HasNeonRole).toBool()) return true;
+        if (lowerFilter == QStringLiteral("ultra") && sourceModel()->data(idx, AccountModel::IsUltraRole).toBool()) return true;
         if ((lowerFilter == QStringLiteral("pro")) && (tier == QStringLiteral("PAID_PRO") || tier == QStringLiteral("STUDENT_PRO") || tier == QStringLiteral("FREE_PRO"))) return true;
 
         return false;

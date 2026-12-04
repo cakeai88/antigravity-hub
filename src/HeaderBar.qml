@@ -38,9 +38,14 @@ Rectangle {
                                                  (backend ? backend.activeEmail : "")
 
     // Modal guard & dismissal for Main.qml
-    readonly property bool isModalOpen: addAccountDialog.visible
+    readonly property bool isModalOpen: addAccountDialog.visible || (rotationCombo.popup && rotationCombo.popup.visible)
     function closeModals() {
         if (addAccountDialog.visible) addAccountDialog.close();
+        if (rotationCombo.popup && rotationCombo.popup.visible) rotationCombo.popup.close();
+    }
+    function openAddAccountDialog() {
+        headerBarRoot.openAddAccount();
+        addAccountDialog.open();
     }
 
     AddAccountDialog {
@@ -50,9 +55,9 @@ Rectangle {
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: 10
-        anchors.rightMargin: 10
-        spacing: 6
+        anchors.leftMargin: 8
+        anchors.rightMargin: 8
+        spacing: 5
 
         // =====================================================================
         // LEFT GROUP: Logo + Title + ACTIVE Account Badge + Version Tag
@@ -63,9 +68,9 @@ Rectangle {
             id: logoIcon
             source: "qrc:/assets/logo.svg"
             color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#0F172A"
-            width: 22
-            height: 22
-            sourceSize: Qt.size(22, 22)
+            width: 20
+            height: 20
+            sourceSize: Qt.size(20, 20)
             Layout.alignment: Qt.AlignVCenter
 
             MouseArea {
@@ -86,143 +91,16 @@ Rectangle {
             text: qsTr("Antigravity Hub")
             font.family: theme.uiFont
             font.weight: Font.DemiBold
-            font.pixelSize: 14
+            font.pixelSize: 13
             renderType: Text.NativeRendering
             color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#dfede5"
             Layout.alignment: Qt.AlignVCenter
         }
 
-        // 3. Current ACTIVE Account Highlight Badge (Static, no blinking animation)
-        Rectangle {
-            id: activeBadge
-            height: 26
-            implicitWidth: activeContentRow.implicitWidth + 12
-            radius: 0
-            Layout.alignment: Qt.AlignVCenter
-
-            readonly property color lockColor: (theme && theme.mode === "light") ? "#D97706" : "#F59E0B"
-            readonly property color activeColor: (theme && theme.accent) ? theme.accent : "#7daea3"
-
-            // Adaptive coloring: warm amber for manual lock, crisp accent for active
-            color: (backend && backend.isManualLocked) ?
-                   Qt.alpha(lockColor, 0.15) :
-                   Qt.alpha(activeColor, 0.15)
-            border.color: (backend && backend.isManualLocked) ? lockColor : activeColor
-            border.width: 1
-
-            RowLayout {
-                id: activeContentRow
-                anchors.centerIn: parent
-                spacing: 5
-
-                // Static Solid Indicator Dot (No blinking/breathing)
-                Rectangle {
-                    id: breathingDot
-                    width: 6
-                    height: 6
-                    radius: 0
-                    color: (backend && backend.isManualLocked) ? activeBadge.lockColor : activeBadge.activeColor
-                }
-
-                // Badge Status Tag
-                Text {
-                    text: {
-                        if (backend && backend.isManualLocked) {
-                            var mins = Math.ceil(backend.manualLockRemaining / 60);
-                            return qsTr("🔒 %1m").arg(mins > 0 ? mins : 1);
-                        }
-                        if (headerBarRoot.currentActiveEmail && headerBarRoot.currentActiveEmail.length > 0) {
-                            return qsTr("ACTIVE");
-                        }
-                        return qsTr("Not Active");
-                    }
-                    font.weight: Font.DemiBold
-                    font.pixelSize: 11
-                    renderType: Text.NativeRendering
-                    color: (backend && backend.isManualLocked) ?
-                           activeBadge.lockColor :
-                           ((theme && theme.accentText) ? theme.accentText : activeBadge.activeColor)
-                }
-
-                // Active Account Handle (Masked if masking enabled)
-                Text {
-                    text: {
-                        var isM = (accountModel && accountModel.isMasked);
-                        var rawEmail = headerBarRoot.currentActiveEmail;
-                        if (!rawEmail || rawEmail.length === 0) return qsTr("None");
-                        var atIdx = rawEmail.indexOf('@');
-                        var uname = (atIdx > 0) ? rawEmail.substring(0, atIdx) : rawEmail;
-                        if (isM && accountModel) {
-                            return accountModel.maskName(uname);
-                        }
-                        return uname;
-                    }
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
-                    font.family: theme.monoFont
-                    renderType: Text.NativeRendering
-                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
-                    elide: Text.ElideRight
-                    Layout.maximumWidth: 96
-                }
-
-                // Active Account Tier Micro-Badge (Paid Pro / Student Pro / Free Pro / Free; Gemini 4 Neon = Gold)
-                Rectangle {
-                    id: activeTierPill
-                    readonly property string tierCode: (accountModel && accountModel.activeTier) ? accountModel.activeTier : ""
-                    readonly property bool isGoldNeon: Boolean(accountModel && accountModel.activeHasNeon)
-                    readonly property bool isProTier: tierCode === "PAID_PRO" || tierCode === "FREE_PRO" || tierCode === "STUDENT_PRO"
-                    visible: tierCode.length > 0
-                    height: 16
-                    implicitWidth: activeTierText.implicitWidth + 8
-                    radius: 0
-                    color: (isGoldNeon && tierCode !== "FREE") ? ((theme && theme.mode === "light") ? "#FEF3C7" : Qt.alpha("#F59E0B", 0.22)) :
-                           (isProTier ? ((theme && theme.mode === "light") ? "#E0F2FE" : Qt.alpha("#06B6D4", 0.20)) :
-                           ((theme && theme.mode === "light") ? "#F3F4F6" : Qt.alpha("#9CA3AF", 0.14)))
-                    border.width: 1
-                    border.color: (isGoldNeon && tierCode !== "FREE") ? ((theme && theme.mode === "light") ? "#D97706" : "#F59E0B") :
-                                  (isProTier ? ((theme && theme.mode === "light") ? "#0284C7" : "#22D3EE") :
-                                  ((theme && theme.mode === "light") ? "#9CA3AF" : "#6B7280"))
-
-                    Text {
-                        id: activeTierText
-                        anchors.centerIn: parent
-                        text: activeTierPill.tierCode === "PAID_PRO" ? qsTr("Paid Pro") :
-                              (activeTierPill.tierCode === "STUDENT_PRO" ? qsTr("Student Pro") :
-                              (activeTierPill.tierCode === "FREE_PRO" ? qsTr("Free Pro") : qsTr("Free")))
-                        font.family: theme.monoFont
-                        font.pixelSize: 9
-                        font.weight: Font.Bold
-                        renderType: Text.NativeRendering
-                        color: (activeTierPill.isGoldNeon && activeTierPill.tierCode !== "FREE") ? ((theme && theme.mode === "light") ? "#B45309" : "#FBBF24") :
-                               (activeTierPill.isProTier ? ((theme && theme.mode === "light") ? "#0369A1" : "#67E8F9") :
-                               ((theme && theme.mode === "light") ? "#4B5563" : "#D1D5DB"))
-                    }
-                }
-            }
-
-            MouseArea {
-                anchors.fill: parent
-                cursorShape: (backend && backend.isManualLocked) ? Qt.PointingHandCursor : Qt.ArrowCursor
-                hoverEnabled: true
-                ToolTip.visible: containsMouse
-                ToolTip.text: {
-                    if (backend && backend.isManualLocked) {
-                        return qsTr("Unlock Protection");
-                    }
-                    return qsTr("Current active account") + (headerBarRoot.currentActiveEmail ? (": " + headerBarRoot.currentActiveEmail) : "");
-                }
-                onClicked: {
-                    if (backend && backend.isManualLocked) {
-                        backend.unlockManualOverride();
-                    }
-                }
-            }
-        }
-
-        // 4. Semantic Version Tag
+        // 3. Semantic Version Tag
         Rectangle {
             id: versionBadge
+            objectName: "versionBadge"
             height: 22
             implicitWidth: verText.implicitWidth + 10
             radius: 0
@@ -234,11 +112,49 @@ Rectangle {
             Text {
                 id: verText
                 anchors.centerIn: parent
-                text: qsTr("v%1").arg(Qt.application.version || "4.2.0")
+                text: qsTr("v%1").arg(Qt.application.version || "4.7.0")
                 font.family: theme.monoFont
                 font.pixelSize: 11
                 renderType: Text.NativeRendering
                 color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#64887b"
+            }
+        }
+
+        // 仅在人工保护锁定时显示极简解锁胶囊，日常完全隐藏不占空间
+        Rectangle {
+            id: manualLockPill
+            visible: Boolean(backend && backend.isManualLocked)
+            height: 22
+            implicitWidth: lockPillText.implicitWidth + 10
+            radius: 0
+            Layout.alignment: Qt.AlignVCenter
+            color: Qt.alpha((theme && theme.mode === "light") ? "#D97706" : "#F59E0B", 0.16)
+            border.color: (theme && theme.mode === "light") ? "#D97706" : "#F59E0B"
+            border.width: 1
+
+            Text {
+                id: lockPillText
+                anchors.centerIn: parent
+                text: {
+                    var mins = (backend && backend.manualLockRemaining > 0) ? Math.ceil(backend.manualLockRemaining / 60) : 1;
+                    return qsTr("🔒 %1m").arg(mins);
+                }
+                font.family: theme.monoFont
+                font.pixelSize: 10
+                font.weight: Font.DemiBold
+                renderType: Text.NativeRendering
+                color: (theme && theme.mode === "light") ? "#B45309" : "#FBBF24"
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                hoverEnabled: true
+                ToolTip.visible: containsMouse
+                ToolTip.text: qsTr("Unlock Protection")
+                onClicked: {
+                    if (backend) backend.unlockManualOverride();
+                }
             }
         }
 
@@ -248,14 +164,15 @@ Rectangle {
         }
 
         // =====================================================================
-        // RIGHT GROUP: 5 Compact Action Capsules (Add Account, Refresh, Mask, Settings, Rotation)
+        // RIGHT GROUP: Compact Action Controls (Add, Refresh, Mask, Settings, Rotation Dropdown)
         // =====================================================================
 
-        // 0. Add Account Capsule (+ 添加账户)
+        // 0. Add Account Capsule (添加)
         Rectangle {
             id: addAccountCapsule
+            objectName: "addAccountCapsule"
             height: 28
-            implicitWidth: addAccountRow.implicitWidth + 12
+            implicitWidth: addAccountLabel.implicitWidth + 10
             radius: 0
             Layout.alignment: Qt.AlignVCenter
 
@@ -265,20 +182,16 @@ Rectangle {
             border.color: (theme && theme.accent) ? theme.accent : "#7daea3"
             border.width: 1
 
-            RowLayout {
-                id: addAccountRow
+            Text {
+                id: addAccountLabel
+                objectName: "addAccountLabel"
                 anchors.centerIn: parent
-                spacing: 4
-
-                Text {
-                    id: addAccountLabel
-                    text: qsTr("+ Add Account")
-                    font.family: theme.uiFont
-                    font.pixelSize: 12
-                    font.weight: Font.DemiBold
-                    renderType: Text.NativeRendering
-                    color: (theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#FFFFFF")
-                }
+                text: qsTr("Add")
+                font.family: theme.uiFont
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+                renderType: Text.NativeRendering
+                color: (theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#FFFFFF")
             }
 
             MouseArea {
@@ -288,10 +201,7 @@ Rectangle {
                 hoverEnabled: true
                 ToolTip.visible: containsMouse
                 ToolTip.text: qsTr("Import accounts or sync from keychain")
-                onClicked: {
-                    headerBarRoot.openAddAccount();
-                    addAccountDialog.open();
-                }
+                onClicked: headerBarRoot.openAddAccountDialog()
             }
         }
 
@@ -301,7 +211,7 @@ Rectangle {
             property bool pendingRefresh: false
             readonly property bool isRefreshing: pendingRefresh && backend && backend.busy
             height: 28
-            implicitWidth: refreshText.implicitWidth + 12
+            implicitWidth: refreshText.implicitWidth + 10
             radius: 0
             Layout.alignment: Qt.AlignVCenter
 
@@ -354,7 +264,7 @@ Rectangle {
         Rectangle {
             id: maskCapsule
             height: 28
-            implicitWidth: maskText.implicitWidth + 12
+            implicitWidth: maskText.implicitWidth + 10
             radius: 0
             Layout.alignment: Qt.AlignVCenter
 
@@ -396,7 +306,7 @@ Rectangle {
         Rectangle {
             id: settingsCapsule
             height: 28
-            implicitWidth: settText.implicitWidth + 12
+            implicitWidth: settText.implicitWidth + 10
             radius: 0
             Layout.alignment: Qt.AlignVCenter
 
@@ -430,85 +340,174 @@ Rectangle {
             }
         }
 
-        // 3. Gemini Rotation Mode Capsule (3-state: Global Gemini -> Paid Pro Only -> Off)
-        Rectangle {
-            id: rotationCapsule
-            height: 28
-            implicitWidth: geminiText.implicitWidth + 12
-            radius: 0
+        // 3. Auto-Rotation Mode Dropdown Selector (Global Gemini / Paid Pro Only / Opus 5.5 / All Pro / Free Only / Off)
+        ComboBox {
+            id: rotationCombo
+            objectName: "rotationCombo"
+            Layout.preferredHeight: 28
+            Layout.preferredWidth: 124
             Layout.alignment: Qt.AlignVCenter
+            textRole: "label"
+            valueRole: "key"
 
             property string currentMode: backend ? backend.rotationMode : "gemini"
 
-            color: {
-                if (rotMouse.containsMouse) return (theme && theme.surface3) ? theme.surface3 : "#3c3836";
-                if (currentMode === "paid_pro") return (theme && theme.mode === "light") ? "#FEF3C7" : Qt.alpha("#F59E0B", 0.15);
-                if (currentMode === "opus_55") return (theme && theme.mode === "light") ? "#FFE4E6" : Qt.alpha("#FB7185", 0.16);
-                if (currentMode === "all_pro") return (theme && theme.mode === "light") ? "#EDE9FE" : Qt.alpha("#A78BFA", 0.16);
-                if (currentMode === "free_only") return (theme && theme.mode === "light") ? "#E0F2FE" : Qt.alpha("#38BDF8", 0.16);
-                return (theme && theme.surface2) ? theme.surface2 : "#1c1c1c";
-            }
-            border.color: {
-                if (currentMode === "gemini") return (theme && theme.accent) ? theme.accent : "#7daea3";
-                if (currentMode === "paid_pro") return (theme && theme.mode === "light") ? "#D97706" : "#F59E0B";
-                if (currentMode === "opus_55") return (theme && theme.mode === "light") ? "#E11D48" : "#FB7185";
-                if (currentMode === "all_pro") return (theme && theme.mode === "light") ? "#7C3AED" : "#A78BFA";
-                if (currentMode === "free_only") return (theme && theme.mode === "light") ? "#0284C7" : "#38BDF8";
-                return (theme && theme.controlBorder) ? theme.controlBorder : "#3dffffff";
-            }
-            border.width: 1
+            model: [
+                { key: "gemini", label: qsTr("Global Gemini"), accentCol: (theme && theme.accent) ? theme.accent : "#7daea3" },
+                { key: "ultra_only", label: qsTr("Ultra Only"), accentCol: (theme && theme.mode === "light") ? "#B45309" : "#FDE047" },
+                { key: "paid_pro", label: qsTr("Paid Pro Only"), accentCol: (theme && theme.mode === "light") ? "#D97706" : "#F59E0B" },
+                { key: "opus_55", label: qsTr("Opus 5.5"), accentCol: (theme && theme.mode === "light") ? "#E11D48" : "#FB7185" },
+                { key: "all_pro", label: qsTr("All Pro"), accentCol: (theme && theme.mode === "light") ? "#7C3AED" : "#A78BFA" },
+                { key: "free_only", label: qsTr("Free Only"), accentCol: (theme && theme.mode === "light") ? "#0284C7" : "#38BDF8" },
+                { key: "off", label: qsTr("Off"), accentCol: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#9CA3AF" }
+            ]
 
-            Text {
-                id: geminiText
-                anchors.centerIn: parent
-                text: {
-                    if (rotationCapsule.currentMode === "gemini") return qsTr("Global Gemini");
-                    if (rotationCapsule.currentMode === "paid_pro") return qsTr("Paid Pro Only");
-                    if (rotationCapsule.currentMode === "opus_55") return qsTr("Opus 5.5");
-                    if (rotationCapsule.currentMode === "all_pro") return qsTr("All Pro");
-                    if (rotationCapsule.currentMode === "free_only") return qsTr("Free Only");
-                    return qsTr("Off");
+            currentIndex: {
+                for (var i = 0; i < model.length; ++i) {
+                    if (model[i].key === currentMode) return i;
                 }
+                return 0;
+            }
+
+            onActivated: function(idx) {
+                if (backend && idx >= 0 && idx < model.length) {
+                    if (typeof backend.setRotationMode === "function") {
+                        backend.setRotationMode(model[idx].key);
+                    } else {
+                        backend.toggleRotation();
+                    }
+                }
+            }
+
+            ToolTip.visible: hovered && !(popup && popup.visible)
+            ToolTip.text: qsTr("Select auto-rotation mode")
+
+            indicator: Text {
+                x: rotationCombo.width - width - 8
+                y: rotationCombo.topPadding + (rotationCombo.availableHeight - height) / 2
+                text: "▼"
+                font.pixelSize: 8
+                color: {
+                    if (rotationCombo.currentMode === "ultra_only") return (theme && theme.mode === "light") ? "#78350F" : "#FDE047";
+                    if (rotationCombo.currentMode === "paid_pro") return (theme && theme.mode === "light") ? "#B45309" : "#FBBF24";
+                    if (rotationCombo.currentMode === "opus_55") return (theme && theme.mode === "light") ? "#BE123C" : "#FDA4AF";
+                    if (rotationCombo.currentMode === "all_pro") return (theme && theme.mode === "light") ? "#6D28D9" : "#C4B5FD";
+                    if (rotationCombo.currentMode === "free_only") return (theme && theme.mode === "light") ? "#0369A1" : "#7DD3FC";
+                    if (rotationCombo.currentMode === "gemini") return (theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#FFFFFF");
+                    return (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#9CA3AF";
+                }
+            }
+
+            background: Rectangle {
+                radius: 0
+                border.width: 1
+                color: {
+                    if (rotationCombo.hovered) return (theme && theme.surface3) ? theme.surface3 : "#3c3836";
+                    if (rotationCombo.currentMode === "ultra_only") return (theme && theme.mode === "light") ? "#FEF08A" : Qt.alpha("#FACC15", 0.22);
+                    if (rotationCombo.currentMode === "paid_pro") return (theme && theme.mode === "light") ? "#FEF3C7" : Qt.alpha("#F59E0B", 0.15);
+                    if (rotationCombo.currentMode === "opus_55") return (theme && theme.mode === "light") ? "#FFE4E6" : Qt.alpha("#FB7185", 0.16);
+                    if (rotationCombo.currentMode === "all_pro") return (theme && theme.mode === "light") ? "#EDE9FE" : Qt.alpha("#A78BFA", 0.16);
+                    if (rotationCombo.currentMode === "free_only") return (theme && theme.mode === "light") ? "#E0F2FE" : Qt.alpha("#38BDF8", 0.16);
+                    return (theme && theme.surface2) ? theme.surface2 : "#1c1c1c";
+                }
+                border.color: {
+                    if (rotationCombo.currentMode === "gemini") return (theme && theme.accent) ? theme.accent : "#7daea3";
+                    if (rotationCombo.currentMode === "ultra_only") return (theme && theme.mode === "light") ? "#B45309" : "#FDE047";
+                    if (rotationCombo.currentMode === "paid_pro") return (theme && theme.mode === "light") ? "#D97706" : "#F59E0B";
+                    if (rotationCombo.currentMode === "opus_55") return (theme && theme.mode === "light") ? "#E11D48" : "#FB7185";
+                    if (rotationCombo.currentMode === "all_pro") return (theme && theme.mode === "light") ? "#7C3AED" : "#A78BFA";
+                    if (rotationCombo.currentMode === "free_only") return (theme && theme.mode === "light") ? "#0284C7" : "#38BDF8";
+                    return (theme && theme.controlBorder) ? theme.controlBorder : "#3dffffff";
+                }
+            }
+
+            contentItem: Text {
+                leftPadding: 8
+                rightPadding: 20
+                text: rotationCombo.displayText
                 font.family: theme.uiFont
                 font.pixelSize: 12
                 font.weight: Font.DemiBold
                 renderType: Text.NativeRendering
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
                 color: {
-                    if (rotationCapsule.currentMode === "gemini") {
+                    if (rotationCombo.currentMode === "gemini") {
                         return (theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#FFFFFF");
                     }
-                    if (rotationCapsule.currentMode === "paid_pro") {
+                    if (rotationCombo.currentMode === "ultra_only") {
+                        return (theme && theme.mode === "light") ? "#78350F" : "#FDE047";
+                    }
+                    if (rotationCombo.currentMode === "paid_pro") {
                         return (theme && theme.mode === "light") ? "#B45309" : "#FBBF24";
                     }
-                    if (rotationCapsule.currentMode === "opus_55") {
+                    if (rotationCombo.currentMode === "opus_55") {
                         return (theme && theme.mode === "light") ? "#BE123C" : "#FDA4AF";
                     }
-                    if (rotationCapsule.currentMode === "all_pro") {
+                    if (rotationCombo.currentMode === "all_pro") {
                         return (theme && theme.mode === "light") ? "#6D28D9" : "#C4B5FD";
                     }
-                    if (rotationCapsule.currentMode === "free_only") {
+                    if (rotationCombo.currentMode === "free_only") {
                         return (theme && theme.mode === "light") ? "#0369A1" : "#7DD3FC";
                     }
                     return (theme && theme.text1) ? theme.text1 : "#FFFFFF";
                 }
             }
 
-            MouseArea {
-                id: rotMouse
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                hoverEnabled: true
-                ToolTip.visible: containsMouse
-                ToolTip.text: {
-                    if (rotationCapsule.currentMode === "gemini") return qsTr("Auto-rotation: Global Gemini (all accounts, click for Paid Pro only)");
-                    if (rotationCapsule.currentMode === "paid_pro") return qsTr("Auto-rotation: Paid Pro Only (click for Opus 5.5)");
-                    if (rotationCapsule.currentMode === "opus_55") return qsTr("Auto-rotation: Opus 5.5 (Claude bucket + earliest weekly reset, click for All Pro)");
-                    if (rotationCapsule.currentMode === "all_pro") return qsTr("Auto-rotation: All Pro (click for Free Only)");
-                    if (rotationCapsule.currentMode === "free_only") return qsTr("Auto-rotation: Free Only (click to turn off)");
-                    return qsTr("Auto-rotation: Off (click to enable Global Gemini)");
+            delegate: ItemDelegate {
+                width: rotationCombo.width
+                height: 28
+                highlighted: rotationCombo.highlightedIndex === index
+                contentItem: RowLayout {
+                    spacing: 6
+                    Rectangle {
+                        width: 5
+                        height: 5
+                        radius: 0
+                        color: modelData.accentCol
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: modelData.label
+                        font.family: theme.uiFont
+                        font.pixelSize: 11
+                        font.bold: rotationCombo.currentIndex === index
+                        renderType: Text.NativeRendering
+                        verticalAlignment: Text.AlignVCenter
+                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
+                    }
+                }
+                background: Rectangle {
+                    color: highlighted ?
+                           ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#264f78") :
+                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26")
+                    radius: 0
                 }
                 onClicked: {
-                    if (backend) backend.toggleRotation();
+                    rotationCombo.currentIndex = index;
+                    rotationCombo.activated(index);
+                    rotationCombo.popup.close();
+                }
+            }
+
+            popup: Popup {
+                y: rotationCombo.height + 2
+                width: Math.max(rotationCombo.width, 136)
+                implicitHeight: Math.min(220, contentItem.contentHeight + 4)
+                padding: 2
+                contentItem: ListView {
+                    clip: true
+                    implicitHeight: contentHeight
+                    model: rotationCombo.delegateModel
+                    currentIndex: rotationCombo.highlightedIndex
+                    highlightMoveDuration: 0
+                    boundsBehavior: Flickable.StopAtBounds
+                }
+                background: Rectangle {
+                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26"
+                    border.color: (theme && theme.accent) ? theme.accent : "#7daea3"
+                    border.width: 1
+                    radius: 0
                 }
             }
         }

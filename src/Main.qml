@@ -7,16 +7,21 @@ import QtQuick.Window 2.15
 ApplicationWindow {
     id: appWindow
     visible: true
-    // 对齐 omarchy-control 窗口几何范式：仅声明首选初始尺寸与最小下限，绝不设置最大宽高上限，
-    // 确保在 Hyprland 滚动窗口（scrolling）、平铺（dwindle）与浮动（floating）三种工作区均可原生参与排版、拉伸与层级调度。
-    readonly property int contentWidth: 696
+    // 默认最窄固定宽度方案（禁止水平手动拉伸），纵向仍保持自适应高度与滚条支持
+    readonly property int contentWidth: 616
     readonly property int baseChromeHeight: 184
     readonly property int rowHeightPx: 42
     readonly property int fixedVisibleRows: 15
     readonly property int fixedWindowHeight: baseChromeHeight + fixedVisibleRows * rowHeightPx
 
-    minimumWidth: 720
+    minimumWidth: 640
+    maximumWidth: 640
     width: minimumWidth
+    onWidthChanged: {
+        if (width !== minimumWidth) {
+            width = minimumWidth;
+        }
+    }
     minimumHeight: 460
     height: fixedWindowHeight
     title: qsTr("Antigravity Hub")
@@ -239,6 +244,12 @@ ApplicationWindow {
         SettingsDialog {
             id: settingsDialog
             objectName: "settingsDialog"
+            onAddAccountRequested: {
+                settingsDialog.close();
+                if (headerBar && typeof headerBar.openAddAccountDialog === "function") {
+                    headerBar.openAddAccountDialog();
+                }
+            }
         }
 
         // Shortcut Help Overlay

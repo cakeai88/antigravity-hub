@@ -22,6 +22,7 @@ Dialog {
     rightPadding: 0
 
     signal settingsSaved(var settings)
+    signal addAccountRequested()
 
     property string initialThemeMode: "system"
     property string initialLang: "system"
@@ -882,6 +883,28 @@ Dialog {
                 anchors.leftMargin: 16
                 anchors.rightMargin: 16
                 spacing: 12
+
+                Button {
+                    text: qsTr("+ Add Account")
+                    Layout.preferredHeight: 32
+                    Layout.minimumWidth: 96
+                    flat: true
+                    background: Rectangle {
+                        color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#0fffffff") : Qt.alpha((theme && theme.accent) ? theme.accent : "#7daea3", 0.14)
+                        radius: 0
+                        border.color: (theme && theme.accent) ? theme.accent : "#7daea3"
+                        border.width: 1
+                    }
+                    contentItem: Text {
+                        text: parent.text
+                        color: (theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#FFFFFF")
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    onClicked: root.addAccountRequested()
+                }
 
                 Item { Layout.fillWidth: true }
 

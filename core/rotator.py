@@ -184,6 +184,61 @@ def _has_explicit_no_opus55(acc: Dict[str, Any]) -> bool:
     return ver in ("4.6", "hdy", "disabled")
 
 
+ROTATION_MODES = ("gemini", "ultra_only", "paid_pro", "opus_55", "all_pro", "free_only", "off")
+_MODE_TO_POLICY = {
+    "gemini": "gemini_first",
+    "ultra_only": "ultra_only",
+    "paid_pro": "paid_pro_only",
+    "opus_55": "opus_55_only",
+    "all_pro": "all_pro_only",
+    "free_only": "free_only",
+    "off": "gemini_first",
+}
+_POLICY_TO_MODE = {
+    "ultra_only": "ultra_only",
+    "paid_pro_only": "paid_pro",
+    "opus_55_only": "opus_55",
+    "all_pro_only": "all_pro",
+    "free_only": "free_only",
+}
+
+
+def normalize_rotation_mode(
+    mode: Any = "",
+    enabled: Optional[bool] = True,
+    policy: Any = "",
+) -> Tuple[str, str]:
+    """统一归一化七态自动轮换模式与策略名。"""
+    raw_mode = str(mode or "").strip().lower()
+    if raw_mode in ROTATION_MODES:
+        norm_mode = raw_mode
+    elif enabled is False:
+        norm_mode = "off"
+    else:
+        norm_mode = _POLICY_TO_MODE.get(str(policy or "").strip().lower(), "gemini")
+    return norm_mode, _MODE_TO_POLICY.get(norm_mode, "gemini_first")
+
+
+def _is_ultra_account(acc: Dict[str, Any]) -> bool:
+    """判断账号是否为 Google AI Ultra 账号（且必须具备 Claude 权限，禁用 Claude 时降回免费系）。"""
+    if not isinstance(acc, dict):
+        return False
+    if _has_explicit_no_opus55(acc):
+        return False
+    override = str(acc.get("tier_override") or "").strip().upper()
+    tier = str(acc.get("tier") or "").strip().upper()
+    if override == "FREE" or tier == "FREE":
+        return False
+    paid_id = str(acc.get("paid_tier_id") or "").strip().lower()
+    paid_name = str(acc.get("paid_tier_name") or acc.get("paid_tier") or "").strip().lower()
+    return bool(
+        acc.get("is_ultra") is True
+        or paid_id == "g1-ultra-tier"
+        or "ultra" in paid_id
+        or "ultra" in paid_name
+    )
+
+
 def _is_paid_pro_account(acc: Dict[str, Any]) -> bool:
     """判断账号是否为黄金满血 PRO 账号（能用 Opus/Sonnet 5.5：涵盖满血付费 PRO、学生 PRO、满血免费 PRO；明确仅 4.6 或仅 HDY 的账号排除）"""
     if not isinstance(acc, dict):
@@ -225,11 +280,25 @@ def _is_free_tier_account(acc: Dict[str, Any]) -> bool:
 
 
 def _is_any_pro_account(acc: Dict[str, Any]) -> bool:
-    """判断账号是否为任意 PRO 账号（涵盖全部黄金满血 PRO 与普通免费 PRO，严格排除纯 FREE 账号）"""
+    """判断账号是否为任意 PRO 账号（涵盖全部黄金满血 PRO 与普通/免费 PRO，严格排除纯 FREE 账号）"""
     if not isinstance(acc, dict):
         return False
     if _is_paid_pro_account(acc):
         return True
+    raw_has_5h = acc.get("has_5h")
+    if isinstance(raw_has_5h, bool):
+        has_5h = raw_has_5h
+    else:
+        g_q5h = (acc.get("gemini") or {}).get("quota_5h")
+        c_q5h = (acc.get("claude") or {}).get("quota_5h")
+        has_5h = (g_q5h is not None) or (c_q5h is not None)
+    c_ver = str(acc.get("claude_version") or "").strip().lower()
+    no_claude = bool(acc.get("claude_disabled") or acc.get("hdy_only") or c_ver in ("hdy", "disabled"))
+    if no_claude:
+        override = str(acc.get("tier_override") or "").strip().upper()
+        if override == "FREE":
+            return False
+        return bool(has_5h)
     override = str(acc.get("tier_override") or "").strip().upper()
     if override == "FREE":
         return False
@@ -240,12 +309,7 @@ def _is_any_pro_account(acc: Dict[str, Any]) -> bool:
         return True
     if tier == "FREE":
         return False
-    raw_has_5h = acc.get("has_5h")
-    if isinstance(raw_has_5h, bool):
-        return raw_has_5h
-    g_q5h = (acc.get("gemini") or {}).get("quota_5h")
-    c_q5h = (acc.get("claude") or {}).get("quota_5h")
-    return (g_q5h is not None) or (c_q5h is not None)
+    return has_5h
 
 
 class AntigravityQuotaRotator:
@@ -267,7 +331,7 @@ class AntigravityQuotaRotator:
         self.log_watcher = PassiveLog429Watcher()
 
     def _load_runtime_settings(self) -> Tuple[str, float, str]:
-        """读取轮换模式 (gemini | paid_pro | opus_55 | all_pro | free_only | off)、对应桶告急阈值与自动选号策略"""
+        """读取轮换模式 (gemini | ultra_only | paid_pro | opus_55 | all_pro | free_only | off)、对应桶告急阈值与自动选号策略"""
         rot_mode = "gemini"
         rot_cfg_path = os.path.join(self.data_dir, "auto_rotation_config.json")
         if os.path.isfile(rot_cfg_path):
@@ -275,22 +339,11 @@ class AntigravityQuotaRotator:
                 with open(rot_cfg_path, "r", encoding="utf-8") as f:
                     raw_rot = json.load(f)
                 if isinstance(raw_rot, dict):
-                    m = str(raw_rot.get("mode") or "").strip().lower()
-                    if m in ("gemini", "paid_pro", "opus_55", "all_pro", "free_only", "off"):
-                        rot_mode = m
-                    elif not raw_rot.get("enabled", True):
-                        rot_mode = "off"
-                    elif raw_rot.get("policy") == "paid_pro_only":
-                        rot_mode = "paid_pro"
-                    elif raw_rot.get("policy") == "opus_55_only":
-                        rot_mode = "opus_55"
-                    elif raw_rot.get("policy") == "all_pro_only":
-                        rot_mode = "all_pro"
-                    elif raw_rot.get("policy") == "free_only":
-                        rot_mode = "free_only"
-                    else:
-                        # 历史遗留 'claude' 等模式平滑回退至默认全局 Gemini 轮转
-                        rot_mode = "gemini"
+                    rot_mode, _ = normalize_rotation_mode(
+                        mode=raw_rot.get("mode"),
+                        enabled=raw_rot.get("enabled", True),
+                        policy=raw_rot.get("policy"),
+                    )
             except Exception as ex:
                 logger.debug(f"读取 auto_rotation_config.json 异常: {ex}")
 
@@ -388,6 +441,7 @@ class AntigravityQuotaRotator:
             self.depletion_threshold if depletion_thresh is None else depletion_thresh,
             0.0,
         )
+        ultra_only = (rot_mode == "ultra_only")
         paid_pro_only = (rot_mode == "paid_pro")
         opus_55_only = (rot_mode == "opus_55")
         all_pro_only = (rot_mode == "all_pro")
@@ -396,6 +450,9 @@ class AntigravityQuotaRotator:
         candidates: List[Dict[str, Any]] = []
         for email, acc in accounts.items():
             if not isinstance(acc, dict) or email == current_email:
+                continue
+
+            if ultra_only and not _is_ultra_account(acc):
                 continue
 
             if (paid_pro_only or opus_55_only) and not _is_paid_pro_account(acc):
@@ -720,10 +777,18 @@ class AntigravityQuotaRotator:
         else:
             is_depleted = is_truly_exhausted or (check_5h < depletion_thresh)
 
+        tier_mismatch_ultra_only = (rot_mode == "ultra_only" and not _is_ultra_account(active_acc))
         tier_mismatch_free_only = (rot_mode == "free_only" and _is_paid_pro_account(active_acc))
         tier_mismatch_all_pro = (rot_mode == "all_pro" and not _is_any_pro_account(active_acc))
         tier_mismatch_paid_pro = (rot_mode in ("paid_pro", "opus_55") and not _is_paid_pro_account(active_acc))
-        if not is_depleted and not active_acc.get("validation_blocked") and not tier_mismatch_free_only and not tier_mismatch_all_pro and not tier_mismatch_paid_pro:
+        if (
+            not is_depleted
+            and not active_acc.get("validation_blocked")
+            and not tier_mismatch_ultra_only
+            and not tier_mismatch_free_only
+            and not tier_mismatch_all_pro
+            and not tier_mismatch_paid_pro
+        ):
             return False
 
         # 3. 检查人工干预保护锁：若配额尚未彻底枯竭且人工锁针对当前账号仍有效，暂缓切号；彻底耗尽 (<=0.0001) 时强制接管轮换
@@ -735,7 +800,11 @@ class AntigravityQuotaRotator:
             logger.info(f"🔒 [人工保护锁生效中] 锁定账号: {locked_email or active_email}，剩余时长: {remaining_sec}s，暂缓切号")
             return False
 
-        if tier_mismatch_free_only and not is_depleted and not active_acc.get("validation_blocked"):
+        if tier_mismatch_ultra_only and not is_depleted and not active_acc.get("validation_blocked"):
+            logger.info(
+                f"🏆 [仅限 Ultra 池保护] 当前活跃账号 {active_email} 非 Google AI Ultra，自动切换至 Ultra 账号池"
+            )
+        elif tier_mismatch_free_only and not is_depleted and not active_acc.get("validation_blocked"):
             logger.info(
                 f"🛡️ [仅限免费池保护] 当前活跃账号 {active_email} 属于黄金 PRO，自动切换至免费账号池以保护付费额度"
             )

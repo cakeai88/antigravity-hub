@@ -36,7 +36,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "4.6.2"
+__version__ = "4.7.0"
 __canonical_version_tag__ = "20261203-v4.6.1-MACOS_KEYCHAIN_AND_UNBLOCK_FIX"
 __last_updated__ = "2026-12-03 11:10:00"
 __canonical_doctrine__ = "Antigravity Hub v4.6.1：对齐 Antigravity 2.37+ macOS Keychain 全字段结构体、修复一键解封 Token 续签/401 死循环与跨平台风控状态融合"
@@ -369,25 +369,27 @@ def detect_account_has_neon(acc: Dict[str, Any]) -> bool:
     return False
 
 
+def detect_account_is_ultra(acc: Dict[str, Any]) -> bool:
+    """判定账号是否为 Google AI Ultra（基于 loadCodeAssist paidTier 真源，零硬编码邮箱）。"""
+    if not isinstance(acc, dict):
+        return False
+    if acc.get("is_ultra") is True:
+        return True
+    paid_id = str(acc.get("paid_tier_id") or "").strip().lower()
+    paid_name = str(acc.get("paid_tier_name") or "").strip().lower()
+    return (paid_id == "g1-ultra-tier") or ("ultra" in paid_id) or ("ultra" in paid_name)
+
+
 def classify_account_tier(acc: Dict[str, Any]) -> Tuple[str, str, bool, bool]:
     """
-    权威四档账号来源分类判定（100% 零硬编码邮箱）：
-      1. PAID_PRO    (付费 PRO): 常规付费订阅 PRO
-      2. STUDENT_PRO (学生 PRO): 学生教育订阅 PRO
-      3. FREE_PRO    (免费 PRO / 仅 HDY): 活动白嫖满血 PRO（黄金背景）或普通/仅HDY PRO（天蓝背景）
-      4. FREE        (FREE):     无 5H 滑动窗口，仅有周总配额限制
-    支持 tier_override 手工覆写来源标签，同时底层保留 detect_account_has_neon(acc) 决定黄金满血渲染。
-    返回: (tier, tier_display, is_pro, has_5h)
+    权威账号来源分类判定（只看 Claude 与 5H 实测能力，忽略 paid_tier 标记，100% 零硬编码邮箱）：
+      1. PAID_PRO    (付费 PRO / AI ULTRA): 具备有效 Claude 模型配额（无论 paid_tier 字段为何）
+      2. STUDENT_PRO (学生 PRO): 具备 Claude 且显式标记为学生教育订阅 PRO
+      3. FREE_PRO    (免费 PRO / 仅 HDY): 无 Claude 但具备 5H 滑动窗口（含旧版无 5.5 活动免费 PRO）
+      4. FREE        (FREE): 无 Claude 且无 5H 滑动窗口，仅有周总配额限制
     """
+    is_ultra = detect_account_is_ultra(acc)
     override = str(acc.get("tier_override") or "").strip().upper()
-    if override == "PAID_PRO":
-        return "PAID_PRO", "付费 PRO", True, True
-    if override == "STUDENT_PRO":
-        return "STUDENT_PRO", "学生 PRO", True, True
-    if override == "FREE_PRO":
-        return "FREE_PRO", "免费 PRO", True, True
-    if override == "FREE":
-        return "FREE", "FREE", False, False
 
     raw_has_5h = acc.get("has_5h")
     if isinstance(raw_has_5h, bool):
@@ -397,14 +399,38 @@ def classify_account_tier(acc: Dict[str, Any]) -> Tuple[str, str, bool, bool]:
         c_q5h = (acc.get("claude") or {}).get("quota_5h")
         has_5h = (g_q5h is not None) or (c_q5h is not None)
 
-    has_neon = detect_account_has_neon(acc)
     is_hdy_only = bool(acc.get("hdy_only") or acc.get("claude_disabled"))
+    c_mods = [m for m in (acc.get("claude_models") or []) if "disabled" not in str(m).lower()]
+    c_ver = str(acc.get("claude_version") or "").strip().lower()
+    no_claude = bool(is_hdy_only or c_ver in ("hdy", "disabled"))
+    has_claude = bool((not no_claude) and (bool(c_mods) or c_ver in ("5.5", "4.6", "4.5", "3.8")))
 
+    # 核心规则：没有 Claude 就不是付费账号（忽略 paid_tier_id、is_ultra 与过期 PAID_PRO/STUDENT_PRO 手工覆写）
+    if no_claude:
+        if override == "FREE":
+            return "FREE", "FREE", False, False
+        if has_5h:
+            disp = "免费 PRO" if override == "FREE_PRO" else ("仅 HDY" if is_hdy_only else "免费 PRO")
+            return "FREE_PRO", disp, True, True
+        return "FREE", "FREE", False, False
+
+    if override == "PAID_PRO":
+        return "PAID_PRO", ("20x ULTRA" if is_ultra else "付费 PRO"), True, True
+    if override == "STUDENT_PRO":
+        return "STUDENT_PRO", "学生 PRO", True, True
+    if override == "FREE_PRO":
+        return "FREE_PRO", "免费 PRO", True, True
+    if override == "FREE":
+        return "FREE", "FREE", False, False
+
+    has_neon = detect_account_has_neon(acc)
     tier_raw = str(acc.get("tier") or "").strip().upper()
-    if has_5h and is_hdy_only:
-        return "FREE_PRO", "仅 HDY", True, True
+    if has_5h and is_ultra:
+        return "PAID_PRO", "20x ULTRA", True, True
     if has_5h and tier_raw == "STUDENT_PRO":
         return "STUDENT_PRO", "学生 PRO", True, True
+    if has_claude and tier_raw not in ("FREE_PRO", "FREE"):
+        return "PAID_PRO", ("20x ULTRA" if is_ultra else "付费 PRO"), True, bool(has_5h)
     if has_5h and has_neon:
         return "PAID_PRO", "付费 PRO", True, True
     if has_5h:
@@ -461,16 +487,19 @@ def clear_manual_override_lock() -> bool:
 
 def get_auto_rotation_config() -> Dict[str, Any]:
     """
-    【全局自动轮换配置】读取自动轮换六态模式配置。
-    六态模式:
-      - 'gemini':    默认，全局 Gemini 轮转 (全池参与)
-      - 'paid_pro':  付费 PRO 轮转 (仅限黄金满血 PRO 账号参与，按 Gemini 桶触发)
-      - 'opus_55':   Opus 5.5 轮转 (仅限具备 Opus 5.5 的 PRO 账号，专盯 Claude 桶并按周重置时间优先)
-      - 'all_pro':   所有 PRO 轮转 (涵盖全部黄金满血 PRO 与普通免费 PRO，排除纯 FREE)
-      - 'free_only': 仅限免费账号轮转 (仅限非黄金普通免费 PRO 与 FREE 账号参与)
-      - 'off':       彻底关闭轮转功能 (看门狗完全冻结)
+    【全局自动轮换配置】读取自动轮换七态模式配置。
+    七态模式:
+      - 'gemini':     默认，全局 Gemini 轮转 (全池参与)
+      - 'ultra_only': 仅限 Ultra 轮转 (仅限 Google AI Ultra 账号参与，按 Gemini 桶触发)
+      - 'paid_pro':   付费 PRO 轮转 (仅限黄金满血 PRO 账号参与，按 Gemini 桶触发)
+      - 'opus_55':    Opus 5.5 轮转 (仅限具备 Opus 5.5 的 PRO 账号，专盯 Claude 桶并按周重置时间优先)
+      - 'all_pro':    所有 PRO 轮转 (涵盖全部黄金满血 PRO 与普通免费 PRO，排除纯 FREE)
+      - 'free_only':  仅限免费账号轮转 (仅限非黄金普通免费 PRO 与 FREE 账号参与)
+      - 'off':        彻底关闭轮转功能 (看门狗完全冻结)
     历史遗留的 'claude' / 'claude_first' 自动平滑降级至默认 'gemini'。
     """
+    from core.rotator import normalize_rotation_mode
+
     cfg = {"mode": "gemini", "enabled": True, "policy": "gemini_first", "updated_at": 0}
     if os.path.exists(AUTO_ROTATION_CONFIG_PATH):
         try:
@@ -481,67 +510,24 @@ def get_auto_rotation_config() -> Dict[str, Any]:
         except Exception:
             pass
 
-    raw_mode = str(cfg.get("mode") or "").strip().lower()
-    if raw_mode in ("gemini", "paid_pro", "opus_55", "all_pro", "free_only", "off"):
-        m = raw_mode
-    elif not cfg.get("enabled", True):
-        m = "off"
-    elif cfg.get("policy") == "paid_pro_only":
-        m = "paid_pro"
-    elif cfg.get("policy") == "opus_55_only":
-        m = "opus_55"
-    elif cfg.get("policy") == "all_pro_only":
-        m = "all_pro"
-    elif cfg.get("policy") == "free_only":
-        m = "free_only"
-    else:
-        m = "gemini"
-
+    m, p = normalize_rotation_mode(
+        mode=cfg.get("mode"),
+        enabled=cfg.get("enabled", True),
+        policy=cfg.get("policy"),
+    )
     cfg["mode"] = m
     cfg["enabled"] = (m != "off")
-    if m == "paid_pro":
-        cfg["policy"] = "paid_pro_only"
-    elif m == "opus_55":
-        cfg["policy"] = "opus_55_only"
-    elif m == "all_pro":
-        cfg["policy"] = "all_pro_only"
-    elif m == "free_only":
-        cfg["policy"] = "free_only"
-    else:
-        cfg["policy"] = "gemini_first"
+    cfg["policy"] = p
     return cfg
 
 
 def set_auto_rotation_config(mode: str = "gemini", enabled: Optional[bool] = None, policy: Optional[str] = None) -> Dict[str, Any]:
     """
-    【全局自动轮换配置】持久化原子保存自动轮换六态模式 ('gemini' | 'paid_pro' | 'opus_55' | 'all_pro' | 'free_only' | 'off')。
+    【全局自动轮换配置】持久化原子保存自动轮换七态模式 ('gemini' | 'ultra_only' | 'paid_pro' | 'opus_55' | 'all_pro' | 'free_only' | 'off')。
     """
-    norm_mode = str(mode or "").strip().lower()
-    if norm_mode not in ("gemini", "paid_pro", "opus_55", "all_pro", "free_only", "off"):
-        if enabled is False:
-            norm_mode = "off"
-        elif policy == "paid_pro_only":
-            norm_mode = "paid_pro"
-        elif policy == "opus_55_only":
-            norm_mode = "opus_55"
-        elif policy == "all_pro_only":
-            norm_mode = "all_pro"
-        elif policy == "free_only":
-            norm_mode = "free_only"
-        else:
-            norm_mode = "gemini"
+    from core.rotator import normalize_rotation_mode
 
-    if norm_mode == "paid_pro":
-        norm_policy = "paid_pro_only"
-    elif norm_mode == "opus_55":
-        norm_policy = "opus_55_only"
-    elif norm_mode == "all_pro":
-        norm_policy = "all_pro_only"
-    elif norm_mode == "free_only":
-        norm_policy = "free_only"
-    else:
-        norm_policy = "gemini_first"
-
+    norm_mode, norm_policy = normalize_rotation_mode(mode=mode, enabled=enabled, policy=policy)
     cfg = {
         "mode": norm_mode,
         "enabled": (norm_mode != "off"),
@@ -550,7 +536,7 @@ def set_auto_rotation_config(mode: str = "gemini", enabled: Optional[bool] = Non
         "updated_by": "hub_ui"
     }
     atomic_write_json(AUTO_ROTATION_CONFIG_PATH, cfg)
-    logger.info(f"💾 [轮换配置持久化] 五态模式已保存: mode={norm_mode} (enabled={cfg['enabled']}, policy={cfg['policy']}) -> {AUTO_ROTATION_CONFIG_PATH}")
+    logger.info(f"💾 [轮换配置持久化] 七态模式已保存: mode={norm_mode} (enabled={cfg['enabled']}, policy={cfg['policy']}) -> {AUTO_ROTATION_CONFIG_PATH}")
     return cfg
 
 def get_hub_settings() -> Dict[str, Any]:
@@ -1385,7 +1371,15 @@ class HubEngine:
                 logger.debug(f"本地 language_server 状态同步跳过 ({jf}): {e}")
 
         if updated_any and own_data:
-            self.save_accounts(data)
+            with self.lock:
+                latest_data = self.load_accounts()
+                latest_accounts = latest_data.setdefault("accounts", {})
+                for em_k, acc_v in accounts.items():
+                    if em_k in latest_accounts and isinstance(acc_v, dict):
+                        for fld in ("claude_models", "claude_version", "claude_disabled", "hdy_only", "has_neon", "tier", "tier_display", "pro", "gemini4_supported", "gemini4"):
+                            if fld in acc_v:
+                                latest_accounts[em_k][fld] = acc_v[fld]
+                self.save_accounts(latest_data)
         return updated_any
 
     @staticmethod
@@ -1612,9 +1606,11 @@ class HubEngine:
                     logger.warning(f"新账号初始化配额异常: {e}")
 
                 accounts[detected_email] = new_acc
-                data["accounts"] = accounts
-                data["active_email"] = detected_email
-                self.save_accounts(data)
+                with self.lock:
+                    latest_data = self.load_accounts()
+                    latest_data.setdefault("accounts", {})[detected_email] = new_acc
+                    latest_data["active_email"] = detected_email
+                    self.save_accounts(latest_data)
                 logger.info(f"✅ [热维护自动纳管成功] 账号 {detected_email} 已纳入 Hub 账本并设为活跃账号！")
                 return detected_email, True
             else:
@@ -1743,11 +1739,17 @@ class HubEngine:
                         except Exception as se:
                             logger.warning(f"同步本地凭据文件至系统钥匙串当前状态异常: {se}")
 
-                if self.sync_from_local_language_server(data):
-                    updated = True
                 if updated:
-                    self.save_accounts(data)
+                    with self.lock:
+                        latest_data = self.load_accounts()
+                        latest_accounts = latest_data.setdefault("accounts", {})
+                        latest_accounts[detected_email] = existing
+                        if data.get("active_email") == detected_email:
+                            latest_data["active_email"] = detected_email
+                        self.save_accounts(latest_data)
                     logger.info(f"🔄 [热维护凭据同步] 账号 {detected_email} 凭据与活跃状态已完成无感刷新！")
+                if self.sync_from_local_language_server():
+                    logger.info(f"🔄 [热维护凭据同步] 账号 {detected_email} 本地状态已完成增量同步！")
                 return detected_email, False
 
         except Exception as e:
@@ -2036,16 +2038,22 @@ class HubEngine:
         meta = self.fetch_model_matrix_and_quotas(access_token, proxy_url=proxy_url)
         return str(meta.get("claude_version") or "4.6"), list(meta.get("claude_models") or [])
 
-    def check_account_region_eligibility(self, access_token: str, proxy_url: str = "") -> Tuple[Optional[bool], str, str]:
+    def fetch_code_assist_profile(self, access_token: str, proxy_url: str = "") -> Dict[str, Any]:
         """
-        调用 Google 官方 v1internal:loadCodeAssist 毫秒级探测账号关联地区是否受限 (UNSUPPORTED_LOCATION)。
-        返回: (is_restricted: True | False | None, region_code: "CN" | "", reason_code: str)
-        - 当 ineligibleTiers 含 UNSUPPORTED_LOCATION 时返回 (True, "CN", "UNSUPPORTED_LOCATION")
-        - 当接口正常返回且无地区受限时返回 (False, "", "")，自动解除历史受限标记
-        - 网络异常时返回 (None, "", "") 保持原缓存状态不闪烁
+        调用 Google 官方 v1internal:loadCodeAssist 探测地区资格与 paidTier（识别 Google AI Ultra 等付费档）。
         """
+        profile: Dict[str, Any] = {
+            "ok": False,
+            "is_restricted": None,
+            "region_code": "",
+            "region_reason": "",
+            "paid_tier_id": "",
+            "paid_tier_name": "",
+            "is_ultra": False,
+            "current_tier_id": "",
+        }
         if not access_token:
-            return None, "", ""
+            return profile
         payload = json.dumps({
             "metadata": {
                 "ideType": "ANTIGRAVITY",
@@ -2073,16 +2081,42 @@ class HubEngine:
             with resp_cm as resp:
                 body_str = _safe_decode_resp(resp.read())
                 data = json.loads(body_str)
+
+            profile["ok"] = True
+            paid_tier = data.get("paidTier") if isinstance(data.get("paidTier"), dict) else {}
+            paid_id = str(paid_tier.get("id") or "").strip()
+            paid_name = str(paid_tier.get("name") or "").strip()
+            current_tier = data.get("currentTier") if isinstance(data.get("currentTier"), dict) else {}
+            profile["paid_tier_id"] = paid_id
+            profile["paid_tier_name"] = paid_name
+            profile["is_ultra"] = bool(
+                paid_id.lower() == "g1-ultra-tier"
+                or "ultra" in paid_id.lower()
+                or "ultra" in paid_name.lower()
+            )
+            profile["current_tier_id"] = str(current_tier.get("id") or "").strip()
+
             inelig = data.get("ineligibleTiers") or []
             for tier_item in inelig:
                 if isinstance(tier_item, dict) and str(tier_item.get("reasonCode", "")).upper() == "UNSUPPORTED_LOCATION":
-                    return True, "CN", "UNSUPPORTED_LOCATION"
+                    profile["is_restricted"] = True
+                    profile["region_code"] = "CN"
+                    profile["region_reason"] = "UNSUPPORTED_LOCATION"
+                    return profile
             if data.get("currentTier") is not None or isinstance(inelig, list):
-                return False, "", ""
-            return None, "", ""
+                profile["is_restricted"] = False
+            return profile
         except Exception as e:
-            logger.debug(f"探测账号关联地区资格失败: {e}")
-            return None, "", ""
+            logger.debug(f"探测 loadCodeAssist 账号画像失败: {e}")
+            return profile
+
+    def check_account_region_eligibility(self, access_token: str, proxy_url: str = "") -> Tuple[Optional[bool], str, str]:
+        """
+        调用 Google 官方 v1internal:loadCodeAssist 毫秒级探测账号关联地区是否受限 (UNSUPPORTED_LOCATION)。
+        返回: (is_restricted: True | False | None, region_code: "CN" | "", reason_code: str)
+        """
+        prof = self.fetch_code_assist_profile(access_token, proxy_url=proxy_url)
+        return prof["is_restricted"], prof["region_code"], prof["region_reason"]
 
 
     def _sync_antigravity_tools_cache(self, acc_id: str, access_token: str = None, refresh_token: str = None, expiry_ts: int = None, validation_blocked: bool = None, val_url: str = None):
@@ -2438,12 +2472,14 @@ class HubEngine:
                 logger.error(f"⛔ [403 精细分诊] 账号 {email} 触发高置信 TOS/封禁 ({acc['ban_reason']})")
                 return False
 
-        # 2.5 若显式 probe_meta、缺模型矩阵、summary 失败或省略 Gemini 分组，则同步探测 fetchAvailableModels 获取真实模型矩阵与 model-level 实时配额
+        # 2.5 若显式 probe_meta、缺模型矩阵、原 Claude 禁用待确认解锁、summary 失败或省略 Gemini 分组，则同步探测 fetchAvailableModels 获取真实模型矩阵与 model-level 实时配额
         model_meta: Dict[str, Any] = {"ok": False}
         using_mock_fetch_models = (getattr(self.fetch_available_models, "__func__", None) is not HubEngine.fetch_available_models)
         need_model_probe = bool(
             probe_meta
             or not (acc.get("claude_models") or [])
+            or acc.get("claude_disabled")
+            or acc.get("hdy_only")
             or not quotas
             or ("gemini-weekly" not in quotas and "gemini-5h" not in quotas)
         )
@@ -2497,8 +2533,21 @@ class HubEngine:
             if has_gemini_group:
                 has_5h_bucket = ("gemini-5h" in quotas)
             else:
-                has_5h_bucket = bool(acc.get("has_5h") or resets.get("3p-5h") or g_model_is_5h)
+                if resets.get("3p-5h") or g_model_is_5h:
+                    has_5h_bucket = True
+                elif (
+                    model_meta.get("ok")
+                    and bool(model_meta.get("claude_disabled"))
+                    and g_model_rst_ts > (now_ep + 12 * 3600)
+                ):
+                    has_5h_bucket = False
+                else:
+                    has_5h_bucket = bool(acc.get("has_5h"))
             acc["has_5h"] = has_5h_bucket
+            if not has_5h_bucket and not has_gemini_group:
+                acc["gemini"]["quota_5h"] = None
+                acc["gemini"]["reset_time_5h"] = ""
+                acc["gemini"]["warmup_active"] = False
 
             if has_gemini_group:
                 if should_accept_quota_snapshot(acc["gemini"].get("reset_time_weekly", ""), resets.get("gemini-weekly", ""), prev_obs_ts, now_ep, now_ep):
@@ -2524,21 +2573,34 @@ class HubEngine:
                 )
 
             if "3p-weekly" in quotas:
-                if should_accept_quota_snapshot(acc["claude"].get("reset_time_weekly", ""), resets.get("3p-weekly", ""), prev_obs_ts, now_ep, now_ep):
-                    acc["claude"]["quota_weekly"] = quotas["3p-weekly"]
-                    if resets.get("3p-weekly"):
-                        acc["claude"]["reset_time_weekly"] = resets["3p-weekly"]
-                        acc["claude"]["reset_time"] = resets["3p-weekly"]
+                in_c_w_rst = resets.get("3p-weekly", "")
+                if should_accept_quota_snapshot(acc["claude"].get("reset_time_weekly", ""), in_c_w_rst, prev_obs_ts, now_ep, now_ep):
+                    c_w_val = quotas["3p-weekly"]
+                    acc["claude"]["quota_weekly"] = c_w_val
+                    if in_c_w_rst:
+                        acc["claude"]["reset_time_weekly"] = in_c_w_rst
+                        acc["claude"]["reset_time"] = in_c_w_rst
+                    elif float(c_w_val) >= 0.999:
+                        old_cw_ts = _parse_iso_to_epoch(str(acc["claude"].get("reset_time_weekly") or ""))
+                        if old_cw_ts > 0 and old_cw_ts <= now_ep:
+                            acc["claude"]["reset_time_weekly"] = ""
+                            acc["claude"]["reset_time"] = ""
 
-            if "3p-5h" in quotas and (has_5h_bucket or bool(resets.get("3p-5h"))):
-                if should_accept_quota_snapshot(acc["claude"].get("reset_time_5h", ""), resets.get("3p-5h", ""), prev_obs_ts, now_ep, now_ep):
-                    c_5h = quotas["3p-5h"]
+            c_model_rem = model_meta.get("claude_rem") if model_meta.get("ok") else None
+            c_model_rst = str(model_meta.get("claude_rst") or "") if model_meta.get("ok") else ""
+            c_model_rst_ts = _parse_iso_to_epoch(c_model_rst)
+            c_model_is_5h = bool(c_model_rst_ts > (now_ep - 3600) and c_model_rst_ts <= (now_ep + 6 * 3600))
+            in_c_5h_rst = resets.get("3p-5h", "") or (c_model_rst if c_model_is_5h else "")
+
+            if ("3p-5h" in quotas or (c_model_rem is not None and has_5h_bucket)) and (has_5h_bucket or bool(in_c_5h_rst)):
+                c_5h = quotas["3p-5h"] if "3p-5h" in quotas else float(c_model_rem)
+                if should_accept_quota_snapshot(acc["claude"].get("reset_time_5h", ""), in_c_5h_rst, prev_obs_ts, now_ep, now_ep):
                     acc["claude"]["quota_5h"] = c_5h
                     self._record_5h_clock_state(
-                        email, "claude", c_5h, resets.get("3p-5h", ""), acc["claude"], sched_entry=sched_entry
+                        email, "claude", c_5h, in_c_5h_rst, acc["claude"], sched_entry=sched_entry
                     )
-                    if not resets.get("3p-weekly") and resets.get("3p-5h"):
-                        acc["claude"]["reset_time"] = resets["3p-5h"]
+                    if not acc["claude"].get("reset_time_weekly") and in_c_5h_rst:
+                        acc["claude"]["reset_time"] = in_c_5h_rst
             else:
                 acc["claude"]["quota_5h"] = None if not has_5h_bucket else acc["claude"].get("quota_5h")
                 acc["claude"]["reset_time_5h"] = "" if not has_5h_bucket else acc["claude"].get("reset_time_5h", "")
@@ -2557,20 +2619,52 @@ class HubEngine:
                     if g4_weekly_reset:
                         acc["gemini4"]["reset_time_weekly"] = g4_weekly_reset
 
-        # 3. 更新模型矩阵与四档/仅 HDY 天蓝分层判定
+        # 3. 更新模型矩阵与四档/仅 HDY 天蓝/Ultra 黄金分层判定
+        def _sync_tier_fields() -> None:
+            tier_c, tier_disp_c, is_pro_c, has_5h_c = classify_account_tier(acc)
+            acc["tier"] = tier_c
+            acc["tier_display"] = tier_disp_c
+            acc["pro"] = is_pro_c
+            acc["has_5h"] = has_5h_c
+            acc["gemini4_supported"] = bool(
+                acc.get("has_neon")
+                or g4_from_models
+                or g4_from_summary
+                or (tier_c in ("PAID_PRO", "STUDENT_PRO") and str(acc.get("claude_version") or "").strip() != "4.6")
+            )
+            if not acc["gemini4_supported"]:
+                acc["gemini4"] = None
+            elif not isinstance(acc.get("gemini4"), dict):
+                g_cur = acc.get("gemini") if isinstance(acc.get("gemini"), dict) else {}
+                acc["gemini4"] = {
+                    "quota_weekly": _safe_float(g_cur.get("quota_weekly"), 1.0),
+                    "reset_time_weekly": str(g_cur.get("reset_time_weekly") or ""),
+                }
+
+        g4_from_summary = (quotas.get("gemini4-weekly") is not None) if quotas else False
+        g4_from_models = bool(model_meta.get("ok") and model_meta.get("has_hydrogen"))
         try:
             if not str(acc.get("installation_id") or "").strip():
                 acc["installation_id"] = str(uuid.uuid4())
-            g4_from_summary = (quotas.get("gemini4-weekly") is not None) if quotas else False
-            g4_from_models = bool(model_meta.get("ok") and model_meta.get("has_hydrogen"))
             if model_meta.get("ok"):
                 c_ver = str(model_meta.get("claude_version") or "4.6")
                 c_mods = list(model_meta.get("claude_models") or [])
                 is_claude_disabled = bool(model_meta.get("claude_disabled"))
+                has_live_claude = (not is_claude_disabled) and bool(c_mods)
+                cur_override = str(acc.get("tier_override") or "").strip().upper()
                 acc["claude_models"] = c_mods
                 acc["claude_version"] = c_ver
                 acc["claude_disabled"] = is_claude_disabled
-                acc["hdy_only"] = bool(is_claude_disabled and (g4_from_models or g4_from_summary or acc.get("has_5h")))
+                acc["hdy_only"] = bool(is_claude_disabled and has_5h_bucket)
+                if has_live_claude:
+                    if cur_override in ("FREE", "FREE_PRO"):
+                        acc.pop("tier_override", None)
+                    if cur_override != "STUDENT_PRO":
+                        acc["tier"] = "PAID_PRO"
+                else:
+                    if cur_override in ("PAID_PRO", "STUDENT_PRO"):
+                        acc.pop("tier_override", None)
+                    acc["is_ultra"] = False
             else:
                 c_mods = [m for m in (acc.get("claude_models") or []) if "disabled" not in str(m).lower()]
                 c_ver = str(acc.get("claude_version") or "4.6")
@@ -2579,23 +2673,46 @@ class HubEngine:
             has_explicit_no_55 = bool(is_claude_disabled) or (bool(c_mods) and (c_ver != "5.5"))
             has_neon = False if has_explicit_no_55 else (detect_account_has_neon(acc) or g4_from_summary)
             acc["has_neon"] = bool(has_neon)
-            tier, tier_display, is_pro, has_5h = classify_account_tier(acc)
-            acc["tier"] = tier
-            acc["tier_display"] = tier_display
-            acc["pro"] = is_pro
-            acc["has_5h"] = has_5h
-            acc["gemini4_supported"] = bool(has_neon or g4_from_models or g4_from_summary or tier in ("PAID_PRO", "STUDENT_PRO"))
-            if not acc["gemini4_supported"]:
-                acc["gemini4"] = None
+            _sync_tier_fields()
         except Exception:
             pass
 
-        # 3.5 仅在首次纳管未探测、当前处于地区受限状态等待解锁或显式 probe_meta=True 时探测 loadCodeAssist
+        # 3.5 仅在首次纳管未探测、尚未核验 paidTier（识别 Ultra）、处于地区受限状态或显式 probe_meta=True 时探测 loadCodeAssist
         try:
-            should_probe_region = bool(probe_meta or not acc.get("_region_checked_ts") or acc.get("region_restricted"))
+            should_probe_region = bool(
+                probe_meta
+                or not acc.get("_region_checked_ts")
+                or not acc.get("_paid_tier_checked_ts")
+                or acc.get("region_restricted")
+            )
             if should_probe_region:
                 proxy_url = str(acc.get("proxy_url") or "").strip()
-                is_reg_blocked, reg_code, reg_reason = self.check_account_region_eligibility(at, proxy_url=proxy_url)
+                using_mock_region = (
+                    getattr(self.check_account_region_eligibility, "__func__", None)
+                    is not HubEngine.check_account_region_eligibility
+                )
+                if using_mock_region:
+                    is_reg_blocked, reg_code, reg_reason = self.check_account_region_eligibility(at, proxy_url=proxy_url)
+                    prof = None
+                else:
+                    prof = self.fetch_code_assist_profile(at, proxy_url=proxy_url)
+                    is_reg_blocked = prof.get("is_restricted")
+                    reg_code = str(prof.get("region_code") or "")
+                    reg_reason = str(prof.get("region_reason") or "")
+
+                if isinstance(prof, dict) and prof.get("ok"):
+                    acc["_paid_tier_checked_ts"] = int(time.time())
+                    acc["is_ultra"] = bool(prof.get("is_ultra"))
+                    if prof.get("paid_tier_id"):
+                        acc["paid_tier_id"] = prof["paid_tier_id"]
+                    else:
+                        acc.pop("paid_tier_id", None)
+                    if prof.get("paid_tier_name"):
+                        acc["paid_tier_name"] = prof["paid_tier_name"]
+                    else:
+                        acc.pop("paid_tier_name", None)
+                    _sync_tier_fields()
+
                 if is_reg_blocked is True:
                     was_reg = bool(acc.get("region_restricted", False))
                     acc["region_restricted"] = True
@@ -2975,7 +3092,7 @@ class HubEngine:
                 c_wk = float(c_bkt.get("quota_weekly") if c_bkt.get("quota_weekly") is not None else 1.0)
                 if g_5h > 0.0001 and g_wk >= 0.01 and c_5h > 0.0001 and c_wk >= 0.01:
                     dual_pool[em] = a
-            effective_rot_mode = "opus_55" if bkt == "claude" else rot_mode
+            effective_rot_mode = "ultra_only" if rot_mode == "ultra_only" else ("opus_55" if bkt == "claude" else rot_mode)
             next_email = rotator.pick_best_standby_account(
                 dual_pool,
                 cur_email,
@@ -2990,7 +3107,7 @@ class HubEngine:
                 )
                 return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": "no_dual_healthy_standby"}
         else:
-            effective_rot_mode = "opus_55" if bkt == "claude" else rot_mode
+            effective_rot_mode = "ultra_only" if rot_mode == "ultra_only" else ("opus_55" if bkt == "claude" else rot_mode)
             next_email = rotator.pick_best_standby_account(
                 accounts,
                 cur_email,
@@ -3170,13 +3287,13 @@ def render_gemini4_cell(weekly_pct: Optional[float], reset_weekly_info: str = ""
     """
 
 
-def render_tier_badge_html(tier: str, tier_display: str, has_neon: bool = False, email: str = "") -> str:
+def render_tier_badge_html(tier: str, tier_display: str, has_neon: bool = False, email: str = "", is_ultra: bool = False) -> str:
     """
-    渲染四档账号类别徽标 (付费 PRO / 学生 PRO / 免费 PRO / FREE)：
-    颜色铁律：凡能用 Gemini 4 Neon / Claude 5.5 满血权限（has_neon=True）一律黄金背景；
+    渲染账号类别徽标 (AI ULTRA / 付费 PRO / 学生 PRO / 免费 PRO / FREE)：
+    颜色铁律：AI ULTRA 呈亮金渐变徽标；凡能用 Gemini 4 Neon / Claude 5.5 满血权限（has_neon=True）一律黄金背景；
     普通非满血免费 PRO 为青蓝背景；FREE 为中性灰。支持点击循环切换来源类别。
     """
-    is_gold = bool(has_neon)
+    is_gold = bool(has_neon or is_ultra)
     click_attr = ""
     cursor_css = ""
     if email and tier in ("PAID_PRO", "STUDENT_PRO", "FREE_PRO"):
@@ -3185,6 +3302,10 @@ def render_tier_badge_html(tier: str, tier_display: str, has_neon: bool = False,
         click_attr = f""" onclick="doCycleTier('{email}', '{nxt}'); event.preventDefault(); event.stopPropagation();" """
         cursor_css = "cursor:pointer;"
 
+    if is_ultra and tier != "FREE":
+        lbl = tier_display if "20X" in tier_display.upper() else "20x ULTRA"
+        tip = "Google 20x Ultra（满血 Opus 5.5 + Gemini 4，黄金标识；点击可切换来源类别）"
+        return f'<span class="badge badge-ultra font-mono" style="background:linear-gradient(135deg,#FEF08A 0%,#F59E0B 100%);color:#451A03;border:2px solid #92400E;padding:1px 6px;font-weight:900;box-shadow:1.5px 1.5px 0px #78350F;{cursor_css}" title="{tip}"{click_attr}>{lbl}</span>'
     if is_gold and tier != "FREE":
         tip = f"{tier_display}（满血 Opus 5.5 + Gemini 4，点击切换来源类别）"
         return f'<span class="badge font-mono" style="background:#FEF3C7;color:#B45309;border:2px solid #D97706;padding:1px 6px;font-weight:900;{cursor_css}" title="{tip}"{click_attr}>{tier_display}</span>'
@@ -3287,6 +3408,7 @@ def render_active_pill_html(
     active_tier: str = "",
     active_tier_display: str = "",
     active_has_neon: bool = False,
+    active_is_ultra: bool = False,
 ) -> str:
     oob_attr = ' hx-swap-oob="true"' if oob else ""
     short_name = active_email.split("@")[0] if "@" in active_email else (active_email or "未激活")
@@ -3294,14 +3416,17 @@ def render_active_pill_html(
     now_ts = time.time()
 
     tier_badge_inline = ""
-    is_gold = bool(active_has_neon)
+    is_gold = bool(active_has_neon or active_is_ultra)
     lbl_text = active_tier_display or (
+        "20x ULTRA" if active_is_ultra else (
         "付费 PRO" if active_tier == "PAID_PRO" else
         ("学生 PRO" if active_tier == "STUDENT_PRO" else
-        ("免费 PRO" if active_tier == "FREE_PRO" else ("FREE" if active_tier == "FREE" else "")))
+        ("免费 PRO" if active_tier == "FREE_PRO" else ("FREE" if active_tier == "FREE" else ""))))
     )
     if lbl_text:
-        if is_gold and active_tier != "FREE":
+        if active_is_ultra and active_tier != "FREE":
+            tier_badge_inline = f'<span class="active-tier-tag active-tier-ultra font-mono">{lbl_text}</span>'
+        elif is_gold and active_tier != "FREE":
             tier_badge_inline = f'<span class="active-tier-tag active-tier-paid font-mono">{lbl_text}</span>'
         elif active_tier in ("PAID_PRO", "FREE_PRO", "STUDENT_PRO"):
             tier_badge_inline = f'<span class="active-tier-tag active-tier-freepro font-mono">{lbl_text}</span>'
@@ -3314,14 +3439,12 @@ def render_active_pill_html(
     if lock_info and lock_info.get("manual_account") == active_email and lock_info.get("locked_until", 0) > now_ts:
         rem_sec = int(lock_info.get("locked_until", 0) - now_ts)
         rem_min = max(1, rem_sec // 60)
-        return f"""<span id="active-email-pill" class="active-pill font-mono locked-manual" title="人工保护中: {active_email} (剩余{rem_min}分，点击复制)" onclick="copyText('{active_email}')"{oob_attr}>
-            {shield_svg}<span class="active-email-val" data-active-email="{short_name}">{short_name}</span>{tier_badge_inline}<span class="lock-tag font-mono">{rem_min}m</span>
+        return f"""<span id="active-email-pill" class="active-pill font-mono locked-manual" title="人工保护中: {active_email} (剩余{rem_min}分，点击解除)" onclick="copyText('{active_email}')"{oob_attr}>
+            {shield_svg}<span class="lock-tag font-mono">{rem_min}m</span>
             <button class="btn-unlock-pill font-mono" onclick="doUnlockProtection(); event.preventDefault(); event.stopPropagation();" title="恢复自动轮转">✕</button>
         </span>"""
     else:
-        return f"""<span id="active-email-pill" class="active-pill font-mono auto-mode" title="当前活跃账号: {active_email} (点击复制)" onclick="copyText('{active_email}')"{oob_attr}>
-            {zap_svg}<span class="active-email-val" data-active-email="{short_name}">{short_name}</span>{tier_badge_inline}
-        </span>"""
+        return f"""<span id="active-email-pill" style="display:none;"{oob_attr}></span>"""
 
 
 def _format_live_5h_reset_str(raw_iso: str, now_ts: int) -> str:
@@ -3385,9 +3508,17 @@ def render_table_rows(include_oob: bool = False) -> str:
 
     for idx, (email, acc) in enumerate(accounts.items(), start=1):
         is_active = (email == active_email)
-        
-        row_bg = "#FFF066" if is_active else NEO_ROW_PALETTES[(idx - 1) % len(NEO_ROW_PALETTES)]
-        active_class = "is-active-row" if is_active else ""
+        is_ultra = detect_account_is_ultra(acc)
+
+        if is_active and is_ultra:
+            row_bg = "#FDE047"
+        elif is_active:
+            row_bg = "#FFF066"
+        elif is_ultra:
+            row_bg = "#FEF3C7"
+        else:
+            row_bg = NEO_ROW_PALETTES[(idx - 1) % len(NEO_ROW_PALETTES)]
+        active_class = " ".join(c for c in ("is-active-row" if is_active else "", "is-ultra-row" if is_ultra else "") if c)
         
         num_html = f"""<div class="num-cell-inner" title="按住拖拽调节账号顺序"><span class="drag-handle">⠿</span><span class="row-num font-mono">{idx}</span></div>"""
 
@@ -3400,16 +3531,16 @@ def render_table_rows(include_oob: bool = False) -> str:
         is_region_restricted = bool(acc.get("region_restricted"))
         region_change_url = acc.get("region_change_url") or build_region_change_url(email)
 
-        # 四档账号类别与黄金满血 Neon 能力判定
+        # 四档账号类别与黄金满血 Neon / Ultra 能力判定
         acc_tier, acc_tier_display, _is_pro, acc_has_5h = classify_account_tier(acc)
-        acc_has_neon = detect_account_has_neon(acc)
+        acc_has_neon = detect_account_has_neon(acc) or is_ultra
         tier_rank = (
             0 if (acc_tier == "PAID_PRO" and acc_has_neon) else
             (1 if (acc_tier == "STUDENT_PRO" and acc_has_neon) else
             (2 if (acc_tier == "FREE_PRO" and acc_has_neon) else
             (3 if acc_tier in ("PAID_PRO", "STUDENT_PRO", "FREE_PRO") else 4)))
         )
-        tier_badge_html = render_tier_badge_html(acc_tier, acc_tier_display, has_neon=acc_has_neon, email=email)
+        tier_badge_html = render_tier_badge_html(acc_tier, acc_tier_display, has_neon=acc_has_neon, email=email, is_ultra=is_ultra)
 
         region_flag_html = (
             f"""<a class="region-flag-cn" href="{region_change_url}" target="_blank" rel="noopener" onclick="event.stopPropagation();" title="关联地区受限 (中国 / UNSUPPORTED_LOCATION)，无法使用 Antigravity。点击前往 Google 地区修改申请页"><svg viewBox="0 0 30 20" width="16" height="11" aria-label="CN"><rect width="30" height="20" fill="#DE2910"/><polygon fill="#FFDE00" points="5,2 5.88,4.71 8.73,4.71 6.43,6.38 7.31,9.09 5,7.42 2.69,9.09 3.57,6.38 1.27,4.71 4.12,4.71"/><polygon fill="#FFDE00" points="10,1.2 10.29,2.1 11.24,2.1 10.47,2.66 10.76,3.56 10,3.0 9.24,3.56 9.53,2.66 8.76,2.1 9.71,2.1"/><polygon fill="#FFDE00" points="12,3.2 12.29,4.1 13.24,4.1 12.47,4.66 12.76,5.56 12,5.0 11.24,5.56 11.53,4.66 10.76,4.1 11.71,4.1"/><polygon fill="#FFDE00" points="12,6.2 12.29,7.1 13.24,7.1 12.47,7.66 12.76,8.56 12,8.0 11.24,8.56 11.53,7.66 10.76,7.1 11.71,7.1"/><polygon fill="#FFDE00" points="10,8.2 10.29,9.1 11.24,9.1 10.47,9.66 10.76,10.56 10,10.0 9.24,10.56 9.53,9.66 8.76,9.1 9.71,9.1"/></svg></a>"""
@@ -3480,6 +3611,7 @@ def render_table_rows(include_oob: bool = False) -> str:
             data-email="{email}"
             data-orig-idx="{idx}"
             data-tier="{acc_tier}"
+            data-ultra="{'1' if is_ultra else '0'}"
             data-tier-rank="{tier_rank}"
             data-claude-ver="{claude_ver}"
             data-gemini-5h="{g_5h if g_5h is not None else -1}"
@@ -3517,6 +3649,7 @@ def render_table_rows(include_oob: bool = False) -> str:
             active_tier=active_tier,
             active_tier_display=active_tier_disp,
             active_has_neon=detect_account_has_neon(active_acc_obj),
+            active_is_ultra=detect_account_is_ultra(active_acc_obj),
         )
         output += "\n" + render_rotation_button_html(oob=True)
         output += "\n" + render_version_marker_html(oob=True)
@@ -3532,45 +3665,35 @@ def render_rotation_button_html(oob: bool = False) -> str:
     rot_cfg = get_auto_rotation_config()
     mode = rot_cfg.get("mode", "gemini")
 
-    if mode == "gemini":
-        btn_cls = "btn-rotation-gemini"
-        btn_text = "全局 Gemini"
-        btn_icon = '<polygon points="5 3 19 12 5 21 5 3"/>'
-        btn_title = "轮转模式: 全局 Gemini (全池参与耗尽自动切号，点击切换为仅付费 PRO 轮转)"
-    elif mode == "paid_pro":
-        btn_cls = "btn-rotation-claude"
-        btn_text = "付费 PRO"
-        btn_icon = '<polygon points="5 3 19 12 5 21 5 3"/>'
-        btn_title = "轮转模式: 仅付费 PRO (只在黄金满血 PRO 账号间按 Gemini 桶轮转，点击切换为 Opus 5.5 专属轮转)"
-    elif mode == "opus_55":
-        btn_cls = "btn-rotation-opus"
-        btn_text = "Opus 5.5"
-        btn_icon = '<polygon points="5 3 19 12 5 21 5 3"/>'
-        btn_title = "轮转模式: Opus 5.5 专属 (仅限 5.5 PRO，专盯 Claude 桶并按周重置时间优先，点击切换为所有 PRO)"
-    elif mode == "all_pro":
-        btn_cls = "btn-rotation-all-pro"
-        btn_text = "所有 PRO"
-        btn_icon = '<polygon points="5 3 19 12 5 21 5 3"/>'
-        btn_title = "轮转模式: 所有 PRO (全部 PRO 账号动态参与轮转，严格排除纯 FREE 避免 503，点击切换为仅限免费)"
-    elif mode == "free_only":
-        btn_cls = "btn-rotation-free"
-        btn_text = "仅限免费"
-        btn_icon = '<polygon points="5 3 19 12 5 21 5 3"/>'
-        btn_title = "轮转模式: 仅限免费账号 (只在非黄金免费与普通免费 PRO 账号间自动轮转，点击关闭自动轮转)"
-    else:  # 'off'
-        btn_cls = "btn-rotation-off"
-        btn_text = "已关闭"
-        btn_icon = '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>'
-        btn_title = "轮转模式: 已关闭 (看门狗已冻结，点击开启全局 Gemini 轮转)"
-
+    cls_map = {
+        "gemini": "btn-rotation-gemini",
+        "ultra_only": "btn-rotation-ultra",
+        "paid_pro": "btn-rotation-claude",
+        "opus_55": "btn-rotation-opus",
+        "all_pro": "btn-rotation-all-pro",
+        "free_only": "btn-rotation-free",
+        "off": "btn-rotation-off",
+    }
+    btn_cls = cls_map.get(mode, "btn-rotation-off")
+    options = [
+        ("gemini", "全局 Gemini"),
+        ("ultra_only", "仅限 Ultra 轮转"),
+        ("paid_pro", "付费 PRO 轮转"),
+        ("opus_55", "Opus 5.5 轮转"),
+        ("all_pro", "所有 PRO 轮转"),
+        ("free_only", "仅限免费轮转"),
+        ("off", "轮转: 已关闭"),
+    ]
+    opts_html = "".join(
+        f'<option value="{val}"{" selected" if val == mode else ""}>{lbl}</option>'
+        for val, lbl in options
+    )
     oob_attr = ' hx-swap-oob="outerHTML:#btn-rotation-toggle"' if oob else ''
-    return f"""<button id="btn-rotation-toggle"{oob_attr} class="btn btn-top {btn_cls} font-mono"
-                        onclick="cycleAutoRotation(this); event.preventDefault(); event.stopPropagation();"
-                        data-mode="{mode}"
-                        title="{btn_title}">
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1.5px; margin-right:3px;">{btn_icon}</svg>
-                    {btn_text}
-                </button>"""
+    return (
+        f'<select id="btn-rotation-toggle"{oob_attr} class="btn btn-top neo-select-rotation {btn_cls} font-mono" '
+        f'onchange="selectAutoRotation(this)" data-mode="{mode}" title="选择自动轮转模式">'
+        f'{opts_html}</select>'
+    )
 
 
 def render_dashboard_html() -> str:
@@ -3595,6 +3718,7 @@ def render_dashboard_html() -> str:
         active_tier=active_tier,
         active_tier_display=active_tier_disp,
         active_has_neon=detect_account_has_neon(active_acc_obj),
+        active_is_ultra=detect_account_is_ultra(active_acc_obj),
     )
 
     return f"""<!DOCTYPE html>
@@ -3642,7 +3766,7 @@ def render_dashboard_html() -> str:
             width: 100%;
             font-size: 12px;
             line-height: 1.2;
-            min-width: 820px !important;
+            min-width: 720px !important;
             -webkit-font-smoothing: antialiased;
             display: flex;
             flex-direction: column;
@@ -3664,14 +3788,14 @@ def render_dashboard_html() -> str:
             font-variant-numeric: tabular-nums;
         }}
 
-        /* 🚀 官方超紧凑显瘦版心：自适应 720px 至 960px，默认最小宽度零截断 */
+        /* 🚀 默认最窄锁定版心：严格锁定 640px 零冗余排布 */
         .app-container {{
-            width: 100% !important;
-            max-width: 960px !important;
-            min-width: 720px !important;
+            width: 640px !important;
+            max-width: 640px !important;
+            min-width: 640px !important;
             margin: 0 auto;
             box-sizing: border-box;
-            padding: 0 4px;
+            padding: 0 6px;
             flex-shrink: 0;
             display: flex;
             flex-direction: column;
@@ -3929,6 +4053,8 @@ def render_dashboard_html() -> str:
         .btn-settings:hover {{ background: #E2E8F0; }}
         .btn-rotation-gemini {{ background: #4ADE80; color: #000000; font-weight: 900; }}
         .btn-rotation-gemini:hover {{ background: #22C55E; }}
+        .btn-rotation-ultra {{ background: linear-gradient(135deg,#FEF08A 0%,#F59E0B 100%); color: #451A03; font-weight: 900; }}
+        .btn-rotation-ultra:hover {{ background: linear-gradient(135deg,#FDE047 0%,#D97706 100%); }}
         .btn-rotation-claude {{ background: #F59E0B; color: #000000; font-weight: 900; }}
         .btn-rotation-claude:hover {{ background: #D97706; }}
         .btn-rotation-opus {{ background: #FB7185; color: #000000; font-weight: 900; }}
@@ -3939,6 +4065,60 @@ def render_dashboard_html() -> str:
         .btn-rotation-free:hover {{ background: #0EA5E9; }}
         .btn-rotation-off {{ background: #E2E8F0; color: #000000; font-weight: 900; }}
         .btn-rotation-off:hover {{ background: #CBD5E1; }}
+        .neo-select-rotation {{
+            padding: 0 20px 0 7px !important;
+            appearance: none;
+            -webkit-appearance: none;
+            background-image: linear-gradient(45deg, transparent 50%, #000000 50%), linear-gradient(135deg, #000000 50%, transparent 50%);
+            background-position: calc(100% - 11px) 50%, calc(100% - 6px) 50%;
+            background-size: 5px 5px, 5px 5px;
+            background-repeat: no-repeat;
+            cursor: pointer;
+            outline: none;
+        }}
+        .neo-select {{
+            background-color: #F4F0EA;
+            color: #000000;
+            border: 2px solid #000000;
+            border-radius: var(--radius-btn);
+            box-shadow: 2px 2px 0px #000000;
+            font-size: 10.5px;
+            font-weight: 900;
+            padding: 0 22px 0 8px;
+            height: 26px;
+            cursor: pointer;
+            box-sizing: border-box;
+            appearance: none;
+            -webkit-appearance: none;
+            background-image: linear-gradient(45deg, transparent 50%, #000000 50%), linear-gradient(135deg, #000000 50%, transparent 50%);
+            background-position: calc(100% - 11px) 50%, calc(100% - 6px) 50%;
+            background-size: 5px 5px, 5px 5px;
+            background-repeat: no-repeat;
+            outline: none;
+            transition: all 0.08s ease;
+        }}
+        .neo-select:hover {{
+            background-color: #E5E7EB;
+            transform: translate(-1px, -1px);
+            box-shadow: 3px 3px 0px #000000;
+        }}
+        .neo-select.filter-active {{
+            background-color: #FFE600;
+            color: #000000;
+        }}
+        .active-tier-ultra {{
+            background: linear-gradient(135deg, #FEF08A 0%, #F59E0B 100%);
+            color: #451A03;
+            border: 1.5px solid #92400E;
+            font-weight: 900;
+        }}
+        tr.is-ultra-row > td {{
+            border-top: 1.5px solid #D97706;
+            border-bottom: 1.5px solid #D97706;
+        }}
+        tr.is-ultra-row > td:first-child {{
+            box-shadow: inset 4px 0 0 #F59E0B;
+        }}
         /* 向后兼容 */
         .btn-rotation-on {{ background: #4ADE80; color: #000000; font-weight: 900; }}
 
@@ -5454,17 +5634,30 @@ def render_dashboard_html() -> str:
     <div id="toast" class="toast font-mono"></div>
 
     <div class="app-container">
-        <!-- 新野兽派顶栏控制条 (纯净自解释 + 按钮零截断) -->
+        <!-- 新野兽派顶栏控制条 (720px 极简去冗余，零截断) -->
         <div class="top-bar">
             <div class="top-left">
                 <a href="/" class="brand-logo-wrap" title="Antigravity Hub v{__version__}">
                     <img src="/logo.png?v={__version__}" class="brand-logo-img" alt="Antigravity Hub">
                 </a>
-                {active_pill_html}
+                <span class="font-mono" style="font-weight:900; font-size:13px; letter-spacing:-0.3px;">Antigravity Hub</span>
                 <span class="version-badge font-mono" title="Antigravity Hub v{__version__}">v{__version__}</span>
+                {active_pill_html}
             </div>
-            {stats_html}
+            <div style="display:none;">{stats_html}</div>
             <div class="top-right">
+                <button class="btn btn-top btn-import font-mono" id="btn-add-account"
+                        onclick="openImportModal(); event.preventDefault(); event.stopPropagation();"
+                        title="导入账号备份、批量添加或从 IDE 钥匙串一键吸纳">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px; margin-right:2px;"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    添加
+                </button>
+                <button class="btn btn-top btn-refresh-all font-mono"
+                        onclick="doRefreshQuota(this); event.preventDefault(); event.stopPropagation();"
+                        title="手动向 Google 刷新全池最新配额 (快捷键: R · 后台已默认关闭定时探测防封号)">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px; margin-right:2px;"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
+                    刷新
+                </button>
                 <button class="btn btn-top btn-mask font-mono" id="btn-mask-toggle"
                         onclick="toggleAccountMask(); event.preventDefault(); event.stopPropagation();"
                         title="按一下打码，再按一下明文 (快捷键: M)">
@@ -5472,29 +5665,11 @@ def render_dashboard_html() -> str:
                 </button>
                 <button class="btn btn-top btn-settings font-mono"
                         onclick="openSettingsModal(); event.preventDefault(); event.stopPropagation();"
-                        title="控制台设置与预热开关 (快捷键: S)">
+                        title="控制台设置、账号导入导出与预热开关 (快捷键: S)">
                     <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px; margin-right:1px;"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                     设置
                 </button>
                 {rot_btn_html}
-                <button class="btn btn-top btn-refresh-all font-mono"
-                        onclick="doRefreshQuota(this); event.preventDefault(); event.stopPropagation();"
-                        title="手动向 Google 刷新全池最新配额 (快捷键: R · 后台已默认关闭定时探测防封号)">
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px; margin-right:2px;"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
-                    刷新
-                </button>
-                <button class="btn btn-top btn-import font-mono"
-                        onclick="openImportModal(); event.preventDefault(); event.stopPropagation();"
-                        title="导入账号备份、批量添加或从 IDE 钥匙串一键吸纳">
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px; margin-right:2px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                    导入
-                </button>
-                <button class="btn btn-top btn-export font-mono"
-                        onclick="doExportAccounts(); event.preventDefault(); event.stopPropagation();"
-                        title="导出全池账号备份 JSON">
-                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px; margin-right:2px;"><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-                    导出
-                </button>
             </div>
         </div>
 
@@ -5506,16 +5681,20 @@ def render_dashboard_html() -> str:
                 <button id="clear-search" class="btn-clear" onclick="clearSearch()" style="display:none;" title="清空搜索">✕</button>
             </div>
             <div class="filter-group">
-                <button class="filter-tab active" data-filter="all" onclick="setFilter('all', this)">全部 ({total_count})</button>
-                <button class="filter-tab" data-filter="usable" onclick="setFilter('usable', this)"><span class="filter-dot dot-blue"></span>可用</button>
-                <button class="filter-tab" data-filter="healthy" onclick="setFilter('healthy', this)"><span class="filter-dot dot-green"></span>充足</button>
-                <button class="filter-tab" data-filter="warning" onclick="setFilter('warning', this)"><span class="filter-dot dot-red"></span>告急</button>
-                <button class="filter-tab" data-filter="exhausted" onclick="setFilter('exhausted', this)"><span class="filter-dot dot-gray"></span>枯竭</button>
-                <span class="filter-divider" aria-hidden="true"></span>
-                <button class="filter-tab tier-tab" data-tier-filter="PAID_PRO" onclick="toggleTierFilter('PAID_PRO', this)" title="筛选付费 PRO 账号"><span class="filter-dot dot-amber"></span>付费 PRO</button>
-                <button class="filter-tab tier-tab" data-tier-filter="STUDENT_PRO" onclick="toggleTierFilter('STUDENT_PRO', this)" title="筛选学生 PRO 账号"><span class="filter-dot dot-amber"></span>学生 PRO</button>
-                <button class="filter-tab tier-tab" data-tier-filter="FREE_PRO" onclick="toggleTierFilter('FREE_PRO', this)" title="筛选免费 PRO 账号"><span class="filter-dot dot-blue"></span>免费 PRO</button>
-                <button class="filter-tab tier-tab" data-tier-filter="FREE" onclick="toggleTierFilter('FREE', this)" title="筛选 FREE 账号"><span class="filter-dot dot-gray"></span>FREE</button>
+                <select id="status-filter-select" class="neo-select font-mono" onchange="setFilter(this.value)" title="按状态筛选账号">
+                    <option value="all" selected>状态: 全部 ({total_count})</option>
+                    <option value="usable">状态: 可用</option>
+                    <option value="healthy">状态: 充足</option>
+                    <option value="warning">状态: 告急</option>
+                    <option value="exhausted">状态: 枯竭</option>
+                </select>
+                <select id="tier-filter-select" class="neo-select font-mono" onchange="toggleTierFilter(this.value)" title="按账号类别筛选">
+                    <option value="" selected>类别: 全部</option>
+                    <option value="PAID_PRO">类别: 付费 PRO</option>
+                    <option value="STUDENT_PRO">类别: 学生 PRO</option>
+                    <option value="FREE_PRO">类别: 免费 PRO</option>
+                    <option value="FREE">类别: FREE</option>
+                </select>
             </div>
             <div class="stats-counter" id="filter-counter">
                 <b>{total_count}</b> / {total_count}
@@ -5536,13 +5715,13 @@ def render_dashboard_html() -> str:
         <div class="table-wrap">
             <table>
                 <colgroup>
-                    <col style="width: 26px;">   <!-- 批量勾选复选框 -->
-                    <col style="width: 28px;">   <!-- # 序号+拖拽手柄 -->
-                    <col style="width: 76px;">   <!-- 账号类别 (付费 PRO / 免费 PRO / FREE) -->
-                    <col style="width: 112px;">  <!-- 账号 -->
+                    <col style="width: 24px;">   <!-- 批量勾选复选框 -->
+                    <col style="width: 24px;">   <!-- # 序号+拖拽手柄 -->
+                    <col style="width: 70px;">   <!-- 账号类别 (20x ULTRA / 付费 PRO / 免费 PRO / FREE) -->
+                    <col style="width: 96px;">   <!-- 账号 -->
                     <col style="width: 29%;">    <!-- Gemini 官方配额 -->
                     <col style="width: 29%;">    <!-- Claude 官方配额 -->
-                    <col style="width: 86px;">   <!-- 操作 -->
+                    <col style="width: 74px;">   <!-- 操作 -->
                 </colgroup>
                 <thead>
                     <tr>
@@ -5620,6 +5799,7 @@ def render_dashboard_html() -> str:
                         <div class="cfg-field">
                             <select id="cfg-rot-mode" class="neo-select font-mono">
                                 <option value="gemini">全局 Gemini (全池耗尽自动切号)</option>
+                                <option value="ultra_only">仅限 Ultra (仅 Google AI Ultra 账号按 Gemini 轮转)</option>
                                 <option value="paid_pro">付费 PRO (仅黄金满血 PRO 按 Gemini 轮转)</option>
                                 <option value="opus_55">Opus 5.5 专属 (按 Claude 桶 + 周恢复时间优先)</option>
                                 <option value="all_pro">所有 PRO (全部 PRO 轮转，排除纯 FREE)</option>
@@ -5758,9 +5938,15 @@ def render_dashboard_html() -> str:
                 </div>
             </div>
 
-            <div class="settings-footer">
-                <button class="btn-settings-save font-mono" onclick="saveSettings()">保存应用</button>
-                <button class="btn-settings-cancel font-mono" onclick="closeSettingsModal()">关闭</button>
+            <div class="settings-footer" style="justify-content:space-between;">
+                <div style="display:inline-flex; gap:6px;">
+                    <button class="btn btn-top btn-import font-mono" onclick="closeSettingsModal(); openImportModal();" title="导入账号备份、批量添加或从 IDE 钥匙串一键吸纳">+ 添加/导入</button>
+                    <button class="btn btn-top btn-export font-mono" onclick="doExportAccounts();" title="导出全池账号备份 JSON">导出备份</button>
+                </div>
+                <div style="display:inline-flex; gap:8px;">
+                    <button class="btn-settings-save font-mono" onclick="saveSettings()">保存应用</button>
+                    <button class="btn-settings-cancel font-mono" onclick="closeSettingsModal()">关闭</button>
+                </div>
             </div>
         </div>
     </div>
@@ -6584,56 +6770,57 @@ def render_dashboard_html() -> str:
             }}
         }}
 
-        // 🔄 三态循环切换自动轮换开关直通函数 (全局 Gemini ➔ 仅付费 PRO ➔ 关闭 ➔ 全局 Gemini)
-        async function cycleAutoRotation(btn) {{
-            btn.disabled = true;
+        // 🔄 下拉菜单直选自动轮换模式
+        async function selectAutoRotation(el) {{
+            if (!el) return;
+            const reqMode = (el.tagName === 'SELECT') ? el.value : '';
+            el.disabled = true;
             try {{
-                const resp = await fetch('/api/toggle-rotation', {{
-                    method: 'POST'
-                }});
+                const opts = reqMode
+                    ? {{ method: 'POST', headers: {{ 'Content-Type': 'application/json' }}, body: JSON.stringify({{ mode: reqMode }}) }}
+                    : {{ method: 'POST' }};
+                const resp = await fetch('/api/toggle-rotation', opts);
                 if (!resp.ok) throw new Error("HTTP " + resp.status);
                 const res = await resp.json();
-                const mode = res.mode || (res.enabled ? (res.policy === 'paid_pro_only' ? 'paid_pro' : (res.policy === 'opus_55_only' ? 'opus_55' : (res.policy === 'all_pro_only' ? 'all_pro' : (res.policy === 'free_only' ? 'free_only' : 'gemini')))) : 'off');
-                btn.setAttribute('data-mode', mode);
+                const policyMap = {{ ultra_only: 'ultra_only', paid_pro_only: 'paid_pro', opus_55_only: 'opus_55', all_pro_only: 'all_pro', free_only: 'free_only' }};
+                const mode = res.mode || (res.enabled ? (policyMap[res.policy] || 'gemini') : 'off');
+                el.setAttribute('data-mode', mode);
+                if (el.tagName === 'SELECT') el.value = mode;
+
+                const clsMap = {{
+                    gemini: 'btn-rotation-gemini',
+                    ultra_only: 'btn-rotation-ultra',
+                    paid_pro: 'btn-rotation-claude',
+                    opus_55: 'btn-rotation-opus',
+                    all_pro: 'btn-rotation-all-pro',
+                    free_only: 'btn-rotation-free',
+                    off: 'btn-rotation-off'
+                }};
+                el.className = "btn btn-top neo-select-rotation " + (clsMap[mode] || 'btn-rotation-off') + " font-mono";
 
                 if (mode === 'gemini') {{
-                    btn.className = "btn btn-top btn-rotation-gemini font-mono";
-                    btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1.5px; margin-right:3px;"><polygon points="5 3 19 12 5 21 5 3"/></svg>全局 Gemini';
-                    btn.title = "当前模式：全局 Gemini 轮转（全池账号参与耗尽自动切号；点击切换为仅付费 PRO 轮转）";
                     showToast("⚡ 已切换为【全局 Gemini 轮转】：全池账号参与自动切号", "success");
+                }} else if (mode === 'ultra_only') {{
+                    showToast("🏆 已切换为【仅限 Ultra 轮转】：仅在 Google AI Ultra 账号间自动切号", "info");
                 }} else if (mode === 'paid_pro') {{
-                    btn.className = "btn btn-top btn-rotation-claude font-mono";
-                    btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1.5px; margin-right:3px;"><polygon points="5 3 19 12 5 21 5 3"/></svg>付费 PRO';
-                    btn.title = "当前模式：仅付费 PRO 轮转（只在黄金满血 PRO 账号间按 Gemini 桶自动切号；点击切换为 Opus 5.5 专属轮转）";
                     showToast("👑 已切换为【付费 PRO 轮转】：仅在黄金满血 PRO 账号间按 Gemini 桶自动切号", "info");
                 }} else if (mode === 'opus_55') {{
-                    btn.className = "btn btn-top btn-rotation-opus font-mono";
-                    btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1.5px; margin-right:3px;"><polygon points="5 3 19 12 5 21 5 3"/></svg>Opus 5.5';
-                    btn.title = "当前模式：Opus 5.5 专属轮转（专盯 Claude 5.5 桶，按周恢复时间越近越优先；点击切换为所有 PRO）";
                     showToast("🎯 已切换为【Opus 5.5 专属轮转】：专盯 Claude 5.5 桶，优先消耗临近周重置账号", "success");
                 }} else if (mode === 'all_pro') {{
-                    btn.className = "btn btn-top btn-rotation-all-pro font-mono";
-                    btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1.5px; margin-right:3px;"><polygon points="5 3 19 12 5 21 5 3"/></svg>所有 PRO';
-                    btn.title = "当前模式：所有 PRO 轮转（全部 PRO 账号间自动切号，严格排除纯 FREE 避免 503；点击切换为仅限免费）";
                     showToast("⚡ 已切换为【所有 PRO 轮转】：全部 PRO 账号参与接力，自动排除纯 FREE", "success");
                 }} else if (mode === 'free_only') {{
-                    btn.className = "btn btn-top btn-rotation-free font-mono";
-                    btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1.5px; margin-right:3px;"><polygon points="5 3 19 12 5 21 5 3"/></svg>仅限免费';
-                    btn.title = "当前模式：仅限免费账号轮转（仅在非黄金免费与普通免费 PRO 账号间自动切号；点击关闭轮转）";
                     showToast("🧊 已切换为【仅限免费轮转】：仅使用免费系账号池，严密保护黄金 PRO 额度", "info");
                 }} else {{
-                    btn.className = "btn btn-top btn-rotation-off font-mono";
-                    btn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1.5px; margin-right:3px;"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>已关闭';
-                    btn.title = "当前模式：彻底关闭自动轮转（看门狗已冻结，不自动切号；点击开启全局 Gemini 轮转）";
                     showToast("🚫 已彻底关闭自动轮转：看门狗已冻结，不会自动切号", "warning");
                 }}
             }} catch (err) {{
                 showToast("❌ 切换轮换状态失败: " + err.message, "error");
             }} finally {{
-                btn.disabled = false;
+                el.disabled = false;
             }}
         }}
-        window.toggleAutoRotation = cycleAutoRotation;
+        window.cycleAutoRotation = selectAutoRotation;
+        window.toggleAutoRotation = selectAutoRotation;
 
         let currentPage = 1;
         const PAGE_SIZE = 20;
@@ -6769,19 +6956,24 @@ def render_dashboard_html() -> str:
         }}
 
         function setFilter(filterType, btn) {{
-            currentFilter = filterType;
+            currentFilter = filterType || 'all';
             currentPage = 1;
-            document.querySelectorAll('.filter-tab[data-filter]').forEach(b => b.classList.remove('active'));
-            if (btn) btn.classList.add('active');
+            const statusSel = document.getElementById('status-filter-select');
+            if (statusSel) {{
+                statusSel.value = currentFilter;
+                statusSel.classList.toggle('filter-active', currentFilter !== 'all');
+            }}
             filterTable();
         }}
 
         function toggleTierFilter(tierCode, btn) {{
-            currentTierFilter = (currentTierFilter === tierCode) ? '' : tierCode;
+            currentTierFilter = tierCode || '';
             currentPage = 1;
-            document.querySelectorAll('.tier-tab[data-tier-filter]').forEach(b => {{
-                b.classList.toggle('active', b.getAttribute('data-tier-filter') === currentTierFilter);
-            }});
+            const tierSel = document.getElementById('tier-filter-select');
+            if (tierSel) {{
+                tierSel.value = currentTierFilter;
+                tierSel.classList.toggle('filter-active', Boolean(currentTierFilter));
+            }}
             filterTable();
         }}
 
@@ -6871,11 +7063,13 @@ def render_dashboard_html() -> str:
                 else freeCount++;
 
                 const cver = tr.getAttribute('data-claude-ver') || '';
+                const isUltra = tr.getAttribute('data-ultra') === '1';
                 const isRegRestricted = tr.getAttribute('data-region-restricted') === '1';
                 const matchQuery = !q || email.toLowerCase().includes(q)
                     || (q === '5.5' && cver === '5.5')
                     || (q === '4.6' && cver === '4.6')
                     || (q === '下架' && cver === '4.6')
+                    || (q === 'ultra' && isUltra)
                     || ((q === '付费' || q === 'paid') && tier === 'PAID_PRO')
                     || ((q === '免费pro' || q === 'freepro') && tier === 'FREE_PRO')
                     || (q === 'pro' && (tier === 'PAID_PRO' || tier === 'FREE_PRO'))
@@ -6910,8 +7104,8 @@ def render_dashboard_html() -> str:
                 }}
             }});
 
-            const allTab = document.querySelector('.filter-tab[data-filter="all"]');
-            if (allTab) allTab.textContent = `全部 (${{allRows.length}})`;
+            const allOpt = document.querySelector('#status-filter-select option[value="all"]');
+            if (allOpt) allOpt.textContent = `状态: 全部 (${{allRows.length}})`;
 
             // 4. 🎯 单页上限 15 个的分页算法
             const totalMatched = matchedRows.length;
@@ -6959,8 +7153,7 @@ def render_dashboard_html() -> str:
             const urlParams = new URLSearchParams(window.location.search);
             const f = urlParams.get('filter');
             if (f) {{
-                const btn = document.querySelector(`.filter-tab[data-filter="${{f}}"]`);
-                if (btn) setFilter(f, btn);
+                setFilter(f);
             }}
             const s = urlParams.get('sort');
             if (s === 'gemini_w') {{
@@ -7653,24 +7846,15 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             except Exception:
                 pass
 
-            if req_mode in ("gemini", "paid_pro", "opus_55", "all_pro", "free_only", "off"):
+            from core.rotator import ROTATION_MODES
+            if req_mode in ROTATION_MODES:
                 next_mode = req_mode
             else:
-                if cur_mode == "gemini":
-                    next_mode = "paid_pro"
-                elif cur_mode == "paid_pro":
-                    next_mode = "opus_55"
-                elif cur_mode == "opus_55":
-                    next_mode = "all_pro"
-                elif cur_mode == "all_pro":
-                    next_mode = "free_only"
-                elif cur_mode == "free_only":
-                    next_mode = "off"
-                else:
-                    next_mode = "gemini"
+                idx = ROTATION_MODES.index(cur_mode) if cur_mode in ROTATION_MODES else -1
+                next_mode = ROTATION_MODES[(idx + 1) % len(ROTATION_MODES)]
 
             new_cfg = set_auto_rotation_config(mode=next_mode)
-            logger.info(f"🔄 [轮换开关五态切换] 用户通过 Web UI 切换自动轮换模式: {cur_mode} -> {next_mode}")
+            logger.info(f"🔄 [轮换开关七态切换] 用户通过 Web UI 切换自动轮换模式: {cur_mode} -> {next_mode}")
             resp_bytes = json.dumps(new_cfg).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -7679,12 +7863,24 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             return
 
         elif parsed.path == "/api/refresh":
+            req_email = ""
             try:
-                ENGINE.auto_ingest_system_account()
-            except Exception as e:
-                logger.warning(f"刷新前嗅探活跃账号异常: {e}")
-            # 手动点击刷新按钮时按需向 Google 同步最新配额，日常后台彻底静默零轮询
-            ENGINE.refresh_all_quotas()
+                if post_data.strip().startswith("{"):
+                    req_j = json.loads(post_data)
+                    req_email = str(req_j.get("email") or "").strip()
+                else:
+                    req_email = (params.get("email", [""])[0] or "").strip()
+            except Exception:
+                pass
+            if req_email:
+                ENGINE.refresh_accounts_by_emails([req_email], probe_meta=True)
+            else:
+                try:
+                    ENGINE.auto_ingest_system_account()
+                except Exception as e:
+                    logger.warning(f"刷新前嗅探活跃账号异常: {e}")
+                # 手动点击刷新按钮时按需向 Google 同步最新配额，日常后台彻底静默零轮询
+                ENGINE.refresh_all_quotas()
             html = render_table_rows(include_oob=True)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")

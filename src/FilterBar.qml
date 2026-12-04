@@ -31,7 +31,7 @@ Item {
 
     RowLayout {
         anchors.fill: parent
-        spacing: 6
+        spacing: 5
 
         // -------------------------------------------------------------
         // 1. 实时搜索输入框 (支持快捷键 / 聚焦，紧凑自适应宽度)
@@ -39,9 +39,9 @@ Item {
         Rectangle {
             id: searchBox
             Layout.fillWidth: true
-            Layout.minimumWidth: 82
-            Layout.preferredWidth: 96
-            Layout.maximumWidth: 168
+            Layout.minimumWidth: 120
+            Layout.preferredWidth: 180
+            Layout.maximumWidth: 260
             Layout.preferredHeight: 30
             radius: 0
             color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26"
@@ -153,154 +153,261 @@ Item {
         }
 
         // -------------------------------------------------------------
-        // 2. 五大状态过滤胶囊标签组 (全部、可用、充足、告急、枯竭)
+        // 2. 状态筛选下拉菜单 (全部 / 可用 / 充足 / 告急 / 枯竭)
         // -------------------------------------------------------------
-        RowLayout {
-            spacing: 3
+        ComboBox {
+            id: statusCombo
+            Layout.preferredWidth: 112
+            Layout.preferredHeight: 28
+            textRole: "label"
+            valueRole: "key"
+            property string activeKey: proxyModel ? proxyModel.statusTab : "all"
+            property bool isFiltered: activeKey !== "all"
 
-            Repeater {
-                model: [
-                    { key: "all", label: qsTr("All"), dot: "" },
-                    { key: "usable", label: qsTr("Usable"), dot: (theme && theme.accent) ? theme.accent : "#7daea3" },
-                    { key: "plentiful", label: qsTr("Plentiful"), dot: (theme && theme.goodText) ? theme.goodText : "#5fc97f" },
-                    { key: "warning", label: qsTr("Warning"), dot: (theme && theme.warningText) ? theme.warningText : "#ffc27a" },
-                    { key: "exhausted", label: qsTr("Exhausted"), dot: (theme && theme.dangerText) ? theme.dangerText : "#ff5f4a" }
-                ]
+            model: [
+                { key: "all", label: qsTr("Status: All"), dot: (theme && theme.accent) ? theme.accent : "#7daea3" },
+                { key: "usable", label: qsTr("Status: Usable"), dot: (theme && theme.accent) ? theme.accent : "#7daea3" },
+                { key: "plentiful", label: qsTr("Status: Plentiful"), dot: (theme && theme.goodText) ? theme.goodText : "#5fc97f" },
+                { key: "warning", label: qsTr("Status: Warning"), dot: (theme && theme.warningText) ? theme.warningText : "#ffc27a" },
+                { key: "exhausted", label: qsTr("Status: Exhausted"), dot: (theme && theme.dangerText) ? theme.dangerText : "#ff5f4a" }
+            ]
 
-                delegate: Rectangle {
-                    id: tabCapsule
-                    required property var modelData
-                    property bool isActive: proxyModel ? (proxyModel.statusTab === modelData.key) : (modelData.key === "all")
+            currentIndex: {
+                for (var i = 0; i < model.length; ++i) {
+                    if (model[i].key === activeKey) return i;
+                }
+                return 0;
+            }
 
-                    implicitWidth: tabRow.implicitWidth + 12
-                    implicitHeight: 28
+            onActivated: function(idx) {
+                if (proxyModel && idx >= 0 && idx < model.length) {
+                    proxyModel.statusTab = model[idx].key;
+                }
+            }
+
+            indicator: Text {
+                x: statusCombo.width - width - 8
+                y: statusCombo.topPadding + (statusCombo.availableHeight - height) / 2
+                text: "▼"
+                font.pixelSize: 8
+                color: statusCombo.isFiltered ?
+                       ((theme && theme.accentText) ? theme.accentText : "#FFFFFF") :
+                       ((theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#9CA3AF")
+            }
+
+            background: Rectangle {
+                color: statusCombo.isFiltered ?
+                       ((theme && theme.surface3) ? theme.surface3 : "#3c3836") :
+                       (statusCombo.hovered ?
+                           ((theme && theme.surface3) ? theme.surface3 : "#2a2b36") :
+                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26"))
+                radius: 0
+                border.width: 1
+                border.color: (statusCombo.isFiltered || statusCombo.popup.visible || statusCombo.hovered) ?
+                              ((theme && theme.accent) ? theme.accent : "#7daea3") :
+                              ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#3dffffff")
+            }
+
+            contentItem: Text {
+                leftPadding: 8
+                rightPadding: 20
+                text: statusCombo.displayText
+                font.family: theme.uiFont
+                font.pixelSize: 11
+                font.bold: statusCombo.isFiltered
+                renderType: Text.NativeRendering
+                elide: Text.ElideRight
+                verticalAlignment: Text.AlignVCenter
+                color: statusCombo.isFiltered ?
+                       ((theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#FFFFFF")) :
+                       ((theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : "#CBD5E1")
+            }
+
+            delegate: ItemDelegate {
+                width: statusCombo.width
+                height: 28
+                highlighted: statusCombo.highlightedIndex === index
+                contentItem: RowLayout {
+                    spacing: 6
+                    Rectangle {
+                        width: 5
+                        height: 5
+                        radius: 0
+                        color: modelData.dot
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: modelData.label
+                        font.family: theme.uiFont
+                        font.pixelSize: 11
+                        font.bold: statusCombo.currentIndex === index
+                        renderType: Text.NativeRendering
+                        verticalAlignment: Text.AlignVCenter
+                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
+                    }
+                }
+                background: Rectangle {
+                    color: highlighted ?
+                           ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#264f78") :
+                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26")
                     radius: 0
+                }
+                onClicked: {
+                    statusCombo.currentIndex = index;
+                    statusCombo.activated(index);
+                    statusCombo.popup.close();
+                }
+            }
 
-                    color: isActive ?
-                           ((theme && theme.surface3) ? theme.surface3 : "#3c3836") :
-                           (tabMouse.containsMouse ?
-                               ((theme && theme.surface2) ? theme.surface2 : "#1c1c1c") : "transparent")
+            popup: Popup {
+                y: statusCombo.height + 2
+                width: statusCombo.width
+                implicitHeight: Math.min(200, contentItem.contentHeight + 4)
+                padding: 2
+                contentItem: ListView {
+                    clip: true
+                    implicitHeight: contentHeight
+                    model: statusCombo.delegateModel
+                    currentIndex: statusCombo.highlightedIndex
+                    highlightMoveDuration: 0
+                    boundsBehavior: Flickable.StopAtBounds
+                }
+                background: Rectangle {
+                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26"
+                    border.color: (theme && theme.accent) ? theme.accent : "#7daea3"
                     border.width: 1
-                    border.color: isActive ?
-                                  ((theme && theme.accent) ? theme.accent : "#7daea3") :
-                                  ((theme && theme.controlBorder) ? theme.controlBorder : "#3dffffff")
-
-                    Behavior on color { ColorAnimation { duration: 120 } }
-                    Behavior on border.color { ColorAnimation { duration: 120 } }
-
-                    RowLayout {
-                        id: tabRow
-                        anchors.centerIn: parent
-                        spacing: 4
-
-                        // 状态色标小方块 (Marker 4: 全部在激活时显示 theme.accent 小方块)
-                        Rectangle {
-                            visible: (modelData.dot !== "") || (tabCapsule.isActive && modelData.key === "all")
-                            width: 5
-                            height: 5
-                            radius: 0
-                            color: (modelData.key === "all" && tabCapsule.isActive) ?
-                                   ((theme && theme.accent) ? theme.accent : "#7daea3") :
-                                   (modelData.dot !== "" ? modelData.dot : "transparent")
-                        }
-
-                        Text {
-                            text: modelData.label
-                            font.family: theme.uiFont
-                            font.pixelSize: 11
-                            font.bold: tabCapsule.isActive
-                            renderType: Text.NativeRendering
-                            color: tabCapsule.isActive ?
-                                   ((theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#FFFFFF")) :
-                                   ((theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#CBD5E1")
-                        }
-                    }
-
-                    MouseArea {
-                        id: tabMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (proxyModel) proxyModel.statusTab = modelData.key;
-                        }
-                    }
+                    radius: 0
                 }
             }
         }
 
-        // 竖向分隔线 (状态筛选 | 账号类别快筛)
-        Rectangle {
-            width: 1
-            Layout.preferredWidth: 1
-            Layout.preferredHeight: 18
-            color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1fffffff"
-        }
-
         // -------------------------------------------------------------
-        // 2.5. 四档账号类别快筛胶囊组 (付费 PRO / 学生 PRO / 免费 PRO / FREE)
+        // 2.5. 账号类别筛选下拉菜单 (全部 / 付费 PRO / 学生 PRO / 免费 PRO / FREE)
         // -------------------------------------------------------------
-        RowLayout {
-            spacing: 2
+        ComboBox {
+            id: tierCombo
+            Layout.preferredWidth: 116
+            Layout.preferredHeight: 28
+            textRole: "label"
+            valueRole: "key"
+            property string activeTierKey: proxyModel ? proxyModel.tierFilter : ""
+            property bool isFiltered: activeTierKey.length > 0
 
-            Repeater {
-                model: [
-                    { key: "PAID_PRO", label: qsTr("Paid Pro"), color: (theme && theme.mode === "light") ? "#D97706" : "#F59E0B", textCol: (theme && theme.mode === "light") ? "#B45309" : "#FBBF24" },
-                    { key: "STUDENT_PRO", label: qsTr("Student Pro"), color: (theme && theme.mode === "light") ? "#D97706" : "#F59E0B", textCol: (theme && theme.mode === "light") ? "#B45309" : "#FBBF24" },
-                    { key: "FREE_PRO", label: qsTr("Free Pro"), color: (theme && theme.mode === "light") ? "#0284C7" : "#22D3EE", textCol: (theme && theme.mode === "light") ? "#0369A1" : "#67E8F9" },
-                    { key: "FREE", label: qsTr("Free"), color: (theme && theme.mode === "light") ? "#6B7280" : "#9CA3AF", textCol: (theme && theme.mode === "light") ? "#4B5563" : "#D1D5DB" }
-                ]
+            model: [
+                { key: "", label: qsTr("Tier: All"), color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#9CA3AF", textCol: (theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : "#CBD5E1" },
+                { key: "PAID_PRO", label: qsTr("Tier: Paid Pro"), color: (theme && theme.mode === "light") ? "#D97706" : "#F59E0B", textCol: (theme && theme.mode === "light") ? "#B45309" : "#FBBF24" },
+                { key: "STUDENT_PRO", label: qsTr("Tier: Student Pro"), color: (theme && theme.mode === "light") ? "#D97706" : "#F59E0B", textCol: (theme && theme.mode === "light") ? "#B45309" : "#FBBF24" },
+                { key: "FREE_PRO", label: qsTr("Tier: Free Pro"), color: (theme && theme.mode === "light") ? "#0284C7" : "#22D3EE", textCol: (theme && theme.mode === "light") ? "#0369A1" : "#67E8F9" },
+                { key: "FREE", label: qsTr("Tier: Free"), color: (theme && theme.mode === "light") ? "#6B7280" : "#9CA3AF", textCol: (theme && theme.mode === "light") ? "#4B5563" : "#D1D5DB" }
+            ]
 
-                delegate: Rectangle {
-                    id: tierCapsule
-                    required property var modelData
-                    property bool isSelected: proxyModel ? (proxyModel.tierFilter === modelData.key) : false
+            currentIndex: {
+                for (var i = 0; i < model.length; ++i) {
+                    if (model[i].key === activeTierKey) return i;
+                }
+                return 0;
+            }
 
-                    implicitWidth: tierPillRow.implicitWidth + 8
-                    implicitHeight: 28
+            readonly property var curItem: (currentIndex >= 0 && currentIndex < model.length) ? model[currentIndex] : model[0]
+
+            onActivated: function(idx) {
+                if (proxyModel && idx >= 0 && idx < model.length) {
+                    proxyModel.tierFilter = model[idx].key;
+                }
+            }
+
+            indicator: Text {
+                x: tierCombo.width - width - 8
+                y: tierCombo.topPadding + (tierCombo.availableHeight - height) / 2
+                text: "▼"
+                font.pixelSize: 8
+                color: tierCombo.isFiltered ? tierCombo.curItem.textCol :
+                       ((theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#9CA3AF")
+            }
+
+            background: Rectangle {
+                color: tierCombo.isFiltered ?
+                       Qt.alpha(tierCombo.curItem.color, 0.20) :
+                       (tierCombo.hovered ?
+                           ((theme && theme.surface3) ? theme.surface3 : "#2a2b36") :
+                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26"))
+                radius: 0
+                border.width: 1
+                border.color: tierCombo.isFiltered ?
+                              tierCombo.curItem.color :
+                              ((tierCombo.popup.visible || tierCombo.hovered) ?
+                                  ((theme && theme.accent) ? theme.accent : "#7daea3") :
+                                  ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#3dffffff"))
+            }
+
+            contentItem: Text {
+                leftPadding: 8
+                rightPadding: 20
+                text: tierCombo.displayText
+                font.family: theme.monoFont
+                font.pixelSize: 11
+                font.weight: tierCombo.isFiltered ? Font.Bold : Font.DemiBold
+                renderType: Text.NativeRendering
+                elide: Text.ElideRight
+                verticalAlignment: Text.AlignVCenter
+                color: tierCombo.isFiltered ? tierCombo.curItem.textCol :
+                       ((theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : "#CBD5E1")
+            }
+
+            delegate: ItemDelegate {
+                width: tierCombo.width
+                height: 28
+                highlighted: tierCombo.highlightedIndex === index
+                contentItem: RowLayout {
+                    spacing: 6
+                    Rectangle {
+                        width: 5
+                        height: 5
+                        radius: 0
+                        color: modelData.color
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: modelData.label
+                        font.family: theme.monoFont
+                        font.pixelSize: 11
+                        font.weight: tierCombo.currentIndex === index ? Font.Bold : Font.DemiBold
+                        renderType: Text.NativeRendering
+                        verticalAlignment: Text.AlignVCenter
+                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
+                    }
+                }
+                background: Rectangle {
+                    color: highlighted ?
+                           ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#264f78") :
+                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26")
                     radius: 0
-                    color: isSelected ? Qt.alpha(modelData.color, 0.22) :
-                           (tierPillMouse.containsMouse ? Qt.alpha(modelData.color, 0.10) : "transparent")
+                }
+                onClicked: {
+                    tierCombo.currentIndex = index;
+                    tierCombo.activated(index);
+                    tierCombo.popup.close();
+                }
+            }
+
+            popup: Popup {
+                y: tierCombo.height + 2
+                width: tierCombo.width
+                implicitHeight: Math.min(200, contentItem.contentHeight + 4)
+                padding: 2
+                contentItem: ListView {
+                    clip: true
+                    implicitHeight: contentHeight
+                    model: tierCombo.delegateModel
+                    currentIndex: tierCombo.highlightedIndex
+                    highlightMoveDuration: 0
+                    boundsBehavior: Flickable.StopAtBounds
+                }
+                background: Rectangle {
+                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26"
+                    border.color: (theme && theme.accent) ? theme.accent : "#7daea3"
                     border.width: 1
-                    border.color: isSelected ? modelData.color :
-                                  (tierPillMouse.containsMouse ? modelData.color :
-                                  ((theme && theme.controlBorder) ? theme.controlBorder : "#3dffffff"))
-
-                    RowLayout {
-                        id: tierPillRow
-                        anchors.centerIn: parent
-                        spacing: 3
-
-                        Rectangle {
-                            width: 5
-                            height: 5
-                            radius: 0
-                            color: modelData.color
-                        }
-
-                        Text {
-                            text: modelData.label
-                            font.family: theme.monoFont
-                            font.pixelSize: 10
-                            font.weight: tierCapsule.isSelected ? Font.Bold : Font.DemiBold
-                            renderType: Text.NativeRendering
-                            color: tierCapsule.isSelected ? modelData.textCol :
-                                   ((theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : "#CBD5E1")
-                        }
-                    }
-
-                    MouseArea {
-                        id: tierPillMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        ToolTip.visible: containsMouse
-                        ToolTip.text: qsTr("Filter by tier: %1").arg(modelData.label)
-                        onClicked: {
-                            if (!proxyModel) return;
-                            proxyModel.tierFilter = (proxyModel.tierFilter === modelData.key) ? "" : modelData.key;
-                        }
-                    }
+                    radius: 0
                 }
             }
         }
