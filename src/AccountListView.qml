@@ -6,35 +6,44 @@ Item {
     id: accountListView
 
     // =========================================================================
-    // 0. 响应式共享列几何常数 (Strict Header-Data Row Synchronization)
-    //    10px 固定开销 = 外框 2px (左右各 1px) + 右侧独立滚动条槽位 8px
-    //    最小窗宽 780px -> innerTableWidth = 746px
-    //    默认窗宽 880px -> innerTableWidth = 846px
+    // 0. 640px 锁定宽度的精密列几何常数 (Strict Header-Data Row Synchronization)
+    //    innerChromeWidth = 620px (Main 10px L/R margin)
+    //    8px 固定开销 = 外框 2px (左右各 1px) + 右侧独立滚动条槽位 6px
+    //    innerTableWidth = 612px = 24 + 22 + 68 + 114 + 166 + 166 + 52
     // =========================================================================
-    readonly property int innerTableWidth: Math.max(746, Math.floor(width) - 10)
-    readonly property int fixedColsWidth: 28 + 28 + 78 + 72
-    readonly property int flexColsWidth: Math.max(540, innerTableWidth - fixedColsWidth)
-
+    readonly property int innerTableWidth: 612
     readonly property int availColsWidth: innerTableWidth
-    readonly property int extraColsWidth: Math.max(0, flexColsWidth - 540)
-    readonly property int extraAccWidth: Math.round(extraColsWidth * 0.25)
-    readonly property int extraGeminiWidth: Math.round(extraColsWidth * 0.375)
-    readonly property int extraClaudeWidth: Math.max(0, extraColsWidth - extraAccWidth - extraGeminiWidth)
+    readonly property int extraColsWidth: 0
+    readonly property int extraAccWidth: 0
+    readonly property int extraGeminiWidth: 0
+    readonly property int extraClaudeWidth: 0
 
-    readonly property int colCheckWidth: 28
-    readonly property int colIndexWidth: 28
-    readonly property int colTierWidth: 78
-    readonly property int colAccountWidth: Math.round(flexColsWidth * 0.25)
-    readonly property int colGeminiWidth: Math.floor((flexColsWidth - colAccountWidth) * 0.5)
-    readonly property int colClaudeWidth: Math.max(203, flexColsWidth - colAccountWidth - colGeminiWidth)
-    readonly property int colActionWidth: 72
+    readonly property int colCheckWidth: 24
+    readonly property int colIndexWidth: 22
+    readonly property int colTierWidth: 68
+    readonly property int colAccountWidth: 114
+    readonly property int colGeminiWidth: 166
+    readonly property int colClaudeWidth: 166
+    readonly property int colActionWidth: 52
     readonly property int rowHeight: 38
     readonly property int pageSize: 20
+    property int currentPageIndex: 0
     readonly property int pageCount: Math.max(1, Math.ceil(listView.count / pageSize))
-    readonly property int currentPage: Math.min(pageCount - 1, Math.floor((listView.contentY + 1) / (rowHeight * pageSize)))
+    readonly property int currentPage: Math.max(0, Math.min(pageCount - 1, currentPageIndex))
+
     function gotoPage(p) {
-        var pg = Math.max(0, Math.min(pageCount - 1, p));
-        listView.positionViewAtIndex(pg * pageSize, ListView.Beginning);
+        currentPageIndex = Math.max(0, Math.min(pageCount - 1, p));
+        listView.contentY = 0;
+        var startIdx = currentPageIndex * pageSize;
+        if (listView.count > 0) {
+            listView.currentIndex = Math.min(startIdx, listView.count - 1);
+        }
+    }
+
+    onPageCountChanged: {
+        if (currentPageIndex >= pageCount) {
+            currentPageIndex = Math.max(0, pageCount - 1);
+        }
     }
 
     // Modal guard & dismissal for Main.qml
@@ -44,7 +53,6 @@ Item {
         if (deleteConfirmDialog.visible) deleteConfirmDialog.close();
     }
 
-    // Pending single-row or batch delete target list
     property var pendingDeleteEmails: []
 
     function openDeleteConfirm(emails) {
@@ -55,7 +63,7 @@ Item {
     }
 
     // =========================================================================
-    // 拖拽排序状态与坐标映射 (统一使用 accountListView 坐标系，修复偏移)
+    // 拖拽排序状态与坐标映射
     // =========================================================================
     property int dragFromIndex: -1
     property int dragTargetRow: -1
@@ -86,7 +94,6 @@ Item {
         dragCursorX = posInRoot.x;
         dragCursorY = posInRoot.y;
 
-        // 边缘自动滚屏，支持跨视口拖拽排序
         var posInList = sourceItem.mapToItem(listView, mouseX, mouseY);
         if (listView.contentHeight > listView.height) {
             if (posInList.y < 24 && listView.contentY > 0) {
@@ -99,10 +106,12 @@ Item {
         var posInContent = sourceItem.mapToItem(listView.contentItem, mouseX, mouseY);
         var clampedY = Math.max(0, Math.min(Math.max(0, listView.contentHeight - 1), posInContent.y));
 
-        var targetRow = Math.floor(clampedY / rowHeight);
-        targetRow = Math.max(0, Math.min(listView.count - 1, targetRow));
+        var pageStart = accountListView.currentPage * accountListView.pageSize;
+        var pageEnd = Math.min(listView.count - 1, pageStart + accountListView.pageSize - 1);
+        var targetRow = pageStart + Math.floor(clampedY / rowHeight);
+        targetRow = Math.max(pageStart, Math.min(pageEnd, targetRow));
 
-        var yInRow = clampedY - (targetRow * rowHeight);
+        var yInRow = clampedY - ((targetRow - pageStart) * rowHeight);
         var insertBefore = (yInRow < rowHeight / 2);
 
         dragTargetRow = targetRow;
@@ -183,7 +192,6 @@ Item {
         }
     }
 
-    // 账号配额统计计数
     readonly property int availableCount: {
         if (!accountModel) return 0;
         var count = 0;
@@ -221,7 +229,6 @@ Item {
         }
     }
 
-    // 选中的账号集合
     property var selectedEmails: ({})
     property int selectedCount: Object.keys(selectedEmails).length
 
@@ -257,17 +264,21 @@ Item {
         selectionChanged(Object.keys(selectedEmails).length);
     }
 
-    // 快捷键列表导航方法 (供 Main.qml 全局快捷键调用)
+    // 快捷键列表导航方法 (严格限定在当前页 20 条范围内)
     function selectNext() {
         if (listView.count === 0) return;
-        var nextIdx = Math.min(listView.currentIndex + 1, listView.count - 1);
+        var pageStart = currentPage * pageSize;
+        var pageEnd = Math.min(listView.count - 1, pageStart + pageSize - 1);
+        var nextIdx = Math.min(Math.max(pageStart, listView.currentIndex + 1), pageEnd);
         listView.currentIndex = nextIdx;
         listView.positionViewAtIndex(nextIdx, ListView.Contain);
     }
 
     function selectPrevious() {
         if (listView.count === 0) return;
-        var prevIdx = Math.max(listView.currentIndex - 1, 0);
+        var pageStart = currentPage * pageSize;
+        var pageEnd = Math.min(listView.count - 1, pageStart + pageSize - 1);
+        var prevIdx = Math.max(pageStart, Math.min(pageEnd, listView.currentIndex - 1));
         listView.currentIndex = prevIdx;
         listView.positionViewAtIndex(prevIdx, ListView.Contain);
     }
@@ -285,7 +296,6 @@ Item {
         }
     }
 
-    // Compatibility aliases
     function selectNextRow() { selectNext(); }
     function selectPrevRow() { selectPrevious(); }
     function switchSelectedRow() { activateCurrent(); }
@@ -307,7 +317,6 @@ Item {
         return (theme && theme.mode === "light") ? "#EA580C" : "#FB923C";
     }
 
-    // 配额百分比整数格式化
     function formatQuotaPct(ratio) {
         if (ratio === undefined || ratio === null || isNaN(ratio)) return "0%";
         var clamped = Math.max(0.0, Math.min(1.0, Number(ratio)));
@@ -324,12 +333,67 @@ Item {
         return rawVal;
     }
 
+    function parseCountdownSeconds(rawVal) {
+        if (!rawVal) return -1;
+        var s = String(rawVal).trim();
+        var m = s.match(/^(\d+)d\s+(\d+)h$/);
+        if (m) return (parseInt(m[1], 10) * 86400) + (parseInt(m[2], 10) * 3600);
+        m = s.match(/^(\d+)h\s+(\d+)m$/);
+        if (m) return (parseInt(m[1], 10) * 3600) + (parseInt(m[2], 10) * 60);
+        m = s.match(/^(\d+)m\s+(\d+)s$/);
+        if (m) return (parseInt(m[1], 10) * 60) + parseInt(m[2], 10);
+        m = s.match(/^(\d+)s$/);
+        if (m) return parseInt(m[1], 10);
+        return -1;
+    }
+
+    function isImminentReset(rawVal, quotaW, is5h, resetTs) {
+        if (is5h && quotaW < 0.01) return false;
+        if (resetTs && resetTs > 0) {
+            var rem = resetTs - Math.floor(Date.now() / 1000);
+            return rem > 0 && rem < 600;
+        }
+        var sec = parseCountdownSeconds(rawVal);
+        return sec > 0 && sec < 600;
+    }
+
+    function formatWallClockFromEpoch(epochSec) {
+        if (accountModel && typeof accountModel.formatWallClock === "function") {
+            return accountModel.formatWallClock(epochSec);
+        }
+        var d = new Date(epochSec * 1000);
+        var now = new Date();
+        var hh = ("0" + d.getHours()).slice(-2);
+        var mm = ("0" + d.getMinutes()).slice(-2);
+        if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) {
+            return hh + ":" + mm;
+        }
+        var mo = ("0" + (d.getMonth() + 1)).slice(-2);
+        var dd = ("0" + d.getDate()).slice(-2);
+        return mo + "-" + dd + " " + hh + ":" + mm;
+    }
+
+    function buildQuotaTooltip(label, rawVal, quotaW, is5h, resetTs) {
+        if (is5h && quotaW < 0.01) return label + ": " + qsTr("Depleted");
+        var epoch = (resetTs && resetTs > 0) ? resetTs : 0;
+        if (epoch <= 0) {
+            var sec = parseCountdownSeconds(rawVal);
+            if (sec > 0) {
+                epoch = Math.floor(Date.now() / 1000) + sec;
+            }
+        }
+        if (epoch > 0) {
+            return label + ": " + qsTr("Resets %1").arg(formatWallClockFromEpoch(epoch));
+        }
+        return "";
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 6
 
         // =============================================================
-        // 表格总容器：0px 直角 + 1px 发丝外框
+        // 表格总容器：0px 直角 + 1px 发丝外框 + 顶部精工高光
         // =============================================================
         Rectangle {
             id: tableWrap
@@ -343,18 +407,28 @@ Item {
                           ((theme && theme.mode === "light") ? "#380F172A" : "#38ECF2EE"))
             clip: true
 
+            Rectangle {
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.margins: 1
+                height: 1
+                z: 20
+                color: (theme && theme.mode === "light") ? "#FFFFFF" : "#0DFFFFFF"
+            }
+
             ColumnLayout {
                 anchors.fill: parent
                 anchors.margins: 1
                 spacing: 0
 
                 // =============================================================
-                // 1. 固定表格表头行 (28px 高)
+                // 1. 固定表格表头行 (26px 高)
                 // =============================================================
                 Rectangle {
                     id: headerRow
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 28
+                    Layout.preferredHeight: 26
                     radius: 0
                     color: (theme && theme.surface1) ? theme.surface1 : ((theme && theme.mode === "light") ? "#FFFFFF" : "#13221D")
                     border.width: 0
@@ -370,10 +444,10 @@ Item {
                     RowLayout {
                         anchors.fill: parent
                         anchors.leftMargin: 0
-                        anchors.rightMargin: 8
+                        anchors.rightMargin: 6
                         spacing: 0
 
-                        // Col 1: 全选复选框 (28px)
+                        // Col 1: 全选复选框 (24px)
                         Item {
                             Layout.preferredWidth: colCheckWidth
                             Layout.minimumWidth: colCheckWidth
@@ -381,8 +455,9 @@ Item {
                             Layout.fillHeight: true
                             CheckBox {
                                 anchors.centerIn: parent
-                                implicitWidth: 18
-                                implicitHeight: 18
+                                anchors.horizontalCenterOffset: 1
+                                implicitWidth: 16
+                                implicitHeight: 16
                                 padding: 0
                                 checked: accountListView.selectedCount > 0 &&
                                          proxyModel && (accountListView.selectedCount === proxyModel.rowCount())
@@ -396,7 +471,7 @@ Item {
                             }
                         }
 
-                        // Col 2: # 序号 (28px)
+                        // Col 2: # 序号 (22px)
                         Rectangle {
                             Layout.preferredWidth: colIndexWidth
                             Layout.minimumWidth: colIndexWidth
@@ -406,7 +481,7 @@ Item {
 
                             RowLayout {
                                 anchors.centerIn: parent
-                                spacing: 2
+                                spacing: 1
 
                                 Text {
                                     text: "#"
@@ -422,7 +497,7 @@ Item {
                                 Text {
                                     visible: proxyModel ? (proxyModel.sortField === "index") : false
                                     text: (proxyModel && proxyModel.sortOrder === Qt.DescendingOrder) ? "↓" : "↑"
-                                    font.pixelSize: 10
+                                    font.pixelSize: 9
                                     renderType: Text.NativeRendering
                                     color: (theme && theme.accentText) ? theme.accentText : "#34D399"
                                 }
@@ -432,8 +507,8 @@ Item {
                                 anchors.right: parent.right
                                 anchors.top: parent.top
                                 anchors.bottom: parent.bottom
-                                anchors.topMargin: 6
-                                anchors.bottomMargin: 6
+                                anchors.topMargin: 5
+                                anchors.bottomMargin: 5
                                 width: 1
                                 color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
                             }
@@ -454,7 +529,7 @@ Item {
                             }
                         }
 
-                        // Col 3: 类别 (78px)
+                        // Col 3: 类别 (68px)
                         Rectangle {
                             Layout.preferredWidth: colTierWidth
                             Layout.minimumWidth: colTierWidth
@@ -480,7 +555,7 @@ Item {
                                 Text {
                                     visible: proxyModel ? (proxyModel.sortField === "tier") : false
                                     text: (proxyModel && proxyModel.sortOrder === Qt.DescendingOrder) ? "↓" : "↑"
-                                    font.pixelSize: 10
+                                    font.pixelSize: 9
                                     renderType: Text.NativeRendering
                                     color: (theme && theme.accentText) ? theme.accentText : "#34D399"
                                 }
@@ -490,8 +565,8 @@ Item {
                                 anchors.right: parent.right
                                 anchors.top: parent.top
                                 anchors.bottom: parent.bottom
-                                anchors.topMargin: 6
-                                anchors.bottomMargin: 6
+                                anchors.topMargin: 5
+                                anchors.bottomMargin: 5
                                 width: 1
                                 color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
                             }
@@ -512,7 +587,7 @@ Item {
                             }
                         }
 
-                        // Col 4: 账号 (25% flex)
+                        // Col 4: 账号 (114px)
                         Rectangle {
                             Layout.preferredWidth: colAccountWidth
                             Layout.minimumWidth: colAccountWidth
@@ -523,7 +598,7 @@ Item {
                             RowLayout {
                                 anchors.fill: parent
                                 anchors.leftMargin: 16
-                                anchors.rightMargin: 6
+                                anchors.rightMargin: 4
                                 spacing: 2
 
                                 Text {
@@ -541,7 +616,7 @@ Item {
                                 Text {
                                     visible: proxyModel ? (proxyModel.sortField === "account" || proxyModel.sortField === "username") : false
                                     text: (proxyModel && proxyModel.sortOrder === Qt.DescendingOrder) ? "↓" : "↑"
-                                    font.pixelSize: 10
+                                    font.pixelSize: 9
                                     renderType: Text.NativeRendering
                                     color: (theme && theme.accentText) ? theme.accentText : "#34D399"
                                 }
@@ -551,8 +626,8 @@ Item {
                                 anchors.right: parent.right
                                 anchors.top: parent.top
                                 anchors.bottom: parent.bottom
-                                anchors.topMargin: 6
-                                anchors.bottomMargin: 6
+                                anchors.topMargin: 5
+                                anchors.bottomMargin: 5
                                 width: 1
                                 color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
                             }
@@ -573,7 +648,7 @@ Item {
                             }
                         }
 
-                        // Col 5: Gemini 配额 (37.5% flex)
+                        // Col 5: Gemini 配额 (166px)
                         Rectangle {
                             Layout.preferredWidth: colGeminiWidth
                             Layout.minimumWidth: colGeminiWidth
@@ -583,9 +658,9 @@ Item {
 
                             RowLayout {
                                 anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 6
-                                spacing: 4
+                                anchors.leftMargin: 6
+                                anchors.rightMargin: 5
+                                spacing: 3
 
                                 Text {
                                     text: qsTr("Gemini")
@@ -602,7 +677,7 @@ Item {
                                 Text {
                                     visible: proxyModel ? (proxyModel.sortField === "gemini38_w" || proxyModel.sortField === "gemini_w") : false
                                     text: (proxyModel && proxyModel.sortOrder === Qt.DescendingOrder) ? "↓" : "↑"
-                                    font.pixelSize: 10
+                                    font.pixelSize: 9
                                     renderType: Text.NativeRendering
                                     color: (theme && theme.accentText) ? theme.accentText : "#34D399"
                                 }
@@ -612,8 +687,8 @@ Item {
                                 anchors.right: parent.right
                                 anchors.top: parent.top
                                 anchors.bottom: parent.bottom
-                                anchors.topMargin: 6
-                                anchors.bottomMargin: 6
+                                anchors.topMargin: 5
+                                anchors.bottomMargin: 5
                                 width: 1
                                 color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
                             }
@@ -634,7 +709,7 @@ Item {
                             }
                         }
 
-                        // Col 6: Claude 配额 (37.5% flex)
+                        // Col 6: Claude 配额 (166px)
                         Rectangle {
                             Layout.preferredWidth: colClaudeWidth
                             Layout.minimumWidth: colClaudeWidth
@@ -644,9 +719,9 @@ Item {
 
                             RowLayout {
                                 anchors.fill: parent
-                                anchors.leftMargin: 8
-                                anchors.rightMargin: 6
-                                spacing: 4
+                                anchors.leftMargin: 6
+                                anchors.rightMargin: 5
+                                spacing: 3
 
                                 Text {
                                     text: qsTr("Claude")
@@ -663,7 +738,7 @@ Item {
                                 Text {
                                     visible: proxyModel ? (proxyModel.sortField === "claude_w") : false
                                     text: (proxyModel && proxyModel.sortOrder === Qt.DescendingOrder) ? "↓" : "↑"
-                                    font.pixelSize: 10
+                                    font.pixelSize: 9
                                     renderType: Text.NativeRendering
                                     color: (theme && theme.accentText) ? theme.accentText : "#34D399"
                                 }
@@ -673,8 +748,8 @@ Item {
                                 anchors.right: parent.right
                                 anchors.top: parent.top
                                 anchors.bottom: parent.bottom
-                                anchors.topMargin: 6
-                                anchors.bottomMargin: 6
+                                anchors.topMargin: 5
+                                anchors.bottomMargin: 5
                                 width: 1
                                 color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
                             }
@@ -695,7 +770,7 @@ Item {
                             }
                         }
 
-                        // Col 7: 操作 (72px)
+                        // Col 7: 操作 (52px)
                         Item {
                             Layout.preferredWidth: colActionWidth
                             Layout.minimumWidth: colActionWidth
@@ -715,7 +790,7 @@ Item {
                 }
 
                 // =============================================================
-                // 1.5. 渐进式批量操作工具栏 (32px 高，加 6px 间距共 38px = 1 行高)
+                // 1.5. 渐进式批量操作工具栏 (32px 高，加 6px 间距共 38px)
                 // =============================================================
                 Rectangle {
                     id: batchActionBar
@@ -731,8 +806,8 @@ Item {
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 12
-                        anchors.rightMargin: 12
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
                         spacing: 8
 
                         RowLayout {
@@ -755,10 +830,9 @@ Item {
 
                         Item { Layout.fillWidth: true }
 
-                        // [导出所选]
                         Rectangle {
                             height: 22
-                            implicitWidth: btnExportText.implicitWidth + 18
+                            implicitWidth: btnExportText.implicitWidth + 16
                             radius: 0
                             color: exportMouse.containsMouse ?
                                    ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
@@ -792,10 +866,9 @@ Item {
                             }
                         }
 
-                        // [删除所选]
                         Rectangle {
                             height: 22
-                            implicitWidth: btnDeleteText.implicitWidth + 18
+                            implicitWidth: btnDeleteText.implicitWidth + 16
                             radius: 0
                             color: deleteMouse.containsMouse ?
                                    Qt.alpha((theme && theme.dangerText) ? theme.dangerText : "#FCA5A5", 0.25) :
@@ -822,10 +895,9 @@ Item {
                             }
                         }
 
-                        // [取消选择]
                         Rectangle {
                             height: 22
-                            implicitWidth: btnCancelText.implicitWidth + 16
+                            implicitWidth: btnCancelText.implicitWidth + 14
                             radius: 0
                             color: cancelMouse.containsMouse ?
                                    ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") : "transparent"
@@ -853,7 +925,7 @@ Item {
                 }
 
                 // =============================================================
-                // 2. 账号列表数据视图 (关闭生硬 SnapToItem，使用专属 8px 滚动条槽位)
+                // 2. 账号列表数据视图 (6px 专属滚动条槽位, 4px 滑块, 严格 20/页分页)
                 // =============================================================
                 ListView {
                     id: listView
@@ -873,11 +945,11 @@ Item {
                         visible: shouldShowScrollBar
                         active: shouldShowScrollBar
                         minimumSize: 0.06
-                        width: 8
+                        width: 6
                         padding: 1
                         hoverEnabled: true
                         contentItem: Rectangle {
-                            implicitWidth: 6
+                            implicitWidth: 4
                             radius: 0
                             visible: listScrollBar.shouldShowScrollBar
                             color: listScrollBar.pressed ?
@@ -887,7 +959,7 @@ Item {
                                        ((theme && theme.mode === "light") ? "#88475569" : "#94A8BEB4"))
                         }
                         background: Rectangle {
-                            implicitWidth: 8
+                            implicitWidth: 6
                             radius: 0
                             visible: listScrollBar.shouldShowScrollBar
                             color: (theme && theme.surface1) ? theme.surface1 : ((theme && theme.mode === "light") ? "#FFFFFF" : "#13221D")
@@ -902,7 +974,7 @@ Item {
                         }
                     }
 
-                    // 加载骨架态 (首次拉取尚无数据且 busy 时显示 8 行微光条)
+                    // 加载骨架态
                     Column {
                         anchors.fill: parent
                         visible: listView.count === 0 && Boolean(backend && backend.busy)
@@ -928,36 +1000,36 @@ Item {
 
                                 RowLayout {
                                     anchors.fill: parent
-                                    anchors.leftMargin: 36
-                                    anchors.rightMargin: 16
-                                    spacing: 12
+                                    anchors.leftMargin: 32
+                                    anchors.rightMargin: 14
+                                    spacing: 10
 
                                     Rectangle {
-                                        Layout.preferredWidth: 58
+                                        Layout.preferredWidth: 54
                                         Layout.preferredHeight: 16
                                         radius: 0
                                         color: (theme && theme.trackBg) ? theme.trackBg : "#24ECF2EE"
                                     }
                                     Rectangle {
-                                        Layout.preferredWidth: 110
+                                        Layout.preferredWidth: 96
                                         Layout.preferredHeight: 12
                                         radius: 0
                                         color: (theme && theme.trackBg) ? theme.trackBg : "#24ECF2EE"
                                     }
                                     Rectangle {
                                         Layout.fillWidth: true
-                                        Layout.preferredHeight: 6
+                                        Layout.preferredHeight: 5
                                         radius: 0
                                         color: (theme && theme.trackBg) ? theme.trackBg : "#24ECF2EE"
                                     }
                                     Rectangle {
                                         Layout.fillWidth: true
-                                        Layout.preferredHeight: 6
+                                        Layout.preferredHeight: 5
                                         radius: 0
                                         color: (theme && theme.trackBg) ? theme.trackBg : "#24ECF2EE"
                                     }
                                     Rectangle {
-                                        Layout.preferredWidth: 54
+                                        Layout.preferredWidth: 44
                                         Layout.preferredHeight: 20
                                         radius: 0
                                         color: (theme && theme.trackBg) ? theme.trackBg : "#24ECF2EE"
@@ -971,8 +1043,8 @@ Item {
                     Item {
                         anchors.centerIn: parent
                         visible: listView.count === 0 && !Boolean(backend && backend.busy)
-                        width: 320
-                        height: 150
+                        width: 300
+                        height: 140
 
                         ColumnLayout {
                             anchors.centerIn: parent
@@ -981,7 +1053,7 @@ Item {
                             AppIcon {
                                 Layout.alignment: Qt.AlignHCenter
                                 name: "search"
-                                size: 28
+                                size: 26
                                 tint: (theme && theme.text3) ? theme.text3 : "#A8BEB4"
                             }
 
@@ -991,7 +1063,7 @@ Item {
                                       qsTr("No accounts yet. Click + Add to import.") :
                                       qsTr("No matching accounts found")
                                 font.family: theme.uiFont
-                                font.pixelSize: 13
+                                font.pixelSize: 12
                                 renderType: Text.NativeRendering
                                 color: (theme && theme.text2) ? theme.text2 : "#DCE7E1"
                             }
@@ -999,8 +1071,8 @@ Item {
                             Rectangle {
                                 Layout.alignment: Qt.AlignHCenter
                                 visible: accountModel && accountModel.totalAccounts > 0
-                                height: 26
-                                implicitWidth: resetFilterText.implicitWidth + 20
+                                height: 24
+                                implicitWidth: resetFilterText.implicitWidth + 18
                                 radius: 0
                                 color: resetFilterMouse.containsMouse ?
                                        ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
@@ -1037,12 +1109,17 @@ Item {
                     }
 
                     // ---------------------------------------------------------
-                    // 3. 账号行委托 (38px 等高，6 级视觉优先级 + J/K 焦点内框)
+                    // 3. 账号行委托 (38px 等高, 严格 20/页 视口切片, 6 级优先级)
                     // ---------------------------------------------------------
                     delegate: Rectangle {
                         id: rowDelegate
+                        readonly property int pageStart: accountListView.currentPage * accountListView.pageSize
+                        readonly property int pageEnd: pageStart + accountListView.pageSize
+                        readonly property bool isOnCurrentPage: (index >= pageStart && index < pageEnd)
+
                         width: listView.width
-                        height: accountListView.rowHeight
+                        height: isOnCurrentPage ? accountListView.rowHeight : 0
+                        visible: isOnCurrentPage
                         radius: 0
                         opacity: (accountListView.dragFromIndex === index) ? 0.35 : 1.0
 
@@ -1089,8 +1166,7 @@ Item {
                             ((theme && theme.rowEven) ? theme.rowEven : ((theme && theme.mode === "light") ? "#FFFFFF" : "#111C18")) :
                             ((theme && theme.rowOdd) ? theme.rowOdd : ((theme && theme.mode === "light") ? "#F8FAFC" : "#15231E"))
 
-                        // 6 级视觉优先级：Active > Selected > Hover > Blocked > Ultra > Even/Odd
-                        color: {
+                        readonly property color effectiveRowBg: {
                             if (isRowActive) {
                                 if (isUltraRow) {
                                     return (theme && theme.ultraActiveRowBg) ? theme.ultraActiveRowBg :
@@ -1118,7 +1194,19 @@ Item {
                             return rowBgColor;
                         }
 
+                        color: effectiveRowBg
                         Behavior on color { ColorAnimation { duration: 90 } }
+
+                        // 在用行顶部与底部柔和翡翠内边框高亮
+                        Rectangle {
+                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            height: 1
+                            z: 3
+                            visible: rowDelegate.isRowActive
+                            color: Qt.alpha((theme && theme.mode === "light") ? "#059669" : "#10B981", 0.38)
+                        }
 
                         // 拖拽排序顶部插入指示线
                         Rectangle {
@@ -1146,7 +1234,7 @@ Item {
                                      accountListView.dragFromIndex !== index
                         }
 
-                        // 左侧 3px 语义指示竖条 (在用翡翠绿 / Ultra 琥珀金 / 受限红)
+                        // 左侧 3px 语义指示竖条
                         Rectangle {
                             anchors.left: parent.left
                             anchors.top: parent.top
@@ -1159,7 +1247,7 @@ Item {
                                    ((isRowBlocked || isRowRegionRestricted) ?
                                        ((theme && theme.dangerText) ? theme.dangerText : "#F87171") :
                                        ((theme && theme.mode === "light") ? "#D97706" : "#F59E0B"))
-                            z: 2
+                            z: 4
                         }
 
                         // 键盘 J/K 当前焦点行 1px 锐利内描边
@@ -1174,17 +1262,19 @@ Item {
                             z: 10
                         }
 
-                        // 底部 1px 行间发丝分割线
+                        // 底部 1px 行间发丝分割线 (在用行使用翡翠高光线)
                         Rectangle {
                             anchors.bottom: parent.bottom
                             anchors.left: parent.left
                             anchors.right: parent.right
                             height: 1
                             radius: 0
-                            color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
+                            color: rowDelegate.isRowActive ?
+                                   Qt.alpha((theme && theme.mode === "light") ? "#059669" : "#10B981", 0.38) :
+                                   ((theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE"))
                         }
 
-                        // 行点击选中与右键上下文菜单触发 (不再拦截全行拖拽)
+                        // 行点击选中与右键上下文菜单
                         MouseArea {
                             id: rowMouse
                             anchors.fill: parent
@@ -1202,11 +1292,11 @@ Item {
                         RowLayout {
                             anchors.fill: parent
                             anchors.leftMargin: 0
-                            anchors.rightMargin: 8
+                            anchors.rightMargin: 6
                             spacing: 0
 
                             // -------------------------------------------------
-                            // Col 1: 行复选框 (28px)
+                            // Col 1: 行复选框 (24px)
                             // -------------------------------------------------
                             Item {
                                 Layout.preferredWidth: colCheckWidth
@@ -1216,8 +1306,9 @@ Item {
                                 CheckBox {
                                     id: rowCheckBox
                                     anchors.centerIn: parent
-                                    implicitWidth: 18
-                                    implicitHeight: 18
+                                    anchors.horizontalCenterOffset: 1
+                                    implicitWidth: 16
+                                    implicitHeight: 16
                                     padding: 0
                                     hoverEnabled: true
                                     checked: rowDelegate.isRowChecked
@@ -1226,7 +1317,7 @@ Item {
                             }
 
                             // -------------------------------------------------
-                            // Col 2: # 序号 (28px)
+                            // Col 2: # 序号 (22px)
                             // -------------------------------------------------
                             Item {
                                 Layout.preferredWidth: colIndexWidth
@@ -1237,7 +1328,7 @@ Item {
                                     anchors.centerIn: parent
                                     text: model.accountIndex || (index + 1)
                                     font.family: theme.monoFont
-                                    font.pixelSize: 11
+                                    font.pixelSize: 10
                                     font.weight: Font.DemiBold
                                     renderType: Text.NativeRendering
                                     color: (rowDelegate.isUltraRow && !rowDelegate.isRowActive) ?
@@ -1248,15 +1339,15 @@ Item {
                                     anchors.right: parent.right
                                     anchors.top: parent.top
                                     anchors.bottom: parent.bottom
-                                    anchors.topMargin: 6
-                                    anchors.bottomMargin: 6
+                                    anchors.topMargin: 5
+                                    anchors.bottomMargin: 5
                                     width: 1
                                     color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
                                 }
                             }
 
                             // -------------------------------------------------
-                            // Col 3: 类别徽章 (78px: 20x ULTRA / PRO / FREE)
+                            // Col 3: 类别徽章 (68px: 20x ULTRA 60px / PRO / FREE)
                             // -------------------------------------------------
                             Item {
                                 Layout.preferredWidth: colTierWidth
@@ -1270,8 +1361,8 @@ Item {
                                     readonly property bool isUltraBadge: Boolean(model.isUltra)
                                     readonly property bool isProBadge: !Boolean(model.claudeDisabled) && (model.tier !== "FREE")
                                     anchors.centerIn: parent
-                                    width: isUltraBadge ? 68 : 54
-                                    height: 20
+                                    width: isUltraBadge ? 60 : 48
+                                    height: 19
                                     radius: 0
                                     color: isUltraBadge ?
                                            ((theme && theme.badgeUltraBg) ? theme.badgeUltraBg : ((theme && theme.mode === "light") ? "#FDE68A" : "#3B2A0E")) :
@@ -1289,8 +1380,9 @@ Item {
                                         anchors.centerIn: parent
                                         text: tierBadge.isUltraBadge ? "20x ULTRA" : (tierBadge.isProBadge ? "PRO" : "FREE")
                                         font.family: theme.monoFont
-                                        font.pixelSize: 10
+                                        font.pixelSize: 9
                                         font.weight: Font.Bold
+                                        font.letterSpacing: 0.3
                                         renderType: Text.NativeRendering
                                         color: tierBadge.isUltraBadge ?
                                                ((theme && theme.badgeUltraFg) ? theme.badgeUltraFg : ((theme && theme.mode === "light") ? "#78350F" : "#FDE68A")) :
@@ -1329,15 +1421,15 @@ Item {
                                     anchors.right: parent.right
                                     anchors.top: parent.top
                                     anchors.bottom: parent.bottom
-                                    anchors.topMargin: 6
-                                    anchors.bottomMargin: 6
+                                    anchors.topMargin: 5
+                                    anchors.bottomMargin: 5
                                     width: 1
                                     color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
                                 }
                             }
 
                             // -------------------------------------------------
-                            // Col 4: 账号名称 (25% flex: 14px 专属拖拽手柄 + 用户名/脱敏名 + 地区角标 + 悬停快捷图标)
+                            // Col 4: 账号名称 (114px: 12px 手柄 + 4px + 用户名, 悬浮渐隐快捷浮层零抖动)
                             // -------------------------------------------------
                             Item {
                                 id: col5AccountItem
@@ -1347,22 +1439,21 @@ Item {
                                 Layout.fillHeight: true
                                 clip: true
 
-                                // 1. 专属 14px 拖拽手柄图标 (⠿)
                                 Item {
                                     id: dragHandle
-                                    width: 14
+                                    width: 12
                                     height: parent.height
                                     anchors.left: parent.left
-                                    anchors.leftMargin: 4
+                                    anchors.leftMargin: 3
                                     anchors.verticalCenter: parent.verticalCenter
 
                                     Text {
                                         anchors.centerIn: parent
                                         text: "⠿"
                                         font.family: theme.monoFont
-                                        font.pixelSize: 12
+                                        font.pixelSize: 11
                                         renderType: Text.NativeRendering
-                                        opacity: (dragMouse.containsMouse || rowDelegate.isRowHovered || accountListView.dragFromIndex === index) ? 1.0 : 0.45
+                                        opacity: (dragMouse.containsMouse || rowDelegate.isRowHovered || accountListView.dragFromIndex === index) ? 1.0 : 0.40
                                         color: (dragMouse.containsMouse || accountListView.dragFromIndex === index) ?
                                                ((theme && theme.focusRing) ? theme.focusRing : "#34D399") :
                                                ((theme && theme.text3) ? theme.text3 : "#A8BEB4")
@@ -1402,16 +1493,16 @@ Item {
                                     }
                                 }
 
-                                // 2. 用户名 / 碰撞安全脱敏名 + 地区受限标识
+                                // 用户名固定锚定到 parent.right，悬浮快捷按钮浮层绝对不挤压邮箱文本
                                 Row {
                                     id: accountNameRow
                                     z: 2
                                     anchors.left: dragHandle.right
-                                    anchors.leftMargin: 3
-                                    anchors.right: quickActionsRow.visible ? quickActionsRow.left : parent.right
+                                    anchors.leftMargin: 4
+                                    anchors.right: parent.right
                                     anchors.rightMargin: 4
                                     anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 4
+                                    spacing: 3
                                     clip: true
 
                                     Text {
@@ -1422,7 +1513,7 @@ Item {
                                               (model.maskedDisplayName || model.displayUsername || "") :
                                               (model.displayUsername || "")
                                         font.family: theme.uiFont
-                                        font.pixelSize: 12
+                                        font.pixelSize: 11
                                         font.weight: rowDelegate.isRowActive ? Font.Bold : Font.DemiBold
                                         renderType: Text.NativeRendering
                                         elide: Text.ElideRight
@@ -1451,9 +1542,9 @@ Item {
 
                                     Rectangle {
                                         id: regionFlagBadge
-                                        visible: Boolean(model.regionRestricted) && !quickActionsRow.visible
-                                        width: 18
-                                        height: 13
+                                        visible: Boolean(model.regionRestricted)
+                                        width: 16
+                                        height: 12
                                         anchors.verticalCenter: parent.verticalCenter
                                         radius: 0
                                         color: "#DE2910"
@@ -1486,12 +1577,11 @@ Item {
                                     }
                                 }
 
-                                // 用户名点击复制 / 右键菜单
                                 MouseArea {
                                     id: nameMouse
                                     z: 1
                                     anchors.left: dragHandle.right
-                                    anchors.right: quickActionsRow.visible ? quickActionsRow.left : parent.right
+                                    anchors.right: parent.right
                                     anchors.top: parent.top
                                     anchors.bottom: parent.bottom
                                     hoverEnabled: true
@@ -1507,95 +1597,116 @@ Item {
                                     }
                                 }
 
-                                // 3. 悬停快捷图标组 ([↑ 置顶] + [⧉ 复制邮箱 / ✓])
-                                Row {
-                                    id: quickActionsRow
+                                // 悬浮快捷动作浮层 (平滑渐变遮罩覆盖右边缘，零文本抖动)
+                                Item {
+                                    id: quickActionsOverlay
                                     anchors.right: parent.right
-                                    anchors.rightMargin: 6
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 3
+                                    anchors.rightMargin: 1
+                                    anchors.top: parent.top
+                                    anchors.topMargin: 1
+                                    anchors.bottom: parent.bottom
+                                    anchors.bottomMargin: 1
+                                    width: quickActionsRow.implicitWidth + 18
                                     visible: (rowDelegate.isRowHovered || rowDelegate.justCopied) && accountListView.dragFromIndex === -1
-                                    z: 3
+                                    z: 5
 
                                     Rectangle {
-                                        id: pinTopBtn
-                                        visible: !model.isActive && index > 0
-                                        width: 18
-                                        height: 18
-                                        radius: 0
-                                        color: pinTopMouse.containsMouse ?
-                                               ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
-                                               ((theme && theme.surface1) ? theme.surface1 : "#13221D")
-                                        border.width: 1
-                                        border.color: pinTopMouse.containsMouse ?
-                                                      ((theme && theme.focusRing) ? theme.focusRing : "#34D399") :
-                                                      ((theme && theme.controlBorder) ? theme.controlBorder : "#38ECF2EE")
-
-                                        Text {
-                                            id: pinTopText
-                                            anchors.centerIn: parent
-                                            text: "↑"
-                                            font.family: theme.monoFont
-                                            font.pixelSize: 11
-                                            font.weight: Font.Bold
-                                            renderType: Text.NativeRendering
-                                            color: pinTopMouse.containsMouse ?
-                                                   ((theme && theme.accentText) ? theme.accentText : "#6EE7B7") :
-                                                   ((theme && theme.text2) ? theme.text2 : "#DCE7E1")
-                                        }
-
-                                        MouseArea {
-                                            id: pinTopMouse
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            ToolTip.visible: containsMouse
-                                            ToolTip.delay: 450
-                                            ToolTip.text: qsTr("Pin to top")
-                                            onClicked: accountListView.moveAccountToTop(model.email)
+                                        anchors.fill: parent
+                                        gradient: Gradient {
+                                            orientation: Gradient.Horizontal
+                                            GradientStop { position: 0.0; color: "transparent" }
+                                            GradientStop { position: 0.35; color: rowDelegate.effectiveRowBg }
+                                            GradientStop { position: 1.0; color: rowDelegate.effectiveRowBg }
                                         }
                                     }
 
-                                    Rectangle {
-                                        id: copyQuickBtn
-                                        width: 18
-                                        height: 18
-                                        radius: 0
-                                        color: rowDelegate.justCopied ?
-                                               Qt.alpha((theme && theme.goodText) ? theme.goodText : "#34D399", 0.20) :
-                                               (copyQuickMouse.containsMouse ?
-                                                   ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
-                                                   ((theme && theme.surface1) ? theme.surface1 : "#13221D"))
-                                        border.width: 1
-                                        border.color: rowDelegate.justCopied ?
-                                                      ((theme && theme.goodText) ? theme.goodText : "#34D399") :
-                                                      (copyQuickMouse.containsMouse ?
-                                                          ((theme && theme.focusRing) ? theme.focusRing : "#34D399") :
-                                                          ((theme && theme.controlBorder) ? theme.controlBorder : "#38ECF2EE"))
+                                    Row {
+                                        id: quickActionsRow
+                                        anchors.right: parent.right
+                                        anchors.rightMargin: 4
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        spacing: 2
 
-                                        Text {
-                                            anchors.centerIn: parent
-                                            text: rowDelegate.justCopied ? "✓" : "⧉"
-                                            font.family: theme.monoFont
-                                            font.pixelSize: 10
-                                            font.weight: Font.Bold
-                                            renderType: Text.NativeRendering
-                                            color: rowDelegate.justCopied ?
-                                                   ((theme && theme.goodText) ? theme.goodText : "#34D399") :
-                                                   (copyQuickMouse.containsMouse ?
+                                        Rectangle {
+                                            id: pinTopBtn
+                                            visible: !model.isActive && index > 0
+                                            width: 17
+                                            height: 17
+                                            radius: 0
+                                            color: pinTopMouse.containsMouse ?
+                                                   ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
+                                                   ((theme && theme.surface1) ? theme.surface1 : "#13221D")
+                                            border.width: 1
+                                            border.color: pinTopMouse.containsMouse ?
+                                                          ((theme && theme.focusRing) ? theme.focusRing : "#34D399") :
+                                                          ((theme && theme.controlBorder) ? theme.controlBorder : "#38ECF2EE")
+
+                                            Text {
+                                                id: pinTopText
+                                                anchors.centerIn: parent
+                                                text: "↑"
+                                                font.family: theme.monoFont
+                                                font.pixelSize: 10
+                                                font.weight: Font.Bold
+                                                renderType: Text.NativeRendering
+                                                color: pinTopMouse.containsMouse ?
                                                        ((theme && theme.accentText) ? theme.accentText : "#6EE7B7") :
-                                                       ((theme && theme.text2) ? theme.text2 : "#DCE7E1"))
+                                                       ((theme && theme.text2) ? theme.text2 : "#DCE7E1")
+                                            }
+
+                                            MouseArea {
+                                                id: pinTopMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                ToolTip.visible: containsMouse
+                                                ToolTip.delay: 450
+                                                ToolTip.text: qsTr("Pin to top")
+                                                onClicked: accountListView.moveAccountToTop(model.email)
+                                            }
                                         }
 
-                                        MouseArea {
-                                            id: copyQuickMouse
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            ToolTip.visible: containsMouse
-                                            ToolTip.delay: 450
-                                            ToolTip.text: rowDelegate.justCopied ? qsTr("Copied") : qsTr("Copy email")
-                                            onClicked: rowDelegate.triggerCopyEmail()
+                                        Rectangle {
+                                            id: copyQuickBtn
+                                            width: 17
+                                            height: 17
+                                            radius: 0
+                                            color: rowDelegate.justCopied ?
+                                                   Qt.alpha((theme && theme.goodText) ? theme.goodText : "#34D399", 0.20) :
+                                                   (copyQuickMouse.containsMouse ?
+                                                       ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
+                                                       ((theme && theme.surface1) ? theme.surface1 : "#13221D"))
+                                            border.width: 1
+                                            border.color: rowDelegate.justCopied ?
+                                                          ((theme && theme.goodText) ? theme.goodText : "#34D399") :
+                                                          (copyQuickMouse.containsMouse ?
+                                                              ((theme && theme.focusRing) ? theme.focusRing : "#34D399") :
+                                                              ((theme && theme.controlBorder) ? theme.controlBorder : "#38ECF2EE"))
+
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: rowDelegate.justCopied ? "✓" : "⧉"
+                                                font.family: theme.monoFont
+                                                font.pixelSize: 9
+                                                font.weight: Font.Bold
+                                                renderType: Text.NativeRendering
+                                                color: rowDelegate.justCopied ?
+                                                       ((theme && theme.goodText) ? theme.goodText : "#34D399") :
+                                                       (copyQuickMouse.containsMouse ?
+                                                           ((theme && theme.accentText) ? theme.accentText : "#6EE7B7") :
+                                                           ((theme && theme.text2) ? theme.text2 : "#DCE7E1"))
+                                            }
+
+                                            MouseArea {
+                                                id: copyQuickMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                ToolTip.visible: containsMouse
+                                                ToolTip.delay: 450
+                                                ToolTip.text: rowDelegate.justCopied ? qsTr("Copied") : qsTr("Copy email")
+                                                onClicked: rowDelegate.triggerCopyEmail()
+                                            }
                                         }
                                     }
                                 }
@@ -1604,15 +1715,15 @@ Item {
                                     anchors.right: parent.right
                                     anchors.top: parent.top
                                     anchors.bottom: parent.bottom
-                                    anchors.topMargin: 6
-                                    anchors.bottomMargin: 6
+                                    anchors.topMargin: 5
+                                    anchors.bottomMargin: 5
                                     width: 1
                                     color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
                                 }
                             }
 
                             // -------------------------------------------------
-                            // Col 5: Gemini 配额单元格 (37.5% flex, 62px 倒计时无裁切)
+                            // Col 5: Gemini 配额单元格 (166px = 5 + 18 + 4 + 42 + 4 + 28 + 4 + 56 + 5)
                             // -------------------------------------------------
                             Item {
                                 Layout.preferredWidth: colGeminiWidth
@@ -1625,22 +1736,22 @@ Item {
                                     anchors.left: parent.left
                                     anchors.right: parent.right
                                     anchors.verticalCenter: parent.verticalCenter
-                                    anchors.leftMargin: 8
-                                    anchors.rightMargin: 8
+                                    anchors.leftMargin: 5
+                                    anchors.rightMargin: 5
                                     spacing: 2
 
                                     // 上轨: 5H 滑动窗口
                                     RowLayout {
                                         visible: model.has5h
                                         Layout.fillWidth: true
-                                        Layout.preferredHeight: 14
-                                        spacing: 6
+                                        Layout.preferredHeight: 13
+                                        spacing: 4
 
                                         Rectangle {
-                                            width: 20
-                                            height: 14
-                                            Layout.preferredWidth: 20
-                                            Layout.preferredHeight: 14
+                                            width: 18
+                                            height: 13
+                                            Layout.preferredWidth: 18
+                                            Layout.preferredHeight: 13
                                             radius: 0
                                             color: (theme && theme.pillBg) ? theme.pillBg : ((theme && theme.mode === "light") ? "#0D0F172A" : "#14ECF2EE")
                                             border.width: 1
@@ -1649,7 +1760,7 @@ Item {
                                                 anchors.centerIn: parent
                                                 text: "5H"
                                                 font.family: theme.monoFont
-                                                font.pixelSize: 10
+                                                font.pixelSize: 9
                                                 font.weight: Font.Bold
                                                 renderType: Text.NativeRendering
                                                 color: (theme && theme.text2) ? theme.text2 : "#DCE7E1"
@@ -1658,33 +1769,41 @@ Item {
 
                                         Rectangle {
                                             Layout.fillWidth: true
-                                            Layout.minimumWidth: 32
+                                            Layout.minimumWidth: 36
                                             Layout.preferredHeight: 4
                                             height: 4
                                             radius: 0
                                             color: (theme && theme.trackBg) ? theme.trackBg : ((theme && theme.mode === "light") ? "#1C0F172A" : "#24ECF2EE")
 
                                             Rectangle {
+                                                id: g5hFill
+                                                readonly property real pctVal: (model.gemini38QuotaW < 0.01) ? 0.0 : (model.gemini38Quota5h || 0.0)
                                                 anchors.left: parent.left
                                                 anchors.top: parent.top
                                                 anchors.bottom: parent.bottom
                                                 radius: 0
-                                                width: (model.gemini38QuotaW < 0.01 || model.gemini38Quota5h < 0.01) ? 0 :
-                                                       Math.min(parent.width, Math.max(4, parent.width * (model.gemini38Quota5h || 0.0)))
-                                                color: (model.gemini38QuotaW < 0.01) ?
-                                                       accountListView.getQuotaBarColor(0) :
-                                                       accountListView.getQuotaBarColor(model.gemini38Quota5h)
+                                                width: (pctVal < 0.01) ? 0 : Math.min(parent.width, Math.max(4, parent.width * pctVal))
+                                                color: accountListView.getQuotaBarColor(pctVal)
                                                 Behavior on width { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+
+                                                Rectangle {
+                                                    anchors.right: parent.right
+                                                    anchors.top: parent.top
+                                                    anchors.bottom: parent.bottom
+                                                    width: 2
+                                                    visible: g5hFill.width >= 4 && g5hFill.pctVal > 0.01 && g5hFill.pctVal < 0.995
+                                                    color: (theme && theme.mode === "light") ? "#66FFFFFF" : "#80FFFFFF"
+                                                }
                                             }
                                         }
 
                                         Text {
-                                            Layout.preferredWidth: 32
-                                            Layout.minimumWidth: 32
+                                            Layout.preferredWidth: 28
+                                            Layout.minimumWidth: 28
                                             text: (model.gemini38QuotaW < 0.01) ? "0%" :
                                                   accountListView.formatQuotaPct(model.gemini38Quota5h)
                                             font.family: theme.monoFont
-                                            font.pixelSize: 11
+                                            font.pixelSize: 10
                                             font.weight: Font.DemiBold
                                             renderType: Text.NativeRendering
                                             horizontalAlignment: Text.AlignRight
@@ -1694,34 +1813,47 @@ Item {
                                         }
 
                                         Text {
-                                            Layout.preferredWidth: 62
-                                            Layout.minimumWidth: 62
+                                            readonly property bool soon: accountListView.isImminentReset(model.gemini38Reset5h, model.gemini38QuotaW, true, model.gemini38Reset5hTs || 0)
+                                            Layout.preferredWidth: 56
+                                            Layout.minimumWidth: 56
                                             text: accountListView.formatCountdownText(model.gemini38Reset5h, model.gemini38QuotaW, true)
                                             font.family: theme.monoFont
-                                            font.pixelSize: 11
-                                            font.weight: (model.gemini38QuotaW < 0.01) ? Font.Bold : Font.Medium
+                                            font.pixelSize: 10
+                                            font.weight: (model.gemini38QuotaW < 0.01 || soon) ? Font.Bold : Font.Medium
                                             renderType: Text.NativeRendering
                                             horizontalAlignment: Text.AlignRight
                                             wrapMode: Text.NoWrap
                                             color: (model.gemini38QuotaW < 0.01) ?
                                                    accountListView.getQuotaColor(0) :
-                                                   ((rowDelegate.isUltraRow && !rowDelegate.isRowActive) ?
-                                                       ((theme && theme.ultraSubText) ? theme.ultraSubText : ((theme && theme.mode === "light") ? "#57534E" : "#D6C7A9")) :
-                                                       ((theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#475569" : "#A8BEB4")))
+                                                   (soon ?
+                                                       ((theme && theme.mode === "light") ? "#047857" : "#34D399") :
+                                                       ((rowDelegate.isUltraRow && !rowDelegate.isRowActive) ?
+                                                           ((theme && theme.ultraSubText) ? theme.ultraSubText : ((theme && theme.mode === "light") ? "#57534E" : "#D6C7A9")) :
+                                                           ((theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#475569" : "#A8BEB4"))))
+
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                acceptedButtons: Qt.NoButton
+                                                property string tip: accountListView.buildQuotaTooltip("Gemini 5H", model.gemini38Reset5h, model.gemini38QuotaW, true, model.gemini38Reset5hTs || 0)
+                                                ToolTip.visible: containsMouse && tip !== ""
+                                                ToolTip.delay: 350
+                                                ToolTip.text: tip
+                                            }
                                         }
                                     }
 
                                     // 下轨: 周度总配额
                                     RowLayout {
                                         Layout.fillWidth: true
-                                        Layout.preferredHeight: 14
-                                        spacing: 6
+                                        Layout.preferredHeight: 13
+                                        spacing: 4
 
                                         Rectangle {
-                                            width: 20
-                                            height: 14
-                                            Layout.preferredWidth: 20
-                                            Layout.preferredHeight: 14
+                                            width: 18
+                                            height: 13
+                                            Layout.preferredWidth: 18
+                                            Layout.preferredHeight: 13
                                             radius: 0
                                             color: (theme && theme.pillBg) ? theme.pillBg : ((theme && theme.mode === "light") ? "#0D0F172A" : "#14ECF2EE")
                                             border.width: 1
@@ -1730,7 +1862,7 @@ Item {
                                                 anchors.centerIn: parent
                                                 text: "W"
                                                 font.family: theme.monoFont
-                                                font.pixelSize: 10
+                                                font.pixelSize: 9
                                                 font.weight: Font.Bold
                                                 renderType: Text.NativeRendering
                                                 color: (theme && theme.text2) ? theme.text2 : "#DCE7E1"
@@ -1739,30 +1871,40 @@ Item {
 
                                         Rectangle {
                                             Layout.fillWidth: true
-                                            Layout.minimumWidth: 32
+                                            Layout.minimumWidth: 36
                                             Layout.preferredHeight: 4
                                             height: 4
                                             radius: 0
                                             color: (theme && theme.trackBg) ? theme.trackBg : ((theme && theme.mode === "light") ? "#1C0F172A" : "#24ECF2EE")
 
                                             Rectangle {
+                                                id: gWFill
+                                                readonly property real pctVal: model.gemini38QuotaW || 0.0
                                                 anchors.left: parent.left
                                                 anchors.top: parent.top
                                                 anchors.bottom: parent.bottom
                                                 radius: 0
-                                                width: (model.gemini38QuotaW < 0.01) ? 0 :
-                                                       Math.min(parent.width, Math.max(4, parent.width * (model.gemini38QuotaW || 0.0)))
-                                                color: accountListView.getQuotaBarColor(model.gemini38QuotaW)
+                                                width: (pctVal < 0.01) ? 0 : Math.min(parent.width, Math.max(4, parent.width * pctVal))
+                                                color: accountListView.getQuotaBarColor(pctVal)
                                                 Behavior on width { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+
+                                                Rectangle {
+                                                    anchors.right: parent.right
+                                                    anchors.top: parent.top
+                                                    anchors.bottom: parent.bottom
+                                                    width: 2
+                                                    visible: gWFill.width >= 4 && gWFill.pctVal > 0.01 && gWFill.pctVal < 0.995
+                                                    color: (theme && theme.mode === "light") ? "#66FFFFFF" : "#80FFFFFF"
+                                                }
                                             }
                                         }
 
                                         Text {
-                                            Layout.preferredWidth: 32
-                                            Layout.minimumWidth: 32
+                                            Layout.preferredWidth: 28
+                                            Layout.minimumWidth: 28
                                             text: accountListView.formatQuotaPct(model.gemini38QuotaW)
                                             font.family: theme.monoFont
-                                            font.pixelSize: 11
+                                            font.pixelSize: 10
                                             font.weight: Font.DemiBold
                                             renderType: Text.NativeRendering
                                             horizontalAlignment: Text.AlignRight
@@ -1770,18 +1912,31 @@ Item {
                                         }
 
                                         Text {
-                                            Layout.preferredWidth: 62
-                                            Layout.minimumWidth: 62
+                                            readonly property bool soon: accountListView.isImminentReset(model.gemini38ResetW, model.gemini38QuotaW, false, model.gemini38ResetWTs || 0)
+                                            Layout.preferredWidth: 56
+                                            Layout.minimumWidth: 56
                                             text: accountListView.formatCountdownText(model.gemini38ResetW, model.gemini38QuotaW, false)
                                             font.family: theme.monoFont
-                                            font.pixelSize: 11
-                                            font.weight: Font.Medium
+                                            font.pixelSize: 10
+                                            font.weight: soon ? Font.Bold : Font.Medium
                                             renderType: Text.NativeRendering
                                             horizontalAlignment: Text.AlignRight
                                             wrapMode: Text.NoWrap
-                                            color: (rowDelegate.isUltraRow && !rowDelegate.isRowActive) ?
-                                                   ((theme && theme.ultraSubText) ? theme.ultraSubText : ((theme && theme.mode === "light") ? "#57534E" : "#D6C7A9")) :
-                                                   ((theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#475569" : "#A8BEB4"))
+                                            color: soon ?
+                                                   ((theme && theme.mode === "light") ? "#047857" : "#34D399") :
+                                                   ((rowDelegate.isUltraRow && !rowDelegate.isRowActive) ?
+                                                       ((theme && theme.ultraSubText) ? theme.ultraSubText : ((theme && theme.mode === "light") ? "#57534E" : "#D6C7A9")) :
+                                                       ((theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#475569" : "#A8BEB4")))
+
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                acceptedButtons: Qt.NoButton
+                                                property string tip: accountListView.buildQuotaTooltip("Gemini W", model.gemini38ResetW, model.gemini38QuotaW, false, model.gemini38ResetWTs || 0)
+                                                ToolTip.visible: containsMouse && tip !== ""
+                                                ToolTip.delay: 350
+                                                ToolTip.text: tip
+                                            }
                                         }
                                     }
                                 }
@@ -1790,15 +1945,15 @@ Item {
                                     anchors.right: parent.right
                                     anchors.top: parent.top
                                     anchors.bottom: parent.bottom
-                                    anchors.topMargin: 6
-                                    anchors.bottomMargin: 6
+                                    anchors.topMargin: 5
+                                    anchors.bottomMargin: 5
                                     width: 1
                                     color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
                                 }
                             }
 
                             // -------------------------------------------------
-                            // Col 6: Claude 配额单元格 (37.5% flex, 无 Claude 显示 muted 提示)
+                            // Col 6: Claude 配额单元格 (166px, 无 Claude 显示 muted 提示)
                             // -------------------------------------------------
                             Item {
                                 Layout.preferredWidth: colClaudeWidth
@@ -1812,7 +1967,7 @@ Item {
                                     anchors.centerIn: parent
                                     text: qsTr("No Claude")
                                     font.family: theme.uiFont
-                                    font.pixelSize: 11
+                                    font.pixelSize: 10
                                     font.weight: Font.Medium
                                     renderType: Text.NativeRendering
                                     color: (theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#475569" : "#A8BEB4")
@@ -1823,22 +1978,22 @@ Item {
                                     anchors.left: parent.left
                                     anchors.right: parent.right
                                     anchors.verticalCenter: parent.verticalCenter
-                                    anchors.leftMargin: 8
-                                    anchors.rightMargin: 8
+                                    anchors.leftMargin: 5
+                                    anchors.rightMargin: 5
                                     spacing: 2
 
                                     // 上轨: 5H 滑动窗口
                                     RowLayout {
                                         visible: model.has5h
                                         Layout.fillWidth: true
-                                        Layout.preferredHeight: 14
-                                        spacing: 6
+                                        Layout.preferredHeight: 13
+                                        spacing: 4
 
                                         Rectangle {
-                                            width: 20
-                                            height: 14
-                                            Layout.preferredWidth: 20
-                                            Layout.preferredHeight: 14
+                                            width: 18
+                                            height: 13
+                                            Layout.preferredWidth: 18
+                                            Layout.preferredHeight: 13
                                             radius: 0
                                             color: (theme && theme.pillBg) ? theme.pillBg : ((theme && theme.mode === "light") ? "#0D0F172A" : "#14ECF2EE")
                                             border.width: 1
@@ -1847,7 +2002,7 @@ Item {
                                                 anchors.centerIn: parent
                                                 text: "5H"
                                                 font.family: theme.monoFont
-                                                font.pixelSize: 10
+                                                font.pixelSize: 9
                                                 font.weight: Font.Bold
                                                 renderType: Text.NativeRendering
                                                 color: (theme && theme.text2) ? theme.text2 : "#DCE7E1"
@@ -1856,33 +2011,41 @@ Item {
 
                                         Rectangle {
                                             Layout.fillWidth: true
-                                            Layout.minimumWidth: 32
+                                            Layout.minimumWidth: 36
                                             Layout.preferredHeight: 4
                                             height: 4
                                             radius: 0
                                             color: (theme && theme.trackBg) ? theme.trackBg : ((theme && theme.mode === "light") ? "#1C0F172A" : "#24ECF2EE")
 
                                             Rectangle {
+                                                id: c5hFill
+                                                readonly property real pctVal: (model.claudeQuotaW < 0.01) ? 0.0 : (model.claudeQuota5h || 0.0)
                                                 anchors.left: parent.left
                                                 anchors.top: parent.top
                                                 anchors.bottom: parent.bottom
                                                 radius: 0
-                                                width: (model.claudeQuotaW < 0.01 || model.claudeQuota5h < 0.01) ? 0 :
-                                                       Math.min(parent.width, Math.max(4, parent.width * (model.claudeQuota5h || 0.0)))
-                                                color: (model.claudeQuotaW < 0.01) ?
-                                                       accountListView.getQuotaBarColor(0) :
-                                                       accountListView.getQuotaBarColor(model.claudeQuota5h)
+                                                width: (pctVal < 0.01) ? 0 : Math.min(parent.width, Math.max(4, parent.width * pctVal))
+                                                color: accountListView.getQuotaBarColor(pctVal)
                                                 Behavior on width { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+
+                                                Rectangle {
+                                                    anchors.right: parent.right
+                                                    anchors.top: parent.top
+                                                    anchors.bottom: parent.bottom
+                                                    width: 2
+                                                    visible: c5hFill.width >= 4 && c5hFill.pctVal > 0.01 && c5hFill.pctVal < 0.995
+                                                    color: (theme && theme.mode === "light") ? "#66FFFFFF" : "#80FFFFFF"
+                                                }
                                             }
                                         }
 
                                         Text {
-                                            Layout.preferredWidth: 32
-                                            Layout.minimumWidth: 32
+                                            Layout.preferredWidth: 28
+                                            Layout.minimumWidth: 28
                                             text: (model.claudeQuotaW < 0.01) ? "0%" :
                                                   accountListView.formatQuotaPct(model.claudeQuota5h)
                                             font.family: theme.monoFont
-                                            font.pixelSize: 11
+                                            font.pixelSize: 10
                                             font.weight: Font.DemiBold
                                             renderType: Text.NativeRendering
                                             horizontalAlignment: Text.AlignRight
@@ -1892,34 +2055,47 @@ Item {
                                         }
 
                                         Text {
-                                            Layout.preferredWidth: 62
-                                            Layout.minimumWidth: 62
+                                            readonly property bool soon: accountListView.isImminentReset(model.claudeReset5h, model.claudeQuotaW, true, model.claudeReset5hTs || 0)
+                                            Layout.preferredWidth: 56
+                                            Layout.minimumWidth: 56
                                             text: accountListView.formatCountdownText(model.claudeReset5h, model.claudeQuotaW, true)
                                             font.family: theme.monoFont
-                                            font.pixelSize: 11
-                                            font.weight: (model.claudeQuotaW < 0.01) ? Font.Bold : Font.Medium
+                                            font.pixelSize: 10
+                                            font.weight: (model.claudeQuotaW < 0.01 || soon) ? Font.Bold : Font.Medium
                                             renderType: Text.NativeRendering
                                             horizontalAlignment: Text.AlignRight
                                             wrapMode: Text.NoWrap
                                             color: (model.claudeQuotaW < 0.01) ?
                                                    accountListView.getQuotaColor(0) :
-                                                   ((rowDelegate.isUltraRow && !rowDelegate.isRowActive) ?
-                                                       ((theme && theme.ultraSubText) ? theme.ultraSubText : ((theme && theme.mode === "light") ? "#57534E" : "#D6C7A9")) :
-                                                       ((theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#475569" : "#A8BEB4")))
+                                                   (soon ?
+                                                       ((theme && theme.mode === "light") ? "#047857" : "#34D399") :
+                                                       ((rowDelegate.isUltraRow && !rowDelegate.isRowActive) ?
+                                                           ((theme && theme.ultraSubText) ? theme.ultraSubText : ((theme && theme.mode === "light") ? "#57534E" : "#D6C7A9")) :
+                                                           ((theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#475569" : "#A8BEB4"))))
+
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                acceptedButtons: Qt.NoButton
+                                                property string tip: accountListView.buildQuotaTooltip("Claude 5H", model.claudeReset5h, model.claudeQuotaW, true, model.claudeReset5hTs || 0)
+                                                ToolTip.visible: containsMouse && tip !== ""
+                                                ToolTip.delay: 350
+                                                ToolTip.text: tip
+                                            }
                                         }
                                     }
 
                                     // 下轨: 周度总配额
                                     RowLayout {
                                         Layout.fillWidth: true
-                                        Layout.preferredHeight: 14
-                                        spacing: 6
+                                        Layout.preferredHeight: 13
+                                        spacing: 4
 
                                         Rectangle {
-                                            width: 20
-                                            height: 14
-                                            Layout.preferredWidth: 20
-                                            Layout.preferredHeight: 14
+                                            width: 18
+                                            height: 13
+                                            Layout.preferredWidth: 18
+                                            Layout.preferredHeight: 13
                                             radius: 0
                                             color: (theme && theme.pillBg) ? theme.pillBg : ((theme && theme.mode === "light") ? "#0D0F172A" : "#14ECF2EE")
                                             border.width: 1
@@ -1928,7 +2104,7 @@ Item {
                                                 anchors.centerIn: parent
                                                 text: "W"
                                                 font.family: theme.monoFont
-                                                font.pixelSize: 10
+                                                font.pixelSize: 9
                                                 font.weight: Font.Bold
                                                 renderType: Text.NativeRendering
                                                 color: (theme && theme.text2) ? theme.text2 : "#DCE7E1"
@@ -1937,30 +2113,40 @@ Item {
 
                                         Rectangle {
                                             Layout.fillWidth: true
-                                            Layout.minimumWidth: 32
+                                            Layout.minimumWidth: 36
                                             Layout.preferredHeight: 4
                                             height: 4
                                             radius: 0
                                             color: (theme && theme.trackBg) ? theme.trackBg : ((theme && theme.mode === "light") ? "#1C0F172A" : "#24ECF2EE")
 
                                             Rectangle {
+                                                id: cWFill
+                                                readonly property real pctVal: model.claudeQuotaW || 0.0
                                                 anchors.left: parent.left
                                                 anchors.top: parent.top
                                                 anchors.bottom: parent.bottom
                                                 radius: 0
-                                                width: (model.claudeQuotaW < 0.01) ? 0 :
-                                                       Math.min(parent.width, Math.max(4, parent.width * (model.claudeQuotaW || 0.0)))
-                                                color: accountListView.getQuotaBarColor(model.claudeQuotaW)
+                                                width: (pctVal < 0.01) ? 0 : Math.min(parent.width, Math.max(4, parent.width * pctVal))
+                                                color: accountListView.getQuotaBarColor(pctVal)
                                                 Behavior on width { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+
+                                                Rectangle {
+                                                    anchors.right: parent.right
+                                                    anchors.top: parent.top
+                                                    anchors.bottom: parent.bottom
+                                                    width: 2
+                                                    visible: cWFill.width >= 4 && cWFill.pctVal > 0.01 && cWFill.pctVal < 0.995
+                                                    color: (theme && theme.mode === "light") ? "#66FFFFFF" : "#80FFFFFF"
+                                                }
                                             }
                                         }
 
                                         Text {
-                                            Layout.preferredWidth: 32
-                                            Layout.minimumWidth: 32
+                                            Layout.preferredWidth: 28
+                                            Layout.minimumWidth: 28
                                             text: accountListView.formatQuotaPct(model.claudeQuotaW)
                                             font.family: theme.monoFont
-                                            font.pixelSize: 11
+                                            font.pixelSize: 10
                                             font.weight: Font.DemiBold
                                             renderType: Text.NativeRendering
                                             horizontalAlignment: Text.AlignRight
@@ -1968,18 +2154,31 @@ Item {
                                         }
 
                                         Text {
-                                            Layout.preferredWidth: 62
-                                            Layout.minimumWidth: 62
+                                            readonly property bool soon: accountListView.isImminentReset(model.claudeResetW, model.claudeQuotaW, false, model.claudeResetWTs || 0)
+                                            Layout.preferredWidth: 56
+                                            Layout.minimumWidth: 56
                                             text: accountListView.formatCountdownText(model.claudeResetW, model.claudeQuotaW, false)
                                             font.family: theme.monoFont
-                                            font.pixelSize: 11
-                                            font.weight: Font.Medium
+                                            font.pixelSize: 10
+                                            font.weight: soon ? Font.Bold : Font.Medium
                                             renderType: Text.NativeRendering
                                             horizontalAlignment: Text.AlignRight
                                             wrapMode: Text.NoWrap
-                                            color: (rowDelegate.isUltraRow && !rowDelegate.isRowActive) ?
-                                                   ((theme && theme.ultraSubText) ? theme.ultraSubText : ((theme && theme.mode === "light") ? "#57534E" : "#D6C7A9")) :
-                                                   ((theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#475569" : "#A8BEB4"))
+                                            color: soon ?
+                                                   ((theme && theme.mode === "light") ? "#047857" : "#34D399") :
+                                                   ((rowDelegate.isUltraRow && !rowDelegate.isRowActive) ?
+                                                       ((theme && theme.ultraSubText) ? theme.ultraSubText : ((theme && theme.mode === "light") ? "#57534E" : "#D6C7A9")) :
+                                                       ((theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#475569" : "#A8BEB4")))
+
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                acceptedButtons: Qt.NoButton
+                                                property string tip: accountListView.buildQuotaTooltip("Claude W", model.claudeResetW, model.claudeQuotaW, false, model.claudeResetWTs || 0)
+                                                ToolTip.visible: containsMouse && tip !== ""
+                                                ToolTip.delay: 350
+                                                ToolTip.text: tip
+                                            }
                                         }
                                     }
                                 }
@@ -1988,15 +2187,15 @@ Item {
                                     anchors.right: parent.right
                                     anchors.top: parent.top
                                     anchors.bottom: parent.bottom
-                                    anchors.topMargin: 6
-                                    anchors.bottomMargin: 6
+                                    anchors.topMargin: 5
+                                    anchors.bottomMargin: 5
                                     width: 1
                                     color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
                                 }
                             }
 
                             // -------------------------------------------------
-                            // Col 7: 快速操作按钮组 (72px, 56x24px 主按钮)
+                            // Col 7: 快速操作按钮组 (52px, 44x22px 主按钮)
                             // -------------------------------------------------
                             Item {
                                 Layout.preferredWidth: colActionWidth
@@ -2004,13 +2203,12 @@ Item {
                                 Layout.maximumWidth: colActionWidth
                                 Layout.fillHeight: true
 
-                                // 1. 在用徽章 (ACTIVE 状态)
                                 Rectangle {
                                     id: btnInUse
                                     anchors.centerIn: parent
                                     visible: model.isActive
-                                    width: 56
-                                    height: 24
+                                    width: 44
+                                    height: 22
                                     radius: 0
                                     color: (theme && theme.mode === "light") ? "#047857" : "#6EE7B7"
                                     border.width: 1
@@ -2020,7 +2218,7 @@ Item {
                                         anchors.centerIn: parent
                                         text: qsTr("In Use")
                                         font.family: theme.uiFont
-                                        font.pixelSize: 11
+                                        font.pixelSize: 10
                                         font.weight: Font.Bold
                                         renderType: Text.NativeRendering
                                         color: (theme && theme.mode === "light") ? "#FFFFFF" : "#0B1F17"
@@ -2037,13 +2235,12 @@ Item {
                                     }
                                 }
 
-                                // 2. 地区受限解锁按钮
                                 Rectangle {
                                     id: btnRegionUnlock
                                     anchors.centerIn: parent
                                     visible: !model.isActive && Boolean(model.regionRestricted)
-                                    width: 56
-                                    height: 24
+                                    width: 44
+                                    height: 22
                                     radius: 0
                                     color: (theme && theme.mode === "light") ?
                                            (btnRegionUnlockMouse.containsMouse ? "#9F1239" : "#BE123C") :
@@ -2055,7 +2252,7 @@ Item {
                                         anchors.centerIn: parent
                                         text: qsTr("Unlock")
                                         font.family: theme.uiFont
-                                        font.pixelSize: 11
+                                        font.pixelSize: 10
                                         font.weight: Font.Bold
                                         renderType: Text.NativeRendering
                                         color: (theme && theme.mode === "light") ? "#FFFFFF" : "#FFE4E6"
@@ -2077,12 +2274,11 @@ Item {
                                     }
                                 }
 
-                                // 3. 解封按钮 (BLOCKED 状态)
                                 Rectangle {
                                     anchors.centerIn: parent
                                     visible: !model.isActive && !Boolean(model.regionRestricted) && model.isBlocked
-                                    width: 56
-                                    height: 24
+                                    width: 44
+                                    height: 22
                                     radius: 0
                                     color: (theme && theme.mode === "light") ?
                                            (btnUnblockMouse.containsMouse ? "#9F1239" : "#BE123C") :
@@ -2094,7 +2290,7 @@ Item {
                                         anchors.centerIn: parent
                                         text: qsTr("Unblock")
                                         font.family: theme.uiFont
-                                        font.pixelSize: 11
+                                        font.pixelSize: 10
                                         font.weight: Font.DemiBold
                                         renderType: Text.NativeRendering
                                         color: (theme && theme.mode === "light") ? "#FFFFFF" : "#FFE4E6"
@@ -2116,13 +2312,12 @@ Item {
                                     }
                                 }
 
-                                // 4. 切换按钮 (STANDBY 状态)
                                 Rectangle {
                                     id: btnSwitch
                                     anchors.centerIn: parent
                                     visible: !model.isActive && !Boolean(model.regionRestricted) && !model.isBlocked
-                                    width: 56
-                                    height: 24
+                                    width: 44
+                                    height: 22
                                     radius: 0
                                     color: btnSwitchMouse.containsMouse ?
                                            ((theme && theme.surface3) ? theme.surface3 : ((theme && theme.mode === "light") ? "#F1F5F9" : "#1C2E27")) :
@@ -2136,7 +2331,7 @@ Item {
                                         anchors.centerIn: parent
                                         text: qsTr("Switch")
                                         font.family: theme.uiFont
-                                        font.pixelSize: 11
+                                        font.pixelSize: 10
                                         font.weight: Font.DemiBold
                                         renderType: Text.NativeRendering
                                         color: (theme && theme.mode === "light") ? "#1E293B" : "#E2ECE7"
@@ -2165,12 +2360,12 @@ Item {
         }
 
         // =============================================================
-        // 4. 底部极简状态与按键键帽导航栏 (26px 高)
+        // 4. 底部极简状态与按键键帽 / 20每页分页导航栏 (24px 高)
         // =============================================================
         Rectangle {
             id: bottomBar
             Layout.fillWidth: true
-            Layout.preferredHeight: 26
+            Layout.preferredHeight: 24
             radius: 0
             color: (theme && theme.surface1) ? theme.surface1 : ((theme && theme.mode === "light") ? "#FFFFFF" : "#13221D")
             border.width: 1
@@ -2178,11 +2373,11 @@ Item {
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 10
-                anchors.rightMargin: 10
-                spacing: 8
+                anchors.leftMargin: 8
+                anchors.rightMargin: 8
+                spacing: 6
 
-                // 左侧: 互斥总账统计 (PRO + FREE == Total, ULTRA <= PRO)
+                // 左侧: 精简互斥总账统计
                 Text {
                     Layout.fillWidth: true
                     text: {
@@ -2191,22 +2386,23 @@ Item {
                         var ultraN = accountModel ? (accountModel.ultraCount || 0) : 0;
                         var freeN = accountModel ? (accountModel.freeCount || 0) : 0;
                         if (ultraN > 0) {
-                            return qsTr("%1 Total · PRO %2 (%3 ULTRA) · FREE %4")
+                            return qsTr("%1 · PRO %2 (ULTRA %3) · FREE %4")
                                    .arg(totalN).arg(proN).arg(ultraN).arg(freeN);
                         }
-                        return qsTr("%1 Total · PRO %2 · FREE %3")
+                        return qsTr("%1 · PRO %2 · FREE %3")
                                .arg(totalN).arg(proN).arg(freeN);
                     }
                     font.family: theme.uiFont
-                    font.pixelSize: 11
+                    font.pixelSize: 10
                     elide: Text.ElideRight
                     renderType: Text.NativeRendering
                     color: (theme && theme.text2) ? theme.text2 : "#DCE7E1"
                 }
 
-                // 右侧: 直角按键键帽组
+                // 右侧 A: <= 20 条时显示快捷键键帽
                 RowLayout {
-                    spacing: 6
+                    visible: listView.count <= accountListView.pageSize
+                    spacing: 5
 
                     Repeater {
                         model: [
@@ -2217,11 +2413,11 @@ Item {
                         ]
 
                         delegate: RowLayout {
-                            spacing: 4
+                            spacing: 3
 
                             Rectangle {
-                                height: 16
-                                implicitWidth: keycapText.implicitWidth + 8
+                                height: 15
+                                implicitWidth: keycapText.implicitWidth + 6
                                 radius: 0
                                 color: (theme && theme.surface2) ? theme.surface2 : ((theme && theme.mode === "light") ? "#F8FAFC" : "#15231E")
                                 border.width: 1
@@ -2232,7 +2428,7 @@ Item {
                                     anchors.centerIn: parent
                                     text: modelData.key
                                     font.family: theme.monoFont
-                                    font.pixelSize: 10
+                                    font.pixelSize: 9
                                     font.weight: Font.DemiBold
                                     renderType: Text.NativeRendering
                                     color: (theme && theme.text1) ? theme.text1 : "#ECF2EE"
@@ -2242,9 +2438,91 @@ Item {
                             Text {
                                 text: modelData.label
                                 font.family: theme.uiFont
-                                font.pixelSize: 11
+                                font.pixelSize: 10
                                 renderType: Text.NativeRendering
                                 color: (theme && theme.text3) ? theme.text3 : "#A8BEB4"
+                            }
+                        }
+                    }
+                }
+
+                // 右侧 B: > 20 条时显示紧凑内联分页器 (20/页 · X/Y [‹] [›])
+                RowLayout {
+                    visible: listView.count > accountListView.pageSize
+                    spacing: 5
+
+                    Text {
+                        text: qsTr("20/page") + " · " + (accountListView.currentPage + 1) + "/" + accountListView.pageCount
+                        font.family: theme.monoFont
+                        font.pixelSize: 10
+                        renderType: Text.NativeRendering
+                        color: (theme && theme.text2) ? theme.text2 : "#DCE7E1"
+                    }
+
+                    Rectangle {
+                        width: 18
+                        height: 16
+                        radius: 0
+                        opacity: accountListView.currentPage > 0 ? 1.0 : 0.4
+                        color: prevPageMouse.containsMouse && accountListView.currentPage > 0 ?
+                               ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
+                               ((theme && theme.surface2) ? theme.surface2 : "#15231E")
+                        border.width: 1
+                        border.color: (theme && theme.controlBorder) ? theme.controlBorder : "#38ECF2EE"
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "‹"
+                            font.family: theme.monoFont
+                            font.pixelSize: 11
+                            font.weight: Font.Bold
+                            renderType: Text.NativeRendering
+                            color: (theme && theme.text1) ? theme.text1 : "#ECF2EE"
+                        }
+
+                        MouseArea {
+                            id: prevPageMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: accountListView.currentPage > 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: {
+                                if (accountListView.currentPage > 0) {
+                                    accountListView.gotoPage(accountListView.currentPage - 1);
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 18
+                        height: 16
+                        radius: 0
+                        opacity: accountListView.currentPage < accountListView.pageCount - 1 ? 1.0 : 0.4
+                        color: nextPageMouse.containsMouse && accountListView.currentPage < accountListView.pageCount - 1 ?
+                               ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
+                               ((theme && theme.surface2) ? theme.surface2 : "#15231E")
+                        border.width: 1
+                        border.color: (theme && theme.controlBorder) ? theme.controlBorder : "#38ECF2EE"
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "›"
+                            font.family: theme.monoFont
+                            font.pixelSize: 11
+                            font.weight: Font.Bold
+                            renderType: Text.NativeRendering
+                            color: (theme && theme.text1) ? theme.text1 : "#ECF2EE"
+                        }
+
+                        MouseArea {
+                            id: nextPageMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: accountListView.currentPage < accountListView.pageCount - 1 ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: {
+                                if (accountListView.currentPage < accountListView.pageCount - 1) {
+                                    accountListView.gotoPage(accountListView.currentPage + 1);
+                                }
                             }
                         }
                     }
@@ -2254,7 +2532,7 @@ Item {
     }
 
     // -------------------------------------------------------------------------
-    // 右键上下文菜单 (0px 直角, 1px 发丝边框)
+    // 右键上下文菜单
     // -------------------------------------------------------------------------
     Menu {
         id: rowContextMenu
@@ -2382,7 +2660,7 @@ Item {
     }
 
     // -------------------------------------------------------------------------
-    // 拖拽悬浮预览徽章 (精确跟随光标)
+    // 拖拽悬浮预览徽章
     // -------------------------------------------------------------------------
     Rectangle {
         id: dragGhostBadge
@@ -2429,7 +2707,7 @@ Item {
         dim: true
         closePolicy: Popup.CloseOnEscape
         anchors.centerIn: Overlay.overlay
-        width: 400
+        width: 380
         header: null
         footer: null
         padding: 20

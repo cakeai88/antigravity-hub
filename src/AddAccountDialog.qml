@@ -10,8 +10,8 @@ Dialog {
     dim: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     anchors.centerIn: Overlay.overlay
-    width: Math.min(Overlay.overlay ? Overlay.overlay.width - 40 : 480, 480)
-    height: Math.min(implicitHeight, Overlay.overlay ? Overlay.overlay.height - 48 : 540)
+    width: Math.min(480, (Overlay.overlay ? Overlay.overlay.width : 640) - 32)
+    height: Math.min(implicitHeight, (Overlay.overlay ? Overlay.overlay.height : 496) - 40)
     header: null
     footer: null
     padding: 20
@@ -83,6 +83,15 @@ Dialog {
         border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AECF2EE"
         border.width: 1
         radius: 0
+
+        Rectangle {
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.margins: 1
+            height: 1
+            color: (theme && theme.mode === "light") ? "#FFFFFF" : "#0DFFFFFF"
+        }
     }
 
     Overlay.modal: Rectangle {

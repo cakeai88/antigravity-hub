@@ -338,11 +338,15 @@ class TestWarmupAndMacSync(unittest.TestCase):
         with patch.object(hub_server.ENGINE, "load_accounts", return_value=sample_accounts):
             html = render_dashboard_html()
 
-        self.assertIn("active-tier-paid", html)
+        self.assertNotIn("active-account-pill", html)
+        self.assertNotIn("active-tier-paid", html)
         self.assertIn('id="tier-filter-select"', html)
         self.assertIn('value="20x_ultra"', html)
         self.assertIn('value="PRO"', html)
         self.assertIn('value="FREE"', html)
+        self.assertIn('id="pool-count-pill"', html)
+        self.assertIn('>2 / 2<', html)
+        self.assertNotIn("G:2 C:", html)
         self.assertNotIn("10.0.0." + "200", html)
         self.assertNotIn("01 M4", html)
         # v4.2.0 紧凑化与功能收口门禁：删除状态列、TopG 与预热按钮，保留勾选、序号与设置内预热开关
@@ -356,7 +360,7 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertNotIn("btn-warmup-all", html)
         self.assertNotIn("doWarmupAccount", html)
         self.assertIn("cfg-hourly-warmup", html)
-        self.assertIn("min-width: 720px", html)
+        self.assertIn("min-width: 640px", html)
         self.assertIn("20 / 页", html)
         self.assertIn("const PAGE_SIZE = 20;", html)
 

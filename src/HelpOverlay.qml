@@ -11,10 +11,10 @@ Popup {
     dim: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
-    x: Math.round(((parent ? parent.width : 780) - width) / 2)
-    y: Math.round(((parent ? parent.height : 508) - height) / 2)
-    width: Math.min(parent ? parent.width - 40 : 620, 620)
-    height: Math.min(implicitHeight, parent ? parent.height - 48 : 600)
+    x: Math.round(((parent ? parent.width : 640) - width) / 2)
+    y: Math.round(((parent ? parent.height : 496) - height) / 2)
+    width: Math.min(540, (parent ? parent.width : 640) - 32)
+    height: Math.min(implicitHeight, (parent ? parent.height : 496) - 40)
     padding: 24
     topPadding: 24
     bottomPadding: 24
@@ -34,6 +34,15 @@ Popup {
         radius: 0
         border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AECF2EE"
         border.width: 1
+
+        Rectangle {
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.margins: 1
+            height: 1
+            color: (theme && theme.mode === "light") ? "#FFFFFF" : "#0DFFFFFF"
+        }
     }
 
     Overlay.modal: Rectangle {
@@ -106,7 +115,7 @@ Popup {
             RowLayout {
                 id: cheatRow
                 width: cheatScroll.availableWidth
-                spacing: 24
+                spacing: 20
 
                 // Left Column: Navigation
                 ColumnLayout {

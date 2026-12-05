@@ -1471,16 +1471,16 @@ void AntigravityHubTests::v250WindowGeometryLockInvariants() {
     const QString mainContent = QString::fromUtf8(mainFile.readAll());
     mainFile.close();
 
-    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bwidth\s*:\s*defaultWindowWidth\b)"))), "Main.qml default width must equal defaultWindowWidth (880)");
-    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bminimumWidth\s*:\s*780\b)"))), "Main.qml minimumWidth != 780");
-    QVERIFY2(!mainContent.contains(QRegularExpression(QStringLiteral(R"((?m)^\s*maximumWidth\s*:)"))), "Main.qml must NOT lock maximumWidth");
-    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bminimumHeight\s*:\s*508\b)"))), "Main.qml minimumHeight != 508");
+    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bwidth\s*:\s*(?:640|defaultWindowWidth)\b)"))), "Main.qml default width must be 640");
+    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bminimumWidth\s*:\s*640\b)"))), "Main.qml minimumWidth != 640");
+    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bmaximumWidth\s*:\s*640\b)"))), "Main.qml maximumWidth must lock horizontal width at 640");
+    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bminimumHeight\s*:\s*496\b)"))), "Main.qml minimumHeight != 496");
     QVERIFY2(!mainContent.contains(QRegularExpression(QStringLiteral(R"((?m)^\s*maximumHeight\s*:)"))), "Main.qml ApplicationWindow must NOT set maximumHeight");
     QVERIFY2(!mainContent.contains(QStringLiteral("mainScrollView")), "Main.qml must use direct root ColumnLayout like omarchy-control instead of outer ScrollView");
     QVERIFY2(!mainContent.contains(QStringLiteral("Layout.maximumHeight")), "AccountListView must NOT lock Layout.maximumHeight so tall scrolling/tiled windows have zero bottom dead gap");
     QVERIFY2(mainContent.contains(QStringLiteral("Layout.fillHeight: true")), "AccountListView must fill available window height cleanly");
-    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bfixedVisibleRows\s*:\s*17\b)"))), "Main.qml fixedVisibleRows != 17");
-    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bheight\s*:\s*defaultWindowHeight\b)"))), "Main.qml default height must equal defaultWindowHeight (812px)");
+    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bfixedVisibleRows\s*:\s*15\b)"))), "Main.qml fixedVisibleRows != 15");
+    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bheight\s*:\s*(?:724|defaultWindowHeight)\b)"))), "Main.qml default height must be 724px");
     QVERIFY2(!mainContent.contains(QStringLiteral("switchTopGemini")), "v4.2.0: Main.qml must not keep TopG shortcut");
     QVERIFY2(!mainContent.contains(QStringLiteral("triggerPrewarm")), "v4.2.0: Main.qml must not keep manual Prewarm shortcut");
 
@@ -1490,6 +1490,13 @@ void AntigravityHubTests::v250WindowGeometryLockInvariants() {
     const QString headerContent = QString::fromUtf8(headerFile.readAll());
     headerFile.close();
     QVERIFY2(headerContent.contains(QStringLiteral("startSystemMove()")), "HeaderBar.qml must support native window dragging via startSystemMove()");
+    QVERIFY2(!headerContent.contains(QStringLiteral("activeAccountPill")), "v5.1.0 VIOLATION: activeAccountPill must be removed from HeaderBar.qml");
+
+    QFile filterBarFile(QStringLiteral(":/FilterBar.qml"));
+    QVERIFY(filterBarFile.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QString filterBarContent = QString::fromUtf8(filterBarFile.readAll());
+    filterBarFile.close();
+    QVERIFY2(!filterBarContent.contains(QStringLiteral("\"G:\"")), "v5.1.0 VIOLATION: G:x C:y must be removed from FilterBar.qml");
 
     // 2. Offscreen Dynamic Instantiation of Main.qml with 14 mock accounts (fixed 15-row height 814px, 720px default width)
     QQmlEngine engine;
@@ -1541,21 +1548,22 @@ void AntigravityHubTests::v250WindowGeometryLockInvariants() {
     QQuickWindow *win = qobject_cast<QQuickWindow*>(rootObj.data());
     QVERIFY2(win != nullptr, "Main.qml root object is not a QQuickWindow");
 
-    QCOMPARE(win->width(), 880);
-    QCOMPARE(win->property("minimumWidth").toInt(), 780);
-    QCOMPARE(win->property("minimumHeight").toInt(), 508);
-    QCOMPARE(win->property("fixedVisibleRows").toInt(), 17);
-    QCOMPARE(win->property("defaultWindowHeight").toInt(), 812);
-    QCOMPARE(win->height(), 812);
+    QCOMPARE(win->width(), 640);
+    QCOMPARE(win->property("minimumWidth").toInt(), 640);
+    QCOMPARE(win->property("maximumWidth").toInt(), 640);
+    QCOMPARE(win->property("minimumHeight").toInt(), 496);
+    QCOMPARE(win->property("fixedVisibleRows").toInt(), 15);
+    QCOMPARE(win->property("defaultWindowHeight").toInt(), 724);
+    QCOMPARE(win->height(), 724);
 
     win->show();
     QCoreApplication::processEvents();
 
     auto *listViewObj = rootObj->findChild<QQuickItem*>(QStringLiteral("accountListView"));
     QVERIFY2(listViewObj != nullptr, "accountListView item not found in Main.qml");
-    QVERIFY2(listViewObj->height() >= 17 * 38, qPrintable(QStringLiteral("listViewObj height too small for 17 rows: %1").arg(listViewObj->height())));
+    QVERIFY2(listViewObj->height() >= 15 * 38, qPrintable(QStringLiteral("listViewObj height too small for 15 rows: %1").arg(listViewObj->height())));
 
-    // HeaderBar Add Account capsule must stay visible, labeled "Add" (zh-CN: "添加"), and fit inside 880px without overlap
+    // HeaderBar Add Account capsule must stay visible, labeled "+ Add" (zh-CN: "+ 添加"), and fit inside 640px without overlap
     auto *addCapsule = rootObj->findChild<QQuickItem*>(QStringLiteral("addAccountCapsule"));
     auto *addLabel = rootObj->findChild<QObject*>(QStringLiteral("addAccountLabel"));
     auto *verBadge = rootObj->findChild<QQuickItem*>(QStringLiteral("versionBadge"));
@@ -1572,7 +1580,7 @@ void AntigravityHubTests::v250WindowGeometryLockInvariants() {
     const qreal addLeft = addCapsule->mapToScene(QPointF(0, 0)).x();
     const qreal rotRight = rotCombo->mapToScene(QPointF(rotCombo->width(), 0)).x();
     QVERIFY2(addLeft > verRight, qPrintable(QStringLiteral("addAccountCapsule overlaps versionBadge: %1 <= %2").arg(addLeft).arg(verRight)));
-    QVERIFY2(rotRight <= 880.0, qPrintable(QStringLiteral("rotationCombo clips right edge at 880px: %1").arg(rotRight)));
+    QVERIFY2(rotRight <= 640.0, qPrintable(QStringLiteral("rotationCombo clips right edge at 640px: %1").arg(rotRight)));
 
     QFile zhFile(QStringLiteral(":/i18n/zh-CN.json"));
     QVERIFY(zhFile.open(QIODevice::ReadOnly | QIODevice::Text));
@@ -1583,17 +1591,17 @@ void AntigravityHubTests::v250WindowGeometryLockInvariants() {
     const QJsonObject enObj = QJsonDocument::fromJson(enFile.readAll()).object();
     QCOMPARE(enObj.value(QStringLiteral("Add")).toString(), QStringLiteral("Add"));
 
-    // Freely resizable stretch test: width and height both expand cleanly
+    // Locked-width vertical stretch test: width stays locked at 640 while height resizes cleanly
     win->resize(1280, 1040);
     QCoreApplication::processEvents();
-    QCOMPARE(win->width(), 1280);
+    QCOMPARE(win->width(), 640);
     QCOMPARE(win->height(), 1040);
 
-    // Compact minimum size test: shrinking window to minimumSize 780x508 keeps layout clean
-    win->resize(780, 508);
+    // Compact minimum size test: shrinking window to minimumSize 640x496 keeps layout clean
+    win->resize(640, 496);
     QCoreApplication::processEvents();
-    QCOMPARE(win->width(), 780);
-    QCOMPARE(win->height(), 508);
+    QCOMPARE(win->width(), 640);
+    QCOMPARE(win->height(), 496);
 }
 
 void AntigravityHubTests::v250TableColumnsFixedGeometryInvariants() {
@@ -1607,16 +1615,16 @@ void AntigravityHubTests::v250TableColumnsFixedGeometryInvariants() {
     QVERIFY2(!content.contains(QStringLiteral("colStatusWidth")), "v4.2.0 VIOLATION: colStatusWidth must be removed");
     QVERIFY2(!content.contains(QStringLiteral("qsTr(\"Prewarm\")")), "v4.2.0 VIOLATION: Prewarm button must be removed from AccountListView");
     QVERIFY2(!content.contains(QStringLiteral("visible: tierBadge.isProRow")), "v4.7.0 VIOLATION: meaningless square dot inside tierBadge must be removed");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolCheckWidth\s*:\s*28\b)"))), "colCheckWidth != 28");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolIndexWidth\s*:\s*28\b)"))), "colIndexWidth != 28");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolTierWidth\s*:\s*78\b)"))), "colTierWidth != 78");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolActionWidth\s*:\s*72\b)"))), "colActionWidth != 72");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolCheckWidth\s*:\s*24\b)"))), "colCheckWidth != 24");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolIndexWidth\s*:\s*22\b)"))), "colIndexWidth != 22");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolTierWidth\s*:\s*68\b)"))), "colTierWidth != 68");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolActionWidth\s*:\s*52\b)"))), "colActionWidth != 52");
     QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\browHeight\s*:\s*38\b)"))), "rowHeight != 38");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bLayout\.minimumWidth\s*:\s*62\b)"))), "62px countdown slot missing");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bLayout\.minimumWidth\s*:\s*56\b)"))), "56px countdown slot missing");
 
-    // Exact arithmetic base sum check at 880px (innerTableWidth = 880 - 34 = 846): 28 + 28 + 78 + 160 + 240 + 240 + 72 == 846
-    const int baseColumnWidth = 28 + 28 + 78 + 160 + 240 + 240 + 72;
-    QCOMPARE(baseColumnWidth, 846);
+    // Exact arithmetic base sum check at 640px (innerTableWidth = 612): 24 + 22 + 68 + 114 + 166 + 166 + 52 == 612
+    const int baseColumnWidth = 24 + 22 + 68 + 114 + 166 + 166 + 52;
+    QCOMPARE(baseColumnWidth, 612);
 
     // Verify v4.3.1 paging (20 per page) and adaptive scrollbar (shows when > 15 accounts)
     QVERIFY2(content.contains(QStringLiteral("pageSize: 20")), "AccountListView.qml must enforce 20 accounts per page");
@@ -1663,12 +1671,12 @@ void AntigravityHubTests::v250TableColumnsFixedGeometryInvariants() {
     QVERIFY2(delegateSection.contains(QStringLiteral("Layout.preferredWidth: colClaudeWidth")), "Delegate Col 6 missing preferredWidth");
     QVERIFY2(delegateSection.contains(QStringLiteral("Layout.preferredWidth: colActionWidth")), "Delegate Col 7 missing preferredWidth");
 
-    // Verify spacing in Col 5 & 6 between 5h and weekly containers is 3px
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(spacing\s*:\s*3\b)"))), "spacing: 3 between 5h and weekly missing");
+    // Verify spacing in Col 5 & 6 between 5h and weekly containers is 2px
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(spacing\s*:\s*2\b)"))), "spacing: 2 between 5h and weekly missing");
 
-    // Verify progress bar height 4px and label pill 20x14px
+    // Verify progress bar height 4px and label pill 18x13px
     QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(Layout\.preferredHeight\s*:\s*4\b)"))), "Progress bar preferredHeight 4 missing");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(width\s*:\s*20\b[\s\S]*?height\s*:\s*14\b)"))), "Label pill 20x14 missing");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(width\s*:\s*18\b[\s\S]*?height\s*:\s*13\b)"))), "Label pill 18x13 missing");
 
     // 2. Runtime instantiation: Verify base (696px) & fullscreen (1872px) column budget exact match
     QQmlEngine engine;
@@ -1696,16 +1704,16 @@ void AntigravityHubTests::v250TableColumnsFixedGeometryInvariants() {
     QScopedPointer<QObject> listObj(listComp.create());
     QVERIFY(listObj != nullptr);
 
-    listObj->setProperty("width", 856);
+    listObj->setProperty("width", 620);
     QCoreApplication::processEvents();
-    const int sum856 = listObj->property("colCheckWidth").toInt() +
+    const int sum620 = listObj->property("colCheckWidth").toInt() +
                          listObj->property("colIndexWidth").toInt() +
                          listObj->property("colTierWidth").toInt() +
                          listObj->property("colAccountWidth").toInt() +
                          listObj->property("colGeminiWidth").toInt() +
                          listObj->property("colClaudeWidth").toInt() +
                          listObj->property("colActionWidth").toInt();
-    QCOMPARE(sum856, 846);
+    QCOMPARE(sum620, 612);
 
     listObj->setProperty("width", 1872);
     QCoreApplication::processEvents();
@@ -1716,9 +1724,7 @@ void AntigravityHubTests::v250TableColumnsFixedGeometryInvariants() {
                           listObj->property("colGeminiWidth").toInt() +
                           listObj->property("colClaudeWidth").toInt() +
                           listObj->property("colActionWidth").toInt();
-    QCOMPARE(sum1872, 1862);
-    QVERIFY(listObj->property("colGeminiWidth").toInt() > 550);
-    QVERIFY(listObj->property("colClaudeWidth").toInt() > 550);
+    QCOMPARE(sum1872, 612);
 
     // 3. Runtime verification of integer half-up percentage rounding helper formatQuotaPct
     auto invokePct = [&](double ratio) -> QString {
@@ -2578,11 +2584,11 @@ void AntigravityHubTests::v431AdaptiveHeightAndScrollbarInvariants() {
 
     QQuickWindow *win1 = qobject_cast<QQuickWindow*>(root1.data());
     QVERIFY(win1 != nullptr);
-    QCOMPARE(win1->property("minimumWidth").toInt(), 780);
-    QCOMPARE(win1->property("minimumHeight").toInt(), 508);
-    QCOMPARE(win1->property("fixedVisibleRows").toInt(), 17);
-    QCOMPARE(win1->property("defaultWindowHeight").toInt(), 812);
-    QCOMPARE(win1->height(), 812);
+    QCOMPARE(win1->property("minimumWidth").toInt(), 640);
+    QCOMPARE(win1->property("minimumHeight").toInt(), 496);
+    QCOMPARE(win1->property("fixedVisibleRows").toInt(), 15);
+    QCOMPARE(win1->property("defaultWindowHeight").toInt(), 724);
+    QCOMPARE(win1->height(), 724);
 
     // Case B: 20 个账号（单页上限），依然锁定 15 行固定高度 814px（右侧滚动条激活）
     QJsonObject accs20;
@@ -2628,8 +2634,8 @@ void AntigravityHubTests::v431AdaptiveHeightAndScrollbarInvariants() {
 
     QQuickWindow *win20 = qobject_cast<QQuickWindow*>(root20.data());
     QVERIFY(win20 != nullptr);
-    QCOMPARE(win20->property("defaultWindowHeight").toInt(), 812);
-    QCOMPARE(win20->height(), 812);
+    QCOMPARE(win20->property("defaultWindowHeight").toInt(), 724);
+    QCOMPARE(win20->height(), 724);
 
     // 验证 AccountListView 滚动条采用 omarchy-control 视口溢出驱动范式（含 minimumSize: 0.06）
     QFile listFileCheck(QStringLiteral(":/AccountListView.qml"));

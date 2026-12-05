@@ -36,7 +36,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "5.0.0"
+__version__ = "5.1.0"
 __canonical_version_tag__ = "20261203-v4.6.1-MACOS_KEYCHAIN_AND_UNBLOCK_FIX"
 __last_updated__ = "2026-12-03 11:10:00"
 __canonical_doctrine__ = "Antigravity Hub v4.6.1：对齐 Antigravity 2.37+ macOS Keychain 全字段结构体、修复一键解封 Token 续签/401 死循环与跨平台风控状态融合"
@@ -3480,6 +3480,25 @@ def _quota_level_class(pct: int) -> str:
     return "q-lvl-empty"
 
 
+def _format_wall_clock_reset_title(epoch_ts: int, fallback: str) -> str:
+    if epoch_ts <= 0:
+        return fallback
+    try:
+        dt = datetime.datetime.fromtimestamp(epoch_ts)
+        if dt.date() == datetime.datetime.now().date():
+            return f"重置于 {dt.strftime('%H:%M')}"
+        return f"重置于 {dt.strftime('%m-%d %H:%M')}"
+    except Exception:
+        return fallback
+
+
+def _is_imminent_reset(epoch_ts: int) -> bool:
+    if epoch_ts <= 0:
+        return False
+    rem = epoch_ts - int(time.time())
+    return 0 < rem < 600
+
+
 def render_gemini4_cell(weekly_pct: Optional[float], reset_weekly_info: str = "", reset_weekly_ts: int = 0) -> str:
     """渲染 Gemini 4 周额度单元格（纯语义类名，无内联颜色）"""
     if weekly_pct is None:
@@ -3488,12 +3507,15 @@ def render_gemini4_cell(weekly_pct: Optional[float], reset_weekly_info: str = ""
     raw_w = max(0.0, min(1.0, float(weekly_pct)))
     val_w = format_quota_int_pct(raw_w)
     lvl_w = _quota_level_class(val_w)
+    full_w_attr = ' data-full="1"' if val_w >= 100 else ""
 
     if reset_weekly_info and reset_weekly_info not in ("--", "已就绪", "就绪"):
+        imm_cls = " q-reset-imminent" if _is_imminent_reset(int(reset_weekly_ts)) else ""
+        w_title = _format_wall_clock_reset_title(int(reset_weekly_ts), f"Gemini 4 重置倒计时: {reset_weekly_info}")
         reset_w_html = (
-            f'<span class="q-reset" data-reset-ts="{int(reset_weekly_ts)}" '
+            f'<span class="q-reset{imm_cls}" data-reset-ts="{int(reset_weekly_ts)}" '
             f'data-quota-pct="{val_w}" data-window="w" data-unwarmed="0" '
-            f'title="Gemini 4 重置倒计时: {reset_weekly_info}">{reset_weekly_info}</span>'
+            f'title="{w_title}">{reset_weekly_info}</span>'
         )
     elif raw_w >= 0.999:
         reset_w_html = (
@@ -3510,7 +3532,7 @@ def render_gemini4_cell(weekly_pct: Optional[float], reset_weekly_info: str = ""
         f'<div class="q-cell" title="Gemini 4 配额: {val_w}%">'
         f'<div class="q-stack"><div class="q-line q-line-w">'
         f'<span class="q-tag">W</span>'
-        f'<span class="q-track"><span class="q-fill {lvl_w}" style="width:{min(100, max(0, val_w))}%"></span></span>'
+        f'<span class="q-track"><span class="q-fill {lvl_w}"{full_w_attr} style="width:{min(100, max(0, val_w))}%"></span></span>'
         f'<span class="q-val {lvl_w}">{val_w}%</span>'
         f'{reset_w_html}'
         f'</div></div></div>'
@@ -3546,13 +3568,16 @@ def render_quota_cell(
     raw_w = max(0.0, min(1.0, float(weekly_pct or 0.0)))
     val_w = format_quota_int_pct(raw_w)
     lvl_w = _quota_level_class(val_w)
+    full_w_attr = ' data-full="1"' if val_w >= 100 else ""
 
     if reset_weekly_info and reset_weekly_info not in ("--", "已就绪", "就绪"):
         soon_cls = " q-reset-soon" if (reset_weekly_info == "0s" or reset_weekly_info == "即将重置") else ""
+        imm_cls = " q-reset-imminent" if _is_imminent_reset(int(reset_weekly_ts)) else ""
+        w_title = _format_wall_clock_reset_title(int(reset_weekly_ts), f"周配额重置倒计时: {reset_weekly_info}")
         reset_w_html = (
-            f'<span class="q-reset{soon_cls}" data-reset-ts="{int(reset_weekly_ts)}" '
+            f'<span class="q-reset{soon_cls}{imm_cls}" data-reset-ts="{int(reset_weekly_ts)}" '
             f'data-quota-pct="{val_w}" data-window="w" data-unwarmed="0" '
-            f'title="周配额重置倒计时: {reset_weekly_info}">{reset_weekly_info}</span>'
+            f'title="{w_title}">{reset_weekly_info}</span>'
         )
     elif raw_w >= 0.999:
         reset_w_html = (
@@ -3575,7 +3600,7 @@ def render_quota_cell(
     w_line = (
         f'<div class="q-line q-line-w">'
         f'<span class="q-tag">W</span>'
-        f'<span class="q-track"><span class="q-fill {lvl_w}" style="width:{min(100, max(0, val_w))}%"></span></span>'
+        f'<span class="q-track"><span class="q-fill {lvl_w}"{full_w_attr} style="width:{min(100, max(0, val_w))}%"></span></span>'
         f'<span class="q-val {lvl_w}">{val_w}%</span>'
         f'{reset_w_html}'
         f'</div>'
@@ -3588,6 +3613,7 @@ def render_quota_cell(
     is_weekly_exhausted = (raw_w < 0.01)
     val_5h = 0 if is_weekly_exhausted else format_quota_int_pct(raw_5h)
     lvl_5h = _quota_level_class(val_5h)
+    full_5h_attr = ' data-full="1"' if val_5h >= 100 else ""
 
     if is_weekly_exhausted:
         tip = f"周配额已用尽 (0%)，5H 配额归零，等待周重置: {reset_weekly_info}"
@@ -3598,10 +3624,12 @@ def render_quota_cell(
     elif reset_5h_info and reset_5h_info not in ("--", "已就绪", "就绪", "满额") and "d" not in reset_5h_info:
         is_unwarmed = (reset_5h_ts <= 0 and reset_5h_info == "4h 59m")
         soon_cls = " q-reset-soon" if (reset_5h_info == "0s" or reset_5h_info == "即将重置") else ""
+        imm_cls = " q-reset-imminent" if _is_imminent_reset(int(reset_5h_ts)) else ""
+        h5_title = _format_wall_clock_reset_title(int(reset_5h_ts), f"5H 滑动配额倒计时: {reset_5h_info}")
         reset_5h_html = (
-            f'<span class="q-reset{soon_cls}" data-reset-ts="{int(reset_5h_ts)}" '
+            f'<span class="q-reset{soon_cls}{imm_cls}" data-reset-ts="{int(reset_5h_ts)}" '
             f'data-quota-pct="{val_5h}" data-window="5h" data-unwarmed="{"1" if is_unwarmed else "0"}" '
-            f'title="5H 滑动配额倒计时: {reset_5h_info}">{reset_5h_info}</span>'
+            f'title="{h5_title}">{reset_5h_info}</span>'
         )
     else:
         reset_5h_html = (
@@ -3613,7 +3641,7 @@ def render_quota_cell(
     h5_line = (
         f'<div class="q-line q-line-5h">'
         f'<span class="q-tag">5H</span>'
-        f'<span class="q-track"><span class="q-fill {lvl_5h}" style="width:{min(100, max(0, val_5h))}%"></span></span>'
+        f'<span class="q-track"><span class="q-fill {lvl_5h}"{full_5h_attr} style="width:{min(100, max(0, val_5h))}%"></span></span>'
         f'<span class="q-val {lvl_5h}">{val_5h}%</span>'
         f'{reset_5h_html}'
         f'</div>'
@@ -3634,18 +3662,8 @@ def render_active_pill_html(
     active_has_neon: bool = False,
     active_is_ultra: bool = False,
 ) -> str:
-    oob_attr = ' hx-swap-oob="true"' if oob else ""
-    short_name = active_email.split("@")[0] if "@" in active_email else (active_email or "未激活")
-    lbl_text = "20x ULTRA" if (active_is_ultra and active_tier != "FREE") else (active_tier or ("PRO" if active_tier != "FREE" else "FREE"))
-    tier_cls = "active-tier-ultra" if (active_is_ultra and active_tier != "FREE") else ("active-tier-paid" if active_tier == "PRO" else "active-tier-free")
-    tier_tag = f'<span class="active-tier-tag {tier_cls}">{lbl_text}</span>' if active_email else ""
-    return (
-        f'<span id="active-account-pill" class="active-pill"{oob_attr} title="当前活跃账号 (点击复制)">'
-        f'<span class="active-dot"></span>'
-        f'<span class="active-label">ACTIVE</span>'
-        f'<span class="active-email" data-short-name="{short_name}" data-raw-email="{active_email}">{short_name}</span>'
-        f'{tier_tag}</span>'
-    )
+    """v5.1.0 已移除顶栏 ACTIVE 账号胶囊，保留函数签名兼容外部调用"""
+    return ""
 
 
 def render_manual_lock_pill_html(active_email: str, oob: bool = False) -> str:
@@ -3726,7 +3744,7 @@ def _count_pool_readiness(accounts: Dict[str, Any]) -> Tuple[int, int]:
 def render_footer_tier_summary_html(total_count: int, pro_total: int, ultra_count: int, free_count: int, oob: bool = False) -> str:
     oob_attr = ' hx-swap-oob="true"' if oob else ""
     if ultra_count > 0:
-        text = f"共 {total_count} · PRO {pro_total} (含 ULTRA {ultra_count}) · FREE {free_count}"
+        text = f"共 {total_count} · PRO {pro_total} (ULTRA {ultra_count}) · FREE {free_count}"
     else:
         text = f"共 {total_count} · PRO {pro_total} · FREE {free_count}"
     return f'<span id="footer-tier-summary"{oob_attr}>{text}</span>'
@@ -3734,11 +3752,7 @@ def render_footer_tier_summary_html(total_count: int, pro_total: int, ultra_coun
 
 def render_pool_count_pill_html(g_ready: int, c_ready: int, shown: int, total_count: int, oob: bool = False) -> str:
     oob_attr = ' hx-swap-oob="true"' if oob else ""
-    return (
-        f'<span id="pool-count-pill" class="count-pill"{oob_attr} '
-        f'title="可用池就绪数: Gemini {g_ready} 个, Claude {c_ready} 个">'
-        f'G:{g_ready} C:{c_ready} · {shown}/{total_count}</span>'
-    )
+    return f'<span id="pool-count-pill" class="count-pill"{oob_attr}>{shown} / {total_count}</span>'
 
 
 def render_table_rows(include_oob: bool = False) -> str:
@@ -3760,7 +3774,6 @@ def render_table_rows(include_oob: bool = False) -> str:
         if include_oob:
             return (
                 empty_row
-                + "\n" + render_active_pill_html("", oob=True)
                 + "\n" + render_manual_lock_pill_html("", oob=True)
                 + "\n" + render_rotation_button_html(oob=True)
                 + "\n" + render_version_marker_html(oob=True)
@@ -3870,15 +3883,6 @@ def render_table_rows(include_oob: bool = False) -> str:
 
     output = "\n".join(rows)
     if include_oob:
-        active_acc_obj = accounts.get(active_email, {}) if active_email else {}
-        output += "\n" + render_active_pill_html(
-            active_email,
-            oob=True,
-            active_tier=active_tier,
-            active_tier_display=active_tier_disp,
-            active_has_neon=detect_account_has_neon(active_acc_obj),
-            active_is_ultra=detect_account_is_ultra(active_acc_obj),
-        )
         output += "\n" + render_manual_lock_pill_html(active_email, oob=True)
         output += "\n" + render_rotation_button_html(oob=True)
         output += "\n" + render_version_marker_html(oob=True)
@@ -3951,15 +3955,6 @@ def render_dashboard_html() -> str:
     manual_lock_pill_html = render_manual_lock_pill_html(active_email, oob=False)
     footer_tier_html = render_footer_tier_summary_html(total_count, pro_total, ultra_count, free_count, oob=False)
     pool_count_html = render_pool_count_pill_html(g_ready, c_ready, total_count, total_count, oob=False)
-    active_acc_obj = accounts.get(active_email, {}) if active_email else {}
-    active_pill_html = render_active_pill_html(
-        active_email,
-        oob=False,
-        active_tier=active_tier,
-        active_tier_display=active_tier_disp,
-        active_has_neon=detect_account_has_neon(active_acc_obj),
-        active_is_ultra=detect_account_is_ultra(active_acc_obj),
-    )
 
     css_text = _load_dashboard_css()
     js_text = _load_dashboard_js()
@@ -3993,7 +3988,6 @@ def render_dashboard_html() -> str:
                 </a>
                 <span class="brand-title">Antigravity Hub</span>
                 {version_marker_html}
-                {active_pill_html}
             </div>
             <div class="top-right">
                 {manual_lock_pill_html}

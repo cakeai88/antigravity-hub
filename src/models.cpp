@@ -89,6 +89,16 @@ QString AccountModel::formatCountdown(qint64 targetEpoch, qint64 nowEpoch) {
     return QStringLiteral("%1s").arg(diff);
 }
 
+QString AccountModel::formatWallClock(qint64 epochSec) {
+    if (epochSec <= 0) return QString();
+    const QDateTime dt = QDateTime::fromSecsSinceEpoch(epochSec).toLocalTime();
+    if (!dt.isValid()) return QString();
+    if (dt.date() == QDate::currentDate()) {
+        return dt.toString(QStringLiteral("HH:mm"));
+    }
+    return dt.toString(QStringLiteral("MM-dd HH:mm"));
+}
+
 static QString format5hCountdown(qint64 targetEpoch, qint64 nowEpoch, double quota5h) {
     if (targetEpoch > nowEpoch && targetEpoch <= nowEpoch + 18060) {
         return AccountModel::formatCountdown(targetEpoch, nowEpoch);
@@ -727,8 +737,10 @@ void AccountModel::onSecondTick() {
     if (anyChanged && !m_accounts.isEmpty()) {
         emit dataChanged(index(0), index(m_accounts.size() - 1), {
             ManualLockRemainingRole, ManualLockRemainingStrRole,
-            Gemini4ResetRole, Gemini38Quota5hRole, Gemini38Reset5hRole, Gemini38QuotaWRole, Gemini38ResetWRole,
-            ClaudeQuota5hRole, ClaudeReset5hRole, ClaudeQuotaWRole, ClaudeResetWRole
+            Gemini4ResetRole, Gemini38Quota5hRole, Gemini38Reset5hRole, Gemini38Reset5hSoonRole,
+            Gemini38QuotaWRole, Gemini38ResetWRole, Gemini38ResetWSoonRole,
+            ClaudeQuota5hRole, ClaudeReset5hRole, ClaudeReset5hSoonRole,
+            ClaudeQuotaWRole, ClaudeResetWRole, ClaudeResetWSoonRole
         });
     }
 }
@@ -874,18 +886,54 @@ QVariant AccountModel::data(const QModelIndex &index, int role) const {
         return item.gemini38Quota5h;
     case Gemini38Reset5hRole:
         return item.gemini38Reset5h;
+    case Gemini38Reset5hTsRole:
+        return item.gemini38Reset5hTs;
+    case Gemini38Reset5hSoonRole: {
+        if (!item.has5h || item.gemini38QuotaW < 0.01 || item.gemini38Reset5hTs <= 0) return false;
+        const qint64 rem = item.gemini38Reset5hTs - QDateTime::currentSecsSinceEpoch();
+        return rem > 0 && rem < 600;
+    }
+    case Gemini38Reset5hWallClockRole:
+        return formatWallClock(item.gemini38Reset5hTs);
     case Gemini38QuotaWRole:
         return item.gemini38QuotaW;
     case Gemini38ResetWRole:
         return item.gemini38ResetW;
+    case Gemini38ResetWTsRole:
+        return item.gemini38ResetWTs;
+    case Gemini38ResetWSoonRole: {
+        if (item.gemini38QuotaW < 0.01 || item.gemini38ResetWTs <= 0) return false;
+        const qint64 rem = item.gemini38ResetWTs - QDateTime::currentSecsSinceEpoch();
+        return rem > 0 && rem < 600;
+    }
+    case Gemini38ResetWWallClockRole:
+        return formatWallClock(item.gemini38ResetWTs);
     case ClaudeQuota5hRole:
         return item.claudeQuota5h;
     case ClaudeReset5hRole:
         return item.claudeReset5h;
+    case ClaudeReset5hTsRole:
+        return item.claudeReset5hTs;
+    case ClaudeReset5hSoonRole: {
+        if (item.claudeDisabled || !item.has5h || item.claudeQuotaW < 0.01 || item.claudeReset5hTs <= 0) return false;
+        const qint64 rem = item.claudeReset5hTs - QDateTime::currentSecsSinceEpoch();
+        return rem > 0 && rem < 600;
+    }
+    case ClaudeReset5hWallClockRole:
+        return formatWallClock(item.claudeReset5hTs);
     case ClaudeQuotaWRole:
         return item.claudeQuotaW;
     case ClaudeResetWRole:
         return item.claudeResetW;
+    case ClaudeResetWTsRole:
+        return item.claudeResetWTs;
+    case ClaudeResetWSoonRole: {
+        if (item.claudeDisabled || item.claudeQuotaW < 0.01 || item.claudeResetWTs <= 0) return false;
+        const qint64 rem = item.claudeResetWTs - QDateTime::currentSecsSinceEpoch();
+        return rem > 0 && rem < 600;
+    }
+    case ClaudeResetWWallClockRole:
+        return formatWallClock(item.claudeResetWTs);
     case HasClaude55Role:
         return item.hasClaude55;
     case IsBlockedRole:
@@ -939,12 +987,24 @@ QHash<int, QByteArray> AccountModel::roleNames() const {
     roles[Gemini4ValidRole] = "gemini4Valid";
     roles[Gemini38Quota5hRole] = "gemini38Quota5h";
     roles[Gemini38Reset5hRole] = "gemini38Reset5h";
+    roles[Gemini38Reset5hTsRole] = "gemini38Reset5hTs";
+    roles[Gemini38Reset5hSoonRole] = "gemini38Reset5hSoon";
+    roles[Gemini38Reset5hWallClockRole] = "gemini38Reset5hWallClock";
     roles[Gemini38QuotaWRole] = "gemini38QuotaW";
     roles[Gemini38ResetWRole] = "gemini38ResetW";
+    roles[Gemini38ResetWTsRole] = "gemini38ResetWTs";
+    roles[Gemini38ResetWSoonRole] = "gemini38ResetWSoon";
+    roles[Gemini38ResetWWallClockRole] = "gemini38ResetWWallClock";
     roles[ClaudeQuota5hRole] = "claudeQuota5h";
     roles[ClaudeReset5hRole] = "claudeReset5h";
+    roles[ClaudeReset5hTsRole] = "claudeReset5hTs";
+    roles[ClaudeReset5hSoonRole] = "claudeReset5hSoon";
+    roles[ClaudeReset5hWallClockRole] = "claudeReset5hWallClock";
     roles[ClaudeQuotaWRole] = "claudeQuotaW";
     roles[ClaudeResetWRole] = "claudeResetW";
+    roles[ClaudeResetWTsRole] = "claudeResetWTs";
+    roles[ClaudeResetWSoonRole] = "claudeResetWSoon";
+    roles[ClaudeResetWWallClockRole] = "claudeResetWWallClock";
     roles[HasClaude55Role] = "hasClaude55";
     roles[IsBlockedRole] = "isBlocked";
     roles[ValidationUrlRole] = "validationUrl";

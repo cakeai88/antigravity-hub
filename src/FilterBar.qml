@@ -4,7 +4,7 @@ import QtQuick.Layouts 1.15
 
 Item {
     id: filterBar
-    height: 30
+    height: 28
 
     // Modal guard & dismissal for Main.qml
     readonly property bool isModalOpen: (statusCombo.popup && statusCombo.popup.visible) ||
@@ -45,13 +45,13 @@ Item {
         spacing: 6
 
         // -------------------------------------------------------------
-        // 1. Live Search Input (30px high, / hint & x clear button)
+        // 1. Live Search Input (28px high, / hint & x clear button)
         // -------------------------------------------------------------
         Rectangle {
             id: searchBox
             Layout.fillWidth: true
-            Layout.minimumWidth: 200
-            Layout.preferredHeight: 30
+            Layout.minimumWidth: 160
+            Layout.preferredHeight: 28
             radius: 0
             color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162620"
             border.width: 1
@@ -69,7 +69,7 @@ Item {
 
                 AppIcon {
                     name: "search"
-                    size: 14
+                    size: 13
                     tint: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
                 }
 
@@ -144,7 +144,7 @@ Item {
                         anchors.centerIn: parent
                         text: "/"
                         font.family: theme.monoFont
-                        font.pixelSize: 11
+                        font.pixelSize: 10
                         font.weight: Font.DemiBold
                         renderType: Text.NativeRendering
                         color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
@@ -154,13 +154,13 @@ Item {
         }
 
         // -------------------------------------------------------------
-        // 2. Status Filter Dropdown (138px x 30px)
+        // 2. Status Filter Dropdown (116px x 28px)
         // -------------------------------------------------------------
         ComboBox {
             id: statusCombo
             objectName: "statusCombo"
-            Layout.preferredWidth: 138
-            Layout.preferredHeight: 30
+            Layout.preferredWidth: 116
+            Layout.preferredHeight: 28
             activeFocusOnTab: true
             textRole: "label"
             valueRole: "key"
@@ -190,7 +190,7 @@ Item {
             }
 
             indicator: Text {
-                x: statusCombo.width - width - 8
+                x: statusCombo.width - width - 7
                 y: statusCombo.topPadding + (statusCombo.availableHeight - height) / 2
                 text: "▼"
                 font.pixelSize: 8
@@ -215,8 +215,8 @@ Item {
             }
 
             contentItem: Text {
-                leftPadding: 8
-                rightPadding: 20
+                leftPadding: 7
+                rightPadding: 18
                 text: statusCombo.displayText
                 font.family: theme.uiFont
                 font.pixelSize: 11
@@ -262,7 +262,7 @@ Item {
 
             popup: Popup {
                 y: statusCombo.height + 2
-                width: Math.max(statusCombo.width, 144)
+                width: Math.max(statusCombo.width, 138)
                 implicitHeight: Math.min(220, contentItem.contentHeight + 4)
                 padding: 2
                 contentItem: ListView {
@@ -283,13 +283,13 @@ Item {
         }
 
         // -------------------------------------------------------------
-        // 3. Simplified Tier Filter Dropdown (132px x 30px: ALL / 20x_ultra / PRO / FREE)
+        // 3. Simplified Tier Filter Dropdown (108px x 28px: ALL / 20x_ultra / PRO / FREE)
         // -------------------------------------------------------------
         ComboBox {
             id: tierCombo
             objectName: "tierCombo"
-            Layout.preferredWidth: 132
-            Layout.preferredHeight: 30
+            Layout.preferredWidth: 108
+            Layout.preferredHeight: 28
             activeFocusOnTab: true
             textRole: "label"
             valueRole: "key"
@@ -319,7 +319,7 @@ Item {
             }
 
             indicator: Text {
-                x: tierCombo.width - width - 8
+                x: tierCombo.width - width - 7
                 y: tierCombo.topPadding + (tierCombo.availableHeight - height) / 2
                 text: "▼"
                 font.pixelSize: 8
@@ -345,8 +345,8 @@ Item {
             }
 
             contentItem: Text {
-                leftPadding: 8
-                rightPadding: 20
+                leftPadding: 7
+                rightPadding: 18
                 text: tierCombo.displayText
                 font.family: theme.monoFont
                 font.pixelSize: 11
@@ -391,7 +391,7 @@ Item {
 
             popup: Popup {
                 y: tierCombo.height + 2
-                width: Math.max(tierCombo.width, 136)
+                width: Math.max(tierCombo.width, 128)
                 implicitHeight: Math.min(200, contentItem.contentHeight + 4)
                 padding: 2
                 contentItem: ListView {
@@ -412,70 +412,42 @@ Item {
         }
 
         // -------------------------------------------------------------
-        // 4. Pool Readiness & Filtered Count Pill (G:X C:Y · shown/total)
+        // 4. Filtered Count Pill ({shown} / {total})
         // -------------------------------------------------------------
         Rectangle {
             id: poolCountPill
             objectName: "poolCountPill"
-            implicitWidth: counterText.implicitWidth + 14
-            Layout.preferredHeight: 30
+            Layout.minimumWidth: 52
+            implicitWidth: Math.max(52, counterText.implicitWidth + 12)
+            Layout.preferredHeight: 28
             radius: 0
             color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162620"
             border.width: 1
             border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1aECF2EE"
 
-            readonly property int gReady: (accountModel && typeof accountModel.geminiReadyCount !== "undefined") ? accountModel.geminiReadyCount : 0
-            readonly property int cReady: (accountModel && typeof accountModel.claudeReadyCount !== "undefined") ? accountModel.claudeReadyCount : 0
             readonly property int shownCount: proxyModel ? proxyModel.filteredCount : 0
             readonly property int allCount: proxyModel ? proxyModel.totalCount : 0
 
             RowLayout {
                 id: counterText
                 anchors.centerIn: parent
-                spacing: 4
+                spacing: 0
 
                 Text {
-                    text: "G:" + poolCountPill.gReady
+                    text: poolCountPill.shownCount
                     font.family: theme.monoFont
                     font.pixelSize: 11
                     font.weight: Font.DemiBold
                     renderType: Text.NativeRendering
-                    color: (theme && theme.goodText) ? theme.goodText : "#6EE7B7"
+                    color: (theme && theme.accent) ? theme.accent : "#34D399"
                 }
                 Text {
-                    text: "C:" + poolCountPill.cReady
-                    font.family: theme.monoFont
-                    font.pixelSize: 11
-                    font.weight: Font.DemiBold
-                    renderType: Text.NativeRendering
-                    color: (theme && theme.accentText) ? theme.accentText : "#34D399"
-                }
-                Text {
-                    text: "·"
+                    text: " / " + poolCountPill.allCount
                     font.family: theme.monoFont
                     font.pixelSize: 11
                     renderType: Text.NativeRendering
                     color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
                 }
-                Text {
-                    text: poolCountPill.shownCount + "/" + poolCountPill.allCount
-                    font.family: theme.monoFont
-                    font.pixelSize: 11
-                    font.weight: Font.DemiBold
-                    renderType: Text.NativeRendering
-                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
-                }
-            }
-
-            MouseArea {
-                anchors.fill: parent
-                hoverEnabled: true
-                ToolTip.visible: containsMouse
-                ToolTip.text: qsTr("Gemini ready %1 / Claude ready %2 · Showing %3 of %4")
-                              .arg(poolCountPill.gReady)
-                              .arg(poolCountPill.cReady)
-                              .arg(poolCountPill.shownCount)
-                              .arg(poolCountPill.allCount)
             }
         }
     }

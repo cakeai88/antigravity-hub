@@ -409,5 +409,14 @@
   "Google AI Ultra (Gemini 4 Neon + Claude 5.5)": "Google AI Ultra (Gemini 4 Neon + Claude 5.5)",
   "PRO (Claude capable, click to switch to FREE)": "PRO (Claude capable, click to switch to FREE)",
   "Restart": "Restart",
-  "Theme: %1": "Theme: %1"
+  "Theme: %1": "Theme: %1",
+  "Resets %1": "Resets %1",
+  "20 / page": "20 / page",
+  "20/页": "20/p",
+  "共 %1 · PRO %2 (ULTRA %3) · FREE %4": "%1 · PRO %2 (%3 ULTRA) · FREE %4",
+  "%1 · PRO %2 (%3 ULTRA) · FREE %4": "%1 · PRO %2 (%3 ULTRA) · FREE %4",
+  "%1 · PRO %2 · FREE %3": "%1 · PRO %2 · FREE %3",
+  "Refresh Selected": "Refresh Selected",
+  "20/page": "20/page",
+  "%1 · PRO %2 (ULTRA %3) · FREE %4": "%1 · PRO %2 (ULTRA %3) · FREE %4"
 }

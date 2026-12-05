@@ -200,7 +200,6 @@
         pendingConfirmCb: null,
         toastTimerId: null,
         ctxTargetEmail: '',
-        rawEmailMap: new WeakMap(),
         isOffline: false
     };
 
@@ -502,6 +501,17 @@
         return d + 'd ' + pad2(h) + 'h';
     }
 
+    function formatWallClockReset(epochSec) {
+        const d = new Date(epochSec * 1000);
+        const now = new Date();
+        const hhmm = pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+        const sameDay = d.getFullYear() === now.getFullYear()
+            && d.getMonth() === now.getMonth()
+            && d.getDate() === now.getDate();
+        const stamp = sameDay ? hhmm : (pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + hhmm);
+        return state.lang === 'en' ? ('Resets ' + stamp) : ('重置于 ' + stamp);
+    }
+
     function tickCountdowns() {
         const nowSec = Math.floor(Date.now() / 1000);
         document.querySelectorAll('.q-reset[data-reset-ts]').forEach(el => {
@@ -511,10 +521,12 @@
             const unwarmed = el.getAttribute('data-unwarmed') === '1';
 
             if (el.classList.contains('q-reset-exhausted')) {
+                el.classList.remove('q-reset-imminent');
                 el.textContent = t('depleted');
                 return;
             }
             if (unwarmed || !rawTs || rawTs <= 0) {
+                el.classList.remove('q-reset-imminent');
                 if (pct >= 100 && winType === 'w') {
                     el.textContent = t('full');
                 } else if (winType === '5h' && unwarmed) {
@@ -523,6 +535,8 @@
                 return;
             }
             const diff = rawTs - nowSec;
+            el.classList.toggle('q-reset-imminent', diff > 0 && diff < 600);
+            el.title = formatWallClockReset(rawTs);
             el.textContent = formatCountdownDiff(diff);
         });
     }
@@ -615,27 +629,6 @@
                 cb.title = state.isMasked ? '' : email;
             }
         });
-
-        const pill = document.getElementById('active-account-pill') || document.getElementById('active-email-pill');
-        if (pill) {
-            const activeEmailEl = pill.querySelector('.active-email, .active-email-val');
-            let rawActive = state.rawEmailMap.get(pill)
-                || pill.getAttribute('data-active-email')
-                || (activeEmailEl ? activeEmailEl.getAttribute('data-active-email') : '')
-                || (activeEmailEl ? activeEmailEl.textContent.trim() : '')
-                || '';
-            if (rawActive) {
-                state.rawEmailMap.set(pill, rawActive);
-                const shortActive = rawActive.includes('@') ? rawActive.split('@')[0] : rawActive;
-                const maskedActive = maskMap.get(rawActive) || baseMaskLocal(shortActive, 1);
-                if (activeEmailEl) {
-                    activeEmailEl.textContent = state.isMasked ? maskedActive : shortActive;
-                    if (state.isMasked) activeEmailEl.removeAttribute('data-active-email');
-                }
-                if (state.isMasked) pill.removeAttribute('data-active-email');
-                pill.title = state.isMasked ? t('copiedMasked') : rawActive;
-            }
-        }
     }
 
     function toggleMask() {
@@ -734,8 +727,6 @@
         let proCount = 0;
         let ultraCount = 0;
         let freeCount = 0;
-        let gReady = 0;
-        let cReady = 0;
         const matched = [];
 
         allRows.forEach(row => {
@@ -757,9 +748,6 @@
             } else {
                 freeCount++;
             }
-
-            if (isUsable && gw >= 0.01 && (g5 < 0 || g5 > 0.0001)) gReady++;
-            if (isUsable && !cDisabled && cw >= 0.01 && (c5 < 0 || c5 > 0.0001)) cReady++;
 
             const matchQ = !q || email.includes(q)
                 || (q === 'ultra' && isUltra)
@@ -810,18 +798,18 @@
 
         const countPill = document.getElementById('pool-count-pill') || document.getElementById('filter-counter');
         if (countPill) {
-            countPill.textContent = 'G:' + gReady + ' C:' + cReady + ' · ' + totalMatched + '/' + allRows.length;
+            countPill.textContent = totalMatched + ' / ' + allRows.length;
         }
 
         const tierSummary = document.getElementById('footer-tier-summary');
         if (tierSummary) {
             if (state.lang === 'en') {
                 tierSummary.textContent = ultraCount > 0
-                    ? (allRows.length + ' Total · PRO ' + proCount + ' (' + ultraCount + ' ULTRA) · FREE ' + freeCount)
-                    : (allRows.length + ' Total · PRO ' + proCount + ' · FREE ' + freeCount);
+                    ? (allRows.length + ' · PRO ' + proCount + ' (' + ultraCount + ' ULTRA) · FREE ' + freeCount)
+                    : (allRows.length + ' · PRO ' + proCount + ' · FREE ' + freeCount);
             } else {
                 tierSummary.textContent = ultraCount > 0
-                    ? ('共 ' + allRows.length + ' · PRO ' + proCount + ' (含 ULTRA ' + ultraCount + ') · FREE ' + freeCount)
+                    ? ('共 ' + allRows.length + ' · PRO ' + proCount + ' (ULTRA ' + ultraCount + ') · FREE ' + freeCount)
                     : ('共 ' + allRows.length + ' · PRO ' + proCount + ' · FREE ' + freeCount);
             }
         }

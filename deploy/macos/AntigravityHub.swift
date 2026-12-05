@@ -2,14 +2,16 @@ import Cocoa
 import WebKit
 import Darwin
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     private var window: NSWindow!
     private var webView: WKWebView!
     private var backendProcess: Process?
     private let hubURL = URL(string: "http://127.0.0.1:18088")!
 
-    private let defaultContentSize = NSSize(width: 880, height: 812)
-    private let minContentSize = NSSize(width: 780, height: 508)
+    private let fixedContentWidth: CGFloat = 640.0
+    private let defaultContentSize = NSSize(width: 640, height: 724)
+    private let minContentSize = NSSize(width: 640, height: 496)
+    private var fixedFrameWidth: CGFloat = 640.0
     private let darkBgColor = NSColor(srgbRed: 0x0D / 255.0, green: 0x17 / 255.0, blue: 0x14 / 255.0, alpha: 1.0)
     private let lightBgColor = NSColor(srgbRed: 0xF8 / 255.0, green: 0xFA / 255.0, blue: 0xFC / 255.0, alpha: 1.0)
 
@@ -101,10 +103,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
             defer: false
         )
         window.title = "Antigravity Hub"
+        window.delegate = self
         window.isReleasedWhenClosed = false
+        window.collectionBehavior = [.fullScreenNone]
+        window.standardWindowButton(.zoomButton)?.isEnabled = false
         window.contentMinSize = minContentSize
+        window.contentMaxSize = NSSize(width: fixedContentWidth, height: maxVisibleContentHeight())
         window.setContentSize(initialSize)
-        window.standardWindowButton(.zoomButton)?.isEnabled = true
+        fixedFrameWidth = window.frameRect(forContentRect: NSRect(origin: .zero, size: defaultContentSize)).width
 
         let darkNow = isEffectiveDark(NSApp.effectiveAppearance)
         applyWindowBackground(isDark: darkNow)
@@ -125,17 +131,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    private func maxVisibleContentHeight() -> CGFloat {
+        guard let visible = NSScreen.main?.visibleFrame else {
+            return 900.0
+        }
+        let titleBarHeight: CGFloat = 28.0
+        return max(minContentSize.height, visible.height - titleBarHeight - 12.0)
+    }
+
     private func clampedInitialContentSize() -> NSSize {
         guard let visible = NSScreen.main?.visibleFrame else {
             return defaultContentSize
         }
         let titleBarHeight: CGFloat = 28.0
-        let maxW = max(minContentSize.width, visible.width - 24.0)
         let maxH = max(minContentSize.height, visible.height - titleBarHeight - 16.0)
         return NSSize(
-            width: min(defaultContentSize.width, maxW),
+            width: fixedContentWidth,
             height: min(defaultContentSize.height, maxH)
         )
+    }
+
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        return NSSize(width: fixedFrameWidth, height: frameSize.height)
     }
 
     private func centerWindowWithinVisibleFrame() {

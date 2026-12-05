@@ -403,5 +403,14 @@
   "Google AI Ultra (Gemini 4 Neon + Claude 5.5)": "Google AI Ultra (满血 Opus 5.5 + Gemini 4)",
   "PRO (Claude capable, click to switch to FREE)": "PRO (可用 Claude，点击切换为 FREE)",
   "Restart": "重启服务",
-  "Theme: %1": "主题: %1"
+  "Theme: %1": "主题: %1",
+  "Resets %1": "重置于 %1",
+  "20 / page": "20 / 页",
+  "20/页": "20/页",
+  "共 %1 · PRO %2 (ULTRA %3) · FREE %4": "共 %1 · PRO %2 (ULTRA %3) · FREE %4",
+  "%1 · PRO %2 (%3 ULTRA) · FREE %4": "共 %1 · PRO %2 (ULTRA %3) · FREE %4",
+  "%1 · PRO %2 · FREE %3": "共 %1 · PRO %2 · FREE %3",
+  "Refresh Selected": "刷新选中",
+  "20/page": "20/页",
+  "%1 · PRO %2 (ULTRA %3) · FREE %4": "共 %1 · PRO %2 (ULTRA %3) · FREE %4"
 }

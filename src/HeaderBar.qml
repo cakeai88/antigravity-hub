@@ -7,12 +7,23 @@ import QtQuick.Window 2.15
 
 Rectangle {
     id: headerBarRoot
-    height: 42
+    height: 40
     radius: 0
     border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1aECF2EE"
     border.width: 1
     color: (theme && theme.surfaceTop && theme.surfaceTop.charAt(0) === '#') ? theme.surfaceTop :
            ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#13221D")
+
+    // Subtle top-edge machined hairline highlight
+    Rectangle {
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.margins: 1
+        height: 1
+        radius: 0
+        color: (theme && theme.mode === "light") ? "#FFFFFF" : "#0DFFFFFF"
+    }
 
     signal openSettings()
     signal openAddAccount()
@@ -30,22 +41,6 @@ Rectangle {
             }
             mouse.accepted = true;
         }
-    }
-
-    readonly property string currentActiveEmail: (accountModel && accountModel.activeEmail && accountModel.activeEmail.length > 0) ?
-                                                 accountModel.activeEmail :
-                                                 (backend ? backend.activeEmail : "")
-
-    function formatActiveDisplay(email) {
-        if (!email || email.length === 0) return "";
-        if (backend && backend.masked) {
-            var atIdx = email.indexOf("@");
-            var prefix = atIdx > 0 ? email.slice(0, atIdx) : email;
-            if (prefix.length <= 2) return prefix.charAt(0) + "***";
-            return prefix.charAt(0) + "***" + prefix.slice(-2);
-        }
-        var atPos = email.indexOf("@");
-        return atPos > 0 ? email.slice(0, atPos) : email;
     }
 
     function normalizeRotationKey(rawMode) {
@@ -79,10 +74,10 @@ Rectangle {
         anchors.fill: parent
         anchors.leftMargin: 8
         anchors.rightMargin: 8
-        spacing: 6
+        spacing: 4
 
         // =====================================================================
-        // LEFT GROUP: Logo + Title + Sync Pulse Version Badge + Active Pill
+        // LEFT GROUP: Logo + Title + Sync Pulse Version Badge
         // =====================================================================
 
         // 1. Omarchy Monochrome Silhouette Logo
@@ -90,9 +85,9 @@ Rectangle {
             id: logoIcon
             source: "qrc:/assets/logo.svg"
             color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
-            width: 16
-            height: 16
-            sourceSize: Qt.size(16, 16)
+            width: 15
+            height: 15
+            sourceSize: Qt.size(15, 15)
             Layout.alignment: Qt.AlignVCenter
 
             MouseArea {
@@ -113,7 +108,7 @@ Rectangle {
             text: qsTr("Antigravity Hub")
             font.family: theme.uiFont
             font.weight: Font.DemiBold
-            font.pixelSize: 13
+            font.pixelSize: 12
             renderType: Text.NativeRendering
             color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
             Layout.alignment: Qt.AlignVCenter
@@ -123,7 +118,7 @@ Rectangle {
         Rectangle {
             id: versionBadge
             objectName: "versionBadge"
-            height: 22
+            height: 20
             implicitWidth: verRow.implicitWidth + 10
             radius: 0
             color: (theme && theme.pillBg && theme.pillBg.charAt(0) === '#') ? theme.pillBg : ((theme && theme.surface2) ? theme.surface2 : "#162620")
@@ -134,12 +129,12 @@ Rectangle {
             RowLayout {
                 id: verRow
                 anchors.centerIn: parent
-                spacing: 5
+                spacing: 4
 
                 Rectangle {
                     id: syncDot
-                    width: 6
-                    height: 6
+                    width: 5
+                    height: 5
                     radius: 0
                     Layout.alignment: Qt.AlignVCenter
                     color: (backend && !backend.isDaemonActive) ?
@@ -159,86 +154,31 @@ Rectangle {
 
                 Text {
                     id: verText
-                    text: qsTr("v%1").arg(Qt.application.version || "5.0.0")
+                    text: qsTr("v%1").arg(Qt.application.version || "5.1.0")
                     font.family: theme.monoFont
-                    font.pixelSize: 11
+                    font.pixelSize: 10
                     renderType: Text.NativeRendering
                     color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
                 }
             }
         }
 
-        // 4. Compact Active Account Pill
-        Rectangle {
-            id: activeAccountPill
-            objectName: "activeAccountPill"
-            visible: headerBarRoot.currentActiveEmail.length > 0
-            height: 22
-            Layout.minimumWidth: 96
-            Layout.maximumWidth: 230
-            Layout.preferredWidth: activePillRow.implicitWidth + 12
-            radius: 0
-            Layout.alignment: Qt.AlignVCenter
-            color: (theme && theme.activeRowBg && theme.activeRowBg.charAt(0) === '#') ? theme.activeRowBg :
-                   Qt.alpha((theme && theme.good) ? theme.good : "#34D399", 0.14)
-            border.color: (theme && theme.good) ? theme.good : "#34D399"
-            border.width: 1
-
-            RowLayout {
-                id: activePillRow
-                anchors.fill: parent
-                anchors.leftMargin: 6
-                anchors.rightMargin: 6
-                spacing: 5
-
-                Rectangle {
-                    width: 5
-                    height: 5
-                    radius: 0
-                    color: (theme && theme.good) ? theme.good : "#34D399"
-                    Layout.alignment: Qt.AlignVCenter
-                }
-
-                Text {
-                    text: qsTr("ACTIVE")
-                    font.family: theme.monoFont
-                    font.pixelSize: 9
-                    font.weight: Font.Bold
-                    renderType: Text.NativeRendering
-                    color: (theme && theme.goodText) ? theme.goodText : "#6EE7B7"
-                    Layout.alignment: Qt.AlignVCenter
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    text: headerBarRoot.formatActiveDisplay(headerBarRoot.currentActiveEmail)
-                    font.family: theme.monoFont
-                    font.pixelSize: 11
-                    font.weight: Font.DemiBold
-                    renderType: Text.NativeRendering
-                    elide: Text.ElideRight
-                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
-                    Layout.alignment: Qt.AlignVCenter
-                }
-            }
-        }
-
-        // Elastic Spacer pushing action controls to the right
+        // Generous Elastic Spacer pushing action controls to the right
         Item {
             Layout.fillWidth: true
             Layout.minimumWidth: 8
         }
 
         // =====================================================================
-        // RIGHT GROUP: Fixed-Width Non-Jittering Action Controls
+        // RIGHT GROUP: Compact Fixed-Width Non-Jittering Action Controls
         // =====================================================================
 
         // 0. Manual Protection Lock Pill (visible only when active)
         Rectangle {
             id: manualLockPill
             visible: Boolean(backend && backend.isManualLocked)
-            height: 28
-            implicitWidth: lockPillText.implicitWidth + 10
+            height: 26
+            implicitWidth: lockPillText.implicitWidth + 8
             radius: 0
             Layout.alignment: Qt.AlignVCenter
             activeFocusOnTab: true
@@ -277,12 +217,12 @@ Rectangle {
             }
         }
 
-        // 1. Add Account Capsule (+ Add)
+        // 1. Add Account Capsule (52px)
         Rectangle {
             id: addAccountCapsule
             objectName: "addAccountCapsule"
-            height: 28
-            implicitWidth: Math.max(54, addAccountLabel.implicitWidth + 14)
+            height: 26
+            Layout.preferredWidth: 52
             radius: 0
             Layout.alignment: Qt.AlignVCenter
             activeFocusOnTab: true
@@ -302,9 +242,12 @@ Rectangle {
                 id: addAccountLabel
                 objectName: "addAccountLabel"
                 anchors.centerIn: parent
+                width: parent.width - 6
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
                 text: "+ " + qsTr("Add")
                 font.family: theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: 11
                 font.weight: Font.DemiBold
                 renderType: Text.NativeRendering
                 color: (theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#ECF2EE")
@@ -321,13 +264,13 @@ Rectangle {
             }
         }
 
-        // 2. Manual Refresh Capsule (fixed width, spinning icon, zero horizontal jitter)
+        // 2. Manual Refresh Capsule (52px fixed width, spinning icon)
         Rectangle {
             id: refreshCapsule
             property bool pendingRefresh: false
             readonly property bool isRefreshing: pendingRefresh && backend && backend.busy
-            height: 28
-            Layout.preferredWidth: Math.max(62, refreshLabel.implicitWidth + 28)
+            height: 26
+            Layout.preferredWidth: 52
             radius: 0
             Layout.alignment: Qt.AlignVCenter
             activeFocusOnTab: true
@@ -367,12 +310,13 @@ Rectangle {
 
             RowLayout {
                 anchors.centerIn: parent
-                spacing: 4
+                width: Math.min(implicitWidth, parent.width - 6)
+                spacing: 3
 
                 AppIcon {
                     id: refreshIcon
                     name: "refresh"
-                    size: 12
+                    size: 11
                     tint: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
                     RotationAnimation on rotation {
                         running: refreshCapsule.isRefreshing
@@ -386,10 +330,12 @@ Rectangle {
 
                 Text {
                     id: refreshLabel
+                    Layout.fillWidth: true
                     text: qsTr("Refresh")
                     font.family: theme.uiFont
-                    font.pixelSize: 12
+                    font.pixelSize: 11
                     font.weight: Font.DemiBold
+                    elide: Text.ElideRight
                     renderType: Text.NativeRendering
                     color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
                 }
@@ -411,11 +357,11 @@ Rectangle {
             }
         }
 
-        // 3. Mask Capsule (fixed width so Mask/Unmask never shifts layout)
+        // 3. Mask Capsule (40px fixed width)
         Rectangle {
             id: maskCapsule
-            height: 28
-            Layout.preferredWidth: 58
+            height: 26
+            Layout.preferredWidth: 40
             radius: 0
             Layout.alignment: Qt.AlignVCenter
             activeFocusOnTab: true
@@ -438,9 +384,12 @@ Rectangle {
             Text {
                 id: maskText
                 anchors.centerIn: parent
+                width: parent.width - 4
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
                 text: (backend && backend.masked) ? qsTr("Unmask") : qsTr("Mask")
                 font.family: theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: 11
                 font.weight: Font.DemiBold
                 renderType: Text.NativeRendering
                 color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
@@ -459,12 +408,12 @@ Rectangle {
             }
         }
 
-        // 4. Theme Cycle Capsule (auto -> dark -> light)
+        // 4. Theme Cycle Capsule (26px)
         Rectangle {
             id: themeCapsule
             objectName: "themeCapsule"
-            height: 28
-            width: 28
+            height: 26
+            Layout.preferredWidth: 26
             radius: 0
             Layout.alignment: Qt.AlignVCenter
             activeFocusOnTab: true
@@ -496,7 +445,7 @@ Rectangle {
                 anchors.centerIn: parent
                 text: themeCapsule.currentThemeMode === "light" ? "☀" :
                       (themeCapsule.currentThemeMode === "dark" ? "☾" : "◐")
-                font.pixelSize: 13
+                font.pixelSize: 12
                 renderType: Text.NativeRendering
                 color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
             }
@@ -512,11 +461,11 @@ Rectangle {
             }
         }
 
-        // 5. Settings Capsule
+        // 5. Settings Capsule (40px)
         Rectangle {
             id: settingsCapsule
-            height: 28
-            Layout.preferredWidth: Math.max(48, settText.implicitWidth + 14)
+            height: 26
+            Layout.preferredWidth: 40
             radius: 0
             Layout.alignment: Qt.AlignVCenter
             activeFocusOnTab: true
@@ -537,9 +486,12 @@ Rectangle {
             Text {
                 id: settText
                 anchors.centerIn: parent
+                width: parent.width - 4
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
                 text: qsTr("Settings")
                 font.family: theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: 11
                 font.weight: Font.DemiBold
                 renderType: Text.NativeRendering
                 color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
@@ -556,12 +508,12 @@ Rectangle {
             }
         }
 
-        // 6. Simplified 6-Mode Rotation Dropdown Selector
+        // 6. Simplified 6-Mode Rotation Dropdown Selector (92px, right-aligned popup)
         ComboBox {
             id: rotationCombo
             objectName: "rotationCombo"
-            Layout.preferredHeight: 28
-            Layout.preferredWidth: 118
+            Layout.preferredHeight: 26
+            Layout.preferredWidth: 92
             Layout.alignment: Qt.AlignVCenter
             activeFocusOnTab: true
             textRole: "label"
@@ -599,7 +551,7 @@ Rectangle {
             ToolTip.text: qsTr("Select auto-rotation mode")
 
             indicator: Text {
-                x: rotationCombo.width - width - 8
+                x: rotationCombo.width - width - 6
                 y: rotationCombo.topPadding + (rotationCombo.availableHeight - height) / 2
                 text: "▼"
                 font.pixelSize: 8
@@ -636,11 +588,11 @@ Rectangle {
             }
 
             contentItem: Text {
-                leftPadding: 8
-                rightPadding: 20
+                leftPadding: 6
+                rightPadding: 16
                 text: rotationCombo.displayText
                 font.family: theme.uiFont
-                font.pixelSize: 12
+                font.pixelSize: 11
                 font.weight: Font.DemiBold
                 renderType: Text.NativeRendering
                 verticalAlignment: Text.AlignVCenter
@@ -699,7 +651,7 @@ Rectangle {
             popup: Popup {
                 x: rotationCombo.width - width
                 y: rotationCombo.height + 2
-                width: Math.max(rotationCombo.width, 136)
+                width: Math.max(rotationCombo.width, 132)
                 implicitHeight: Math.min(220, contentItem.contentHeight + 4)
                 padding: 2
                 contentItem: ListView {

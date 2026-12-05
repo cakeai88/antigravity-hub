@@ -546,11 +546,22 @@ class UltraAndDropdownsTests(unittest.TestCase):
 
         with patch.object(server.ENGINE, "load_accounts", return_value=mixed_accounts):
             html = server.render_dashboard_html()
-        for legacy in ("仅 HDY", "仅 HYD", "学生 PRO", "付费 PRO", "免费 PRO"):
+        for legacy in ("仅 HDY", "仅 HYD", "学生 PRO", "付费 PRO", "免费 PRO", "active-account-pill", "G:2 C:"):
             self.assertNotIn(legacy, html)
         self.assertIn("无 Claude", html)
         self.assertIn(">5H<", html)
         self.assertIn(">W<", html)
+        self.assertIn('data-full="1"', html)
+        self.assertIn("min-width: 640px", html)
+
+        # 3. <600s imminent reset class & wall-clock title tooltip
+        with patch("hub.server.time.time", return_value=float(now_ts)):
+            cell_imminent = server.render_quota_cell(
+                0.95, 0.85, "05m 00s", "3d 00h", model_type="gemini", has_5h=True,
+                reset_5h_ts=now_ts + 300, reset_weekly_ts=now_ts + 86400 * 3,
+            )
+        self.assertIn("q-reset-imminent", cell_imminent)
+        self.assertIn("重置于 ", cell_imminent)
 
 
 if __name__ == "__main__":

@@ -8,16 +8,22 @@ ApplicationWindow {
     id: appWindow
     visible: true
 
-    // Unified v5.0.0 window geometry: 166px chrome + 17 * 38px rows = 812px, freely resizable
-    readonly property int defaultWindowWidth: 880
-    readonly property int defaultWindowHeight: 812
-    readonly property int baseChromeHeight: 166
+    // Slim locked 640px width with 15 visible rows (154px chrome + 15 * 38px = 724px)
+    readonly property int defaultWindowWidth: 640
+    readonly property int defaultWindowHeight: 724
+    readonly property int baseChromeHeight: 154
     readonly property int rowHeightPx: 38
-    readonly property int fixedVisibleRows: 17
+    readonly property int fixedVisibleRows: 15
 
-    minimumWidth: 780
-    minimumHeight: 508
-    width: defaultWindowWidth
+    minimumWidth: 640
+    maximumWidth: 640
+    width: 640
+    onWidthChanged: {
+        if (width !== 640) {
+            width = 640;
+        }
+    }
+    minimumHeight: 496
     height: defaultWindowHeight
     title: qsTr("Antigravity Hub")
 
@@ -229,17 +235,17 @@ ApplicationWindow {
         ColumnLayout {
             id: mainColumn
             anchors.fill: parent
-            anchors.leftMargin: 12
-            anchors.rightMargin: 12
-            anchors.topMargin: 10
-            anchors.bottomMargin: 10
+            anchors.leftMargin: 10
+            anchors.rightMargin: 10
+            anchors.topMargin: 8
+            anchors.bottomMargin: 8
             spacing: 6
 
-            // 1. Header Bar (42px)
+            // 1. Header Bar (40px)
             HeaderBar {
                 id: headerBar
                 Layout.fillWidth: true
-                Layout.preferredHeight: 42
+                Layout.preferredHeight: 40
                 onOpenSettings: {
                     if (settingsDialog && typeof settingsDialog.open === "function") {
                         settingsDialog.open();
@@ -319,11 +325,11 @@ ApplicationWindow {
                 }
             }
 
-            // 2. Control & Filter Bar (30px)
+            // 2. Control & Filter Bar (28px)
             FilterBar {
                 id: filterBar
                 Layout.fillWidth: true
-                Layout.preferredHeight: 30
+                Layout.preferredHeight: 28
             }
 
             // 3. Account Quota Matrix Table View (fills remaining vertical space)

@@ -104,12 +104,24 @@ public:
         Gemini4ValidRole,
         Gemini38Quota5hRole,
         Gemini38Reset5hRole,
+        Gemini38Reset5hTsRole,
+        Gemini38Reset5hSoonRole,
+        Gemini38Reset5hWallClockRole,
         Gemini38QuotaWRole,
         Gemini38ResetWRole,
+        Gemini38ResetWTsRole,
+        Gemini38ResetWSoonRole,
+        Gemini38ResetWWallClockRole,
         ClaudeQuota5hRole,
         ClaudeReset5hRole,
+        ClaudeReset5hTsRole,
+        ClaudeReset5hSoonRole,
+        ClaudeReset5hWallClockRole,
         ClaudeQuotaWRole,
         ClaudeResetWRole,
+        ClaudeResetWTsRole,
+        ClaudeResetWSoonRole,
+        ClaudeResetWWallClockRole,
         HasClaude55Role,
         IsBlockedRole,
         ValidationUrlRole,
@@ -164,6 +176,7 @@ public:
     static QString computeMaskedUsername(const QString &rawUname);
     static qint64 parseIsoTimestamp(const QString &isoStr);
     static QString formatCountdown(qint64 targetEpoch, qint64 nowEpoch);
+    Q_INVOKABLE static QString formatWallClock(qint64 epochSec);
 
 signals:
     void activeEmailChanged(const QString &email);
