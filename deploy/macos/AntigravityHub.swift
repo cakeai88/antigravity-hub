@@ -12,8 +12,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private let defaultContentSize = NSSize(width: 640, height: 724)
     private let minContentSize = NSSize(width: 640, height: 496)
     private var fixedFrameWidth: CGFloat = 640.0
-    private let darkBgColor = NSColor(srgbRed: 0x0D / 255.0, green: 0x17 / 255.0, blue: 0x14 / 255.0, alpha: 1.0)
-    private let lightBgColor = NSColor(srgbRed: 0xF8 / 255.0, green: 0xFA / 255.0, blue: 0xFC / 255.0, alpha: 1.0)
+    private let darkBgColor = NSColor(srgbRed: 0x09 / 255.0, green: 0x0B / 255.0, blue: 0x0E / 255.0, alpha: 1.0)
+    private let lightBgColor = NSColor(srgbRed: 0xF3 / 255.0, green: 0xF4 / 255.0, blue: 0xF6 / 255.0, alpha: 1.0)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupMenu()
@@ -119,6 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let config = WKWebViewConfiguration()
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         config.userContentController.add(self, name: "hubTheme")
+        config.userContentController.add(self, name: "hubResize")
 
         webView = WKWebView(frame: rect, configuration: config)
         webView.navigationDelegate = self
@@ -216,9 +217,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         webView.pageZoom = max(0.8, webView.pageZoom - 0.1)
     }
 
-    // MARK: - WKScriptMessageHandler (Theme Sync)
+    // Adaptive vertical window height while strictly preserving locked 640px width
+    private func applyAdaptiveContentHeight(_ requestedHeight: CGFloat, centerIfInitial: Bool = false) {
+        let maxH = maxVisibleContentHeight()
+        let clampedH = max(minContentSize.height, min(maxH, ceil(requestedHeight)))
+        window.contentMaxSize = NSSize(width: fixedContentWidth, height: maxH)
+        let currentContentH = window.contentRect(forFrameRect: window.frame).height
+        if abs(currentContentH - clampedH) < 1.0 && !centerIfInitial {
+            return
+        }
+        let oldFrame = window.frame
+        let targetFrameSize = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: fixedContentWidth, height: clampedH)).size
+        var newFrame = NSRect(
+            x: oldFrame.origin.x,
+            y: oldFrame.origin.y + (oldFrame.height - targetFrameSize.height),
+            width: fixedFrameWidth,
+            height: targetFrameSize.height
+        )
+        if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
+            if centerIfInitial {
+                newFrame.origin.x = visible.origin.x + floor((visible.width - newFrame.width) / 2.0)
+                newFrame.origin.y = visible.origin.y + floor((visible.height - newFrame.height) / 2.0)
+            } else {
+                if newFrame.origin.y < visible.origin.y {
+                    newFrame.origin.y = visible.origin.y
+                }
+                if newFrame.maxY > visible.maxY {
+                    newFrame.origin.y = visible.maxY - newFrame.height
+                }
+            }
+        }
+        window.setFrame(newFrame, display: true, animate: false)
+    }
+
+    // MARK: - WKScriptMessageHandler (Theme & Adaptive Height Sync)
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "hubResize" {
+            let rawH: CGFloat? = (message.body as? NSNumber).map { CGFloat($0.doubleValue) }
+            guard let targetH = rawH, targetH.isFinite, targetH > 200 else { return }
+            DispatchQueue.main.async {
+                self.applyAdaptiveContentHeight(targetH, centerIfInitial: false)
+            }
+            return
+        }
         guard message.name == "hubTheme" else { return }
         let mode = (message.body as? String)?.lowercased() ?? "auto"
         DispatchQueue.main.async {
@@ -374,13 +416,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             }
 
             let statusURL = URL(string: "http://127.0.0.1:18088/api/status")!
+            var initialAccountCount: Int? = nil
             for _ in 0..<24 {
-                if (try? Data(contentsOf: statusURL)) != nil {
+                if let data = try? Data(contentsOf: statusURL) {
+                    if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let accs = obj["accounts"] as? [String: Any] {
+                        initialAccountCount = accs.count
+                    }
                     break
                 }
                 Thread.sleep(forTimeInterval: 0.25)
             }
             DispatchQueue.main.async {
+                if let cnt = initialAccountCount, cnt > 0 {
+                    let rows = max(9, min(20, cnt))
+                    let targetH = CGFloat(154 + rows * 38)
+                    self.applyAdaptiveContentHeight(targetH, centerIfInitial: true)
+                }
                 let req = URLRequest(
                     url: self.hubURL,
                     cachePolicy: .reloadIgnoringLocalCacheData,

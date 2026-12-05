@@ -836,6 +836,24 @@
 
         restoreSelectionState();
         applyFocusHighlight();
+        notifyNativeWindowHeight(allRows.length);
+    }
+
+    let _lastPostedHeight = 0;
+    function notifyNativeWindowHeight(totalRows) {
+        try {
+            const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.hubResize;
+            if (!bridge) return;
+            const visibleRows = Math.max(9, Math.min(PAGE_SIZE, totalRows > 0 ? totalRows : 15));
+            const batchBar = document.getElementById('batch-action-bar');
+            const offlineBar = document.getElementById('offline-banner');
+            const extraH = ((batchBar && !batchBar.hidden) ? 38 : 0) + ((offlineBar && !offlineBar.hidden) ? 32 : 0);
+            const targetH = 154 + visibleRows * 38 + extraH;
+            if (targetH !== _lastPostedHeight) {
+                _lastPostedHeight = targetH;
+                bridge.postMessage(targetH);
+            }
+        } catch (e) {}
     }
 
     function clearSearch() {
@@ -1428,61 +1446,213 @@
         saveCurrentAccountOrder();
     }
 
+    let _activePointerDrag = null;
+    let _reorderUnlockTimer = null;
+
+    function clearDragIndicators() {
+        getRows().forEach(r => {
+            r.classList.remove('drag-over-top', 'drag-over-bottom', 'is-dragging');
+            r.style.opacity = '';
+        });
+        const chip = document.getElementById('drag-ghost-chip');
+        if (chip) chip.remove();
+        document.body.classList.remove('is-row-dragging');
+    }
+
+    function cancelActivePointerDrag() {
+        if (!_activePointerDrag) return;
+        const ctx = _activePointerDrag;
+        _activePointerDrag = null;
+        if (ctx.rafId) cancelAnimationFrame(ctx.rafId);
+        window.removeEventListener('pointermove', ctx.onMove, true);
+        window.removeEventListener('pointerup', ctx.onUp, true);
+        window.removeEventListener('pointercancel', ctx.onCancel, true);
+        window.removeEventListener('blur', ctx.onCancel);
+        window.removeEventListener('keydown', ctx.onKey, true);
+        document.removeEventListener('visibilitychange', ctx.onVis);
+        try {
+            if (ctx.grip && ctx.grip.hasPointerCapture && ctx.grip.hasPointerCapture(ctx.pointerId)) {
+                ctx.grip.releasePointerCapture(ctx.pointerId);
+            }
+        } catch (e) {}
+        clearDragIndicators();
+        state.dragSrcRow = null;
+        state.dragAllow = false;
+        state.isReordering = false;
+    }
+
     function initDragSort() {
         const tbody = getTbody();
         if (!tbody) return;
+        cancelActivePointerDrag();
+
         getRows().forEach(row => {
+            // 彻底移除 HTML5 DnD，杜绝 macOS WKWebView 偶发漏触发 dragend 导致卡死
+            row.removeAttribute('draggable');
+            row.ondragstart = null;
+            row.ondragend = null;
+            row.ondragover = null;
+            row.ondragleave = null;
+            row.ondrop = null;
+
             const grip = row.querySelector('.drag-grip, .drag-handle');
-            if (grip) {
-                grip.onmousedown = () => { state.dragAllow = true; };
-                grip.onmouseup = () => { state.dragAllow = false; };
-            }
-            row.setAttribute('draggable', 'true');
-            row.ondragstart = function (e) {
-                if (grip && !state.dragAllow && e.target !== grip) {
-                    e.preventDefault();
-                    return;
-                }
-                if (state.currentSortMode !== 'default') {
-                    e.preventDefault();
-                    showToast(t('reorderSortWarn'), 'warning');
-                    return;
-                }
-                state.isReordering = true;
-                state.dragSrcRow = row;
-                row.style.opacity = '0.4';
-                if (e.dataTransfer) {
-                    e.dataTransfer.effectAllowed = 'move';
-                    e.dataTransfer.setData('text/plain', row.getAttribute('data-email') || '');
-                }
-            };
-            row.ondragend = function () {
-                state.dragAllow = false;
-                row.style.opacity = '';
-                getRows().forEach(r => r.classList.remove('drag-over-top', 'drag-over-bottom'));
-                setTimeout(() => { state.isReordering = false; }, 1200);
-            };
-            row.ondragover = function (e) {
-                e.preventDefault();
-                if (!state.dragSrcRow || state.dragSrcRow === row) return;
-                const rect = row.getBoundingClientRect();
-                const mid = rect.top + rect.height / 2;
-                getRows().forEach(r => r.classList.remove('drag-over-top', 'drag-over-bottom'));
-                row.classList.add(e.clientY < mid ? 'drag-over-top' : 'drag-over-bottom');
-            };
-            row.ondragleave = function () {
-                row.classList.remove('drag-over-top', 'drag-over-bottom');
-            };
-            row.ondrop = function (e) {
+            if (!grip) return;
+            grip.removeAttribute('draggable');
+            grip.style.touchAction = 'none';
+            grip.onpointerdown = function (e) {
+                if (e.button !== 0) return;
                 e.preventDefault();
                 e.stopPropagation();
-                if (!state.dragSrcRow || state.dragSrcRow === row) return;
-                const rect = row.getBoundingClientRect();
-                const before = e.clientY < rect.top + rect.height / 2;
-                if (before) tbody.insertBefore(state.dragSrcRow, row);
-                else tbody.insertBefore(state.dragSrcRow, row.nextSibling);
-                row.classList.remove('drag-over-top', 'drag-over-bottom');
-                saveCurrentAccountOrder();
+
+                if (state.currentSortMode !== 'default') {
+                    state.currentSortMode = 'default';
+                    if (typeof updateSortBadges === 'function') updateSortBadges();
+                }
+
+                cancelActivePointerDrag();
+                if (_reorderUnlockTimer) {
+                    clearTimeout(_reorderUnlockTimer);
+                    _reorderUnlockTimer = null;
+                }
+
+                state.isReordering = true;
+                state.dragSrcRow = row;
+                row.classList.add('is-dragging');
+                document.body.classList.add('is-row-dragging');
+
+                const nameEl = row.querySelector('.acct-name');
+                const labelText = nameEl ? nameEl.textContent.trim() : '';
+                const chip = document.createElement('div');
+                chip.id = 'drag-ghost-chip';
+                chip.className = 'drag-ghost-chip';
+                const gripSpan = document.createElement('span');
+                gripSpan.className = 'drag-ghost-grip';
+                gripSpan.textContent = '⠿';
+                const textSpan = document.createElement('span');
+                textSpan.textContent = labelText;
+                chip.appendChild(gripSpan);
+                chip.appendChild(textSpan);
+                chip.style.left = Math.max(8, Math.min(window.innerWidth - 140, e.clientX + 14)) + 'px';
+                chip.style.top = Math.max(8, Math.min(window.innerHeight - 32, e.clientY - 13)) + 'px';
+                document.body.appendChild(chip);
+
+                const tableWrap = document.querySelector('.table-wrap');
+                const ctx = {
+                    grip: grip,
+                    pointerId: e.pointerId,
+                    srcRow: row,
+                    targetRow: null,
+                    insertBefore: true,
+                    moved: false,
+                    rafId: 0,
+                    onMove: null,
+                    onUp: null,
+                    onCancel: null,
+                    onKey: null,
+                    onVis: null
+                };
+
+                function updateDropTarget(clientX, clientY) {
+                    chip.style.left = Math.max(8, Math.min(window.innerWidth - chip.offsetWidth - 8, clientX + 14)) + 'px';
+                    chip.style.top = Math.max(8, Math.min(window.innerHeight - chip.offsetHeight - 8, clientY - chip.offsetHeight / 2)) + 'px';
+
+                    if (tableWrap && tableWrap.scrollHeight > tableWrap.clientHeight) {
+                        const wr = tableWrap.getBoundingClientRect();
+                        if (clientY < wr.top + 32) {
+                            tableWrap.scrollTop = Math.max(0, tableWrap.scrollTop - 10);
+                        } else if (clientY > wr.bottom - 26) {
+                            tableWrap.scrollTop = Math.min(tableWrap.scrollHeight, tableWrap.scrollTop + 10);
+                        }
+                    }
+
+                    const visibleRows = getRows().filter(r => r.style.display !== 'none' && !r.hidden);
+                    visibleRows.forEach(r => r.classList.remove('drag-over-top', 'drag-over-bottom'));
+                    if (visibleRows.length === 0) {
+                        ctx.targetRow = null;
+                        return;
+                    }
+                    let chosen = visibleRows[visibleRows.length - 1];
+                    let before = false;
+                    for (let i = 0; i < visibleRows.length; i++) {
+                        const rect = visibleRows[i].getBoundingClientRect();
+                        if (clientY < rect.top + rect.height / 2) {
+                            chosen = visibleRows[i];
+                            before = true;
+                            break;
+                        }
+                        if (clientY <= rect.bottom) {
+                            chosen = visibleRows[i];
+                            before = false;
+                            break;
+                        }
+                    }
+                    ctx.targetRow = chosen;
+                    ctx.insertBefore = before;
+                    if (chosen && chosen !== ctx.srcRow) {
+                        chosen.classList.add(before ? 'drag-over-top' : 'drag-over-bottom');
+                    }
+                }
+
+                function commitDrop() {
+                    const src = ctx.srcRow;
+                    const tgt = ctx.targetRow;
+                    const before = ctx.insertBefore;
+                    const didMove = ctx.moved && src && tgt && src !== tgt && src.parentNode === tbody && tgt.parentNode === tbody;
+                    cancelActivePointerDrag();
+                    if (didMove) {
+                        if (before) {
+                            if (src.nextSibling !== tgt) {
+                                tbody.insertBefore(src, tgt);
+                                saveCurrentAccountOrder();
+                            }
+                        } else {
+                            if (tgt.nextSibling !== src) {
+                                tbody.insertBefore(src, tgt.nextSibling);
+                                saveCurrentAccountOrder();
+                            }
+                        }
+                    }
+                    _reorderUnlockTimer = setTimeout(() => { state.isReordering = false; }, 800);
+                }
+
+                ctx.onMove = function (ev) {
+                    if (!_activePointerDrag) return;
+                    // 兜底：若系统丢弃 pointerup (左键已松开)，立即收口不卡死
+                    if (typeof ev.buttons === 'number' && (ev.buttons & 1) === 0) {
+                        commitDrop();
+                        return;
+                    }
+                    if (Math.abs(ev.clientY - e.clientY) > 3 || Math.abs(ev.clientX - e.clientX) > 3) {
+                        ctx.moved = true;
+                    }
+                    updateDropTarget(ev.clientX, ev.clientY);
+                };
+                ctx.onUp = function () {
+                    commitDrop();
+                };
+                ctx.onCancel = function () {
+                    cancelActivePointerDrag();
+                };
+                ctx.onKey = function (ev) {
+                    if (ev.key === 'Escape') {
+                        ev.preventDefault();
+                        cancelActivePointerDrag();
+                    }
+                };
+                ctx.onVis = function () {
+                    if (document.hidden) cancelActivePointerDrag();
+                };
+
+                _activePointerDrag = ctx;
+                try {
+                    if (grip.setPointerCapture) grip.setPointerCapture(e.pointerId);
+                } catch (err) {}
+                window.addEventListener('pointermove', ctx.onMove, true);
+                window.addEventListener('pointerup', ctx.onUp, true);
+                window.addEventListener('pointercancel', ctx.onCancel, true);
+                window.addEventListener('blur', ctx.onCancel);
+                window.addEventListener('keydown', ctx.onKey, true);
+                document.addEventListener('visibilitychange', ctx.onVis);
             };
         });
     }

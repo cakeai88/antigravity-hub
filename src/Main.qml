@@ -8,12 +8,25 @@ ApplicationWindow {
     id: appWindow
     visible: true
 
-    // Slim locked 640px width with 15 visible rows (154px chrome + 15 * 38px = 724px)
+    // Slim locked 640px width with adaptive height (9 to 20 rows, max 20 per page)
     readonly property int defaultWindowWidth: 640
-    readonly property int defaultWindowHeight: 724
     readonly property int baseChromeHeight: 154
     readonly property int rowHeightPx: 38
-    readonly property int fixedVisibleRows: 15
+    readonly property int minAdaptiveRows: 9
+    readonly property int maxPageRows: 20
+    property bool cliHeightLocked: false
+    readonly property int adaptiveVisibleRows: {
+        var cnt = (accountModel && accountModel.totalAccounts > 0) ? accountModel.totalAccounts : 15;
+        return Math.max(minAdaptiveRows, Math.min(maxPageRows, cnt));
+    }
+    readonly property int screenMaxContentHeight: (Screen && Screen.desktopAvailableHeight >= 640)
+        ? Math.max(496, Screen.desktopAvailableHeight - 48)
+        : (baseChromeHeight + maxPageRows * rowHeightPx)
+    readonly property int extraChromeHeight: (accountListView && accountListView.selectedCount > 0) ? 38 : 0
+    readonly property int adaptiveWindowHeight: Math.min(
+        screenMaxContentHeight,
+        baseChromeHeight + adaptiveVisibleRows * rowHeightPx + extraChromeHeight
+    )
 
     minimumWidth: 640
     maximumWidth: 640
@@ -24,7 +37,12 @@ ApplicationWindow {
         }
     }
     minimumHeight: 496
-    height: defaultWindowHeight
+    height: adaptiveWindowHeight
+    onAdaptiveWindowHeightChanged: {
+        if (!cliHeightLocked && height !== adaptiveWindowHeight) {
+            height = adaptiveWindowHeight;
+        }
+    }
     title: qsTr("Antigravity Hub")
 
     // Dynamic Omarchy Design System & Typography

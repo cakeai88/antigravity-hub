@@ -1,6 +1,7 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
 import QtQuick.Layouts 1.15
+import QtQuick.Window 2.15
 
 Item {
     id: accountListView
@@ -47,8 +48,9 @@ Item {
     }
 
     // Modal guard & dismissal for Main.qml
-    readonly property bool isModalOpen: deleteConfirmDialog.visible || rowContextMenu.visible
+    readonly property bool isModalOpen: deleteConfirmDialog.visible || rowContextMenu.visible || dragFromIndex >= 0
     function closeModals() {
+        if (dragFromIndex >= 0) cancelRowDrag();
         if (rowContextMenu.visible) rowContextMenu.close();
         if (deleteConfirmDialog.visible) deleteConfirmDialog.close();
     }
@@ -69,17 +71,45 @@ Item {
     property int dragTargetRow: -1
     property bool dragInsertBefore: true
     property string dragAccountName: ""
+    property string dragAccountEmail: ""
     property real dragCursorX: 0
     property real dragCursorY: 0
+    property double dragLastMoveMs: 0
 
-    function startRowDrag(idx, name, sourceItem, mouseX, mouseY) {
+    function findFilteredIndexByEmail(email) {
+        if (!proxyModel || !email) return -1;
+        var cnt = proxyModel.rowCount();
+        for (var i = 0; i < cnt; ++i) {
+            var acc = proxyModel.getFilteredAccount(i);
+            if (acc && acc.email === email) return i;
+        }
+        return -1;
+    }
+
+    function startRowDrag(idx, name, sourceItem, mouseX, mouseY, email) {
+        if (dragFromIndex >= 0) {
+            cancelRowDrag();
+        }
+        var targetEmail = email || "";
+        if (!targetEmail && proxyModel) {
+            var a0 = proxyModel.getFilteredAccount(idx);
+            if (a0 && a0.email) targetEmail = a0.email;
+        }
         if (proxyModel && proxyModel.sortField !== "default") {
             proxyModel.setSortRule("default", Qt.DescendingOrder);
+            var resolved = findFilteredIndexByEmail(targetEmail);
+            if (resolved >= 0) idx = resolved;
+        }
+        if (idx < 0 || (proxyModel && idx >= proxyModel.rowCount())) {
+            cancelRowDrag();
+            return;
         }
         dragFromIndex = idx;
         dragTargetRow = idx;
         dragInsertBefore = true;
         dragAccountName = name;
+        dragAccountEmail = targetEmail;
+        dragLastMoveMs = Date.now();
         listView.interactive = false;
 
         var posInRoot = sourceItem.mapToItem(accountListView, mouseX, mouseY);
@@ -89,6 +119,7 @@ Item {
 
     function updateRowDrag(sourceItem, mouseX, mouseY) {
         if (dragFromIndex < 0) return;
+        dragLastMoveMs = Date.now();
 
         var posInRoot = sourceItem.mapToItem(accountListView, mouseX, mouseY);
         dragCursorX = posInRoot.x;
@@ -121,12 +152,19 @@ Item {
     function finishRowDrag() {
         listView.interactive = true;
         var fromIdx = dragFromIndex;
+        var draggedEmail = dragAccountEmail;
         var targetRow = dragTargetRow;
         var insertBefore = dragInsertBefore;
 
         dragFromIndex = -1;
         dragTargetRow = -1;
+        dragAccountName = "";
+        dragAccountEmail = "";
 
+        if (draggedEmail) {
+            var liveIdx = findFilteredIndexByEmail(draggedEmail);
+            if (liveIdx >= 0) fromIdx = liveIdx;
+        }
         if (fromIdx >= 0 && targetRow >= 0) {
             executeReorder(fromIdx, targetRow, insertBefore);
         }
@@ -136,6 +174,43 @@ Item {
         listView.interactive = true;
         dragFromIndex = -1;
         dragTargetRow = -1;
+        dragAccountName = "";
+        dragAccountEmail = "";
+    }
+
+    // 防止后台刷新、模型重置或窗口失焦导致拖拽状态卡死
+    Connections {
+        target: accountModel
+        function onModelAboutToBeReset() { if (accountListView.dragFromIndex >= 0) accountListView.cancelRowDrag(); }
+    }
+    Connections {
+        target: proxyModel
+        function onModelAboutToBeReset() { if (accountListView.dragFromIndex >= 0) accountListView.cancelRowDrag(); }
+        function onRowsRemoved() { if (accountListView.dragFromIndex >= 0) accountListView.cancelRowDrag(); }
+    }
+    Connections {
+        target: accountListView.Window.window
+        ignoreUnknownSignals: true
+        function onActiveChanged() {
+            if (accountListView.Window.window && !accountListView.Window.window.active && accountListView.dragFromIndex >= 0) {
+                accountListView.cancelRowDrag();
+            }
+        }
+    }
+    Timer {
+        id: dragSafetyWatchdog
+        interval: 200
+        repeat: true
+        running: accountListView.dragFromIndex >= 0
+        onTriggered: {
+            if (accountListView.Window.window && !accountListView.Window.window.active) {
+                accountListView.cancelRowDrag();
+                return;
+            }
+            if (accountListView.dragLastMoveMs > 0 && (Date.now() - accountListView.dragLastMoveMs) > 15000) {
+                accountListView.cancelRowDrag();
+            }
+        }
     }
 
     function executeReorder(fromIdx, targetRow, insertBefore) {
@@ -1441,11 +1516,18 @@ Item {
 
                                 Item {
                                     id: dragHandle
-                                    width: 12
+                                    width: 16
                                     height: parent.height
                                     anchors.left: parent.left
-                                    anchors.leftMargin: 3
+                                    anchors.leftMargin: 1
                                     anchors.verticalCenter: parent.verticalCenter
+
+                                    property string rowEmailRef: model.email || ""
+                                    Component.onDestruction: {
+                                        if (accountListView.dragFromIndex >= 0 && accountListView.dragAccountEmail === rowEmailRef) {
+                                            accountListView.cancelRowDrag();
+                                        }
+                                    }
 
                                     Text {
                                         anchors.centerIn: parent
@@ -1455,14 +1537,15 @@ Item {
                                         renderType: Text.NativeRendering
                                         opacity: (dragMouse.containsMouse || rowDelegate.isRowHovered || accountListView.dragFromIndex === index) ? 1.0 : 0.40
                                         color: (dragMouse.containsMouse || accountListView.dragFromIndex === index) ?
-                                               ((theme && theme.focusRing) ? theme.focusRing : "#34D399") :
-                                               ((theme && theme.text3) ? theme.text3 : "#A8BEB4")
+                                               ((theme && theme.focusRing) ? theme.focusRing : "#38BDF8") :
+                                               ((theme && theme.text3) ? theme.text3 : "#94A3B8")
                                     }
 
                                     MouseArea {
                                         id: dragMouse
                                         anchors.fill: parent
-                                        cursorShape: accountListView.dragFromIndex === index ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                        acceptedButtons: Qt.LeftButton
+                                        cursorShape: accountListView.dragFromIndex >= 0 ? Qt.ClosedHandCursor : Qt.OpenHandCursor
                                         hoverEnabled: true
                                         preventStealing: true
                                         ToolTip.visible: containsMouse && accountListView.dragFromIndex < 0
@@ -1472,21 +1555,25 @@ Item {
                                             var dispName = accountListView.isPrivacyMasked ?
                                                 (model.maskedDisplayName || model.displayUsername || "") :
                                                 (model.displayUsername || "");
-                                            accountListView.startRowDrag(index, dispName, dragMouse, mouse.x, mouse.y);
+                                            accountListView.startRowDrag(index, dispName, dragMouse, mouse.x, mouse.y, model.email || "");
                                             mouse.accepted = true;
                                         }
                                         onPositionChanged: function(mouse) {
-                                            if (accountListView.dragFromIndex === index) {
+                                            if (accountListView.dragFromIndex >= 0) {
+                                                if (!(mouse.buttons & Qt.LeftButton)) {
+                                                    accountListView.finishRowDrag();
+                                                    return;
+                                                }
                                                 accountListView.updateRowDrag(dragMouse, mouse.x, mouse.y);
                                             }
                                         }
                                         onReleased: function(mouse) {
-                                            if (accountListView.dragFromIndex === index) {
+                                            if (accountListView.dragFromIndex >= 0) {
                                                 accountListView.finishRowDrag();
                                             }
                                         }
                                         onCanceled: {
-                                            if (accountListView.dragFromIndex === index) {
+                                            if (accountListView.dragFromIndex >= 0) {
                                                 accountListView.cancelRowDrag();
                                             }
                                         }
@@ -2660,8 +2747,42 @@ Item {
     }
 
     // -------------------------------------------------------------------------
-    // 拖拽悬浮预览徽章
+    // Wayland/X11 丢抓自愈兜底遮罩与拖拽悬浮预览徽章
     // -------------------------------------------------------------------------
+    MouseArea {
+        id: dragRecoveryOverlay
+        anchors.fill: parent
+        z: 998
+        visible: accountListView.dragFromIndex >= 0
+        hoverEnabled: true
+        cursorShape: Qt.ClosedHandCursor
+        onPositionChanged: function(mouse) {
+            if (accountListView.dragFromIndex >= 0) {
+                if (!(mouse.buttons & Qt.LeftButton)) {
+                    accountListView.finishRowDrag();
+                } else {
+                    accountListView.updateRowDrag(dragRecoveryOverlay, mouse.x, mouse.y);
+                }
+            }
+        }
+        onPressed: function(mouse) {
+            if (accountListView.dragFromIndex >= 0) {
+                accountListView.cancelRowDrag();
+                mouse.accepted = true;
+            }
+        }
+        onReleased: {
+            if (accountListView.dragFromIndex >= 0) {
+                accountListView.finishRowDrag();
+            }
+        }
+        onCanceled: {
+            if (accountListView.dragFromIndex >= 0) {
+                accountListView.cancelRowDrag();
+            }
+        }
+    }
+
     Rectangle {
         id: dragGhostBadge
         visible: accountListView.dragFromIndex >= 0

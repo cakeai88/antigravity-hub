@@ -24,7 +24,7 @@ int main(int argc, char *argv[])
     // 1. Initialize GUI Application
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("antigravity-hub"));
-    app.setApplicationVersion(QStringLiteral("5.1.0"));
+    app.setApplicationVersion(QStringLiteral("5.2.0"));
     app.setOrganizationName(QStringLiteral("Omarchy"));
     app.setOrganizationDomain(QStringLiteral("omarchy.org"));
 
@@ -187,7 +187,10 @@ int main(int argc, char *argv[])
         if (parser.isSet(heightOpt)) {
             bool ok = false;
             const int h = parser.value(heightOpt).toInt(&ok);
-            if (ok && h > 0) rootWin->setHeight(h);
+            if (ok && h > 0) {
+                rootWin->setProperty("cliHeightLocked", true);
+                rootWin->setHeight(h);
+            }
         }
         if (parser.isSet(screenshotOpt)) {
             const QString outPath = parser.value(screenshotOpt);

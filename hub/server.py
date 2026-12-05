@@ -36,7 +36,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "5.1.0"
+__version__ = "5.2.0"
 __canonical_version_tag__ = "20261203-v4.6.1-MACOS_KEYCHAIN_AND_UNBLOCK_FIX"
 __last_updated__ = "2026-12-03 11:10:00"
 __canonical_doctrine__ = "Antigravity Hub v4.6.1：对齐 Antigravity 2.37+ macOS Keychain 全字段结构体、修复一键解封 Token 续签/401 死循环与跨平台风控状态融合"
@@ -3868,7 +3868,7 @@ def render_table_rows(include_oob: bool = False) -> str:
             f'<td class="col-num"><span class="row-num">{idx}</span></td>'
             f'<td class="col-tier">{tier_badge_html}</td>'
             f'<td class="col-email"><div class="acct-cell">'
-            f'<span class="drag-grip" title="拖拽排序" draggable="true">⠿</span>'
+            f'<span class="drag-grip" title="拖拽排序">⠿</span>'
             f'<span class="acct-name" data-short-name="{short_name}">{short_name}</span>{region_flag_html}'
             f'<span class="row-quick-actions">'
             f'<button type="button" class="qact-btn" data-act="pin" title="置顶">↑</button>'
@@ -3983,7 +3983,8 @@ def render_dashboard_html() -> str:
             <div class="top-left">
                 <a href="/" class="brand-logo" title="Antigravity Hub v{__version__}">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                        <path d="M 11.63 3.27 L 12.43 3.27 L 12.49 3.33 L 12.99 3.39 L 13.60 3.64 L 14.53 4.38 L 14.84 4.75 L 15.45 5.74 L 16.13 7.28 L 16.69 8.95 L 16.69 9.13 L 16.81 9.38 L 16.81 9.56 L 17.31 11.11 L 17.31 11.29 L 17.74 12.65 L 17.74 12.83 L 18.60 15.42 L 18.91 16.04 L 18.91 16.16 L 19.65 17.58 L 20.14 18.32 L 21.13 19.37 L 21.38 19.74 L 21.50 20.05 L 21.50 20.30 L 21.38 20.54 L 21.01 20.73 L 20.51 20.73 L 20.08 20.61 L 19.40 20.17 L 18.66 19.56 L 17.74 18.57 L 17.18 17.83 L 16.26 16.35 L 15.70 15.30 L 14.90 14.13 L 14.10 13.33 L 13.73 13.08 L 12.99 12.77 L 12.31 12.71 L 12.25 12.65 L 11.07 12.77 L 10.70 12.89 L 9.96 13.33 L 8.98 14.38 L 8.11 15.73 L 7.37 17.09 L 6.57 18.26 L 5.95 19.00 L 4.97 19.93 L 4.10 20.54 L 3.98 20.54 L 3.61 20.73 L 2.87 20.73 L 2.56 20.48 L 2.50 20.17 L 2.62 19.80 L 2.93 19.37 L 3.92 18.32 L 4.66 17.15 L 5.28 15.86 L 6.14 13.45 L 6.14 13.26 L 6.32 12.83 L 6.32 12.65 L 6.82 11.11 L 6.88 10.67 L 7.00 10.43 L 7.00 10.24 L 7.13 10.00 L 7.37 8.95 L 7.93 7.28 L 8.67 5.62 L 9.22 4.75 L 9.53 4.38 L 10.09 3.89 L 10.89 3.46 L 11.32 3.33 L 11.57 3.33 Z"/>
+                        <path d="M12 2.1L21.7 20.9H17.8L12 9.3L6.2 20.9H2.3L12 2.1Z"/>
+                        <path d="M12 14.6L14.7 17.5L12 20.4L9.3 17.5L12 14.6Z"/>
                     </svg>
                 </a>
                 <span class="brand-title">Antigravity Hub</span>

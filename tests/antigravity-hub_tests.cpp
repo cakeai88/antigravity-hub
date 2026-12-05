@@ -106,15 +106,15 @@ void AntigravityHubTests::themeFallsBack() {
     QVERIFY(tempDir.isValid());
 
     Theme theme(tempDir.path());
-    QCOMPARE(theme.accent(), QString("#34D399"));
+    QCOMPARE(theme.accent(), QString("#38BDF8"));
     QCOMPARE(theme.accentForeground(), QString("black"));
     QCOMPARE(theme.radius(), 0);
     QCOMPARE(theme.controlRadius(), 0);
     QCOMPARE(theme.panelRadius(), 0);
     QCOMPARE(theme.rounded(), false);
     QCOMPARE(theme.mode(), QString("dark"));
-    QCOMPARE(theme.background(), QString("#0D1714"));
-    QCOMPARE(theme.border(), Theme::withAlpha("#ECF2EE", 0.08));
+    QCOMPARE(theme.background(), QString("#0C0F14"));
+    QCOMPARE(theme.border(), Theme::withAlpha("#F1F5F9", 0.08));
 }
 
 void AntigravityHubTests::themeReadsAccent() {
@@ -305,7 +305,7 @@ void AntigravityHubTests::themeColorEngineAndOmarchyAlgorithms() {
     QVERIFY(theme.rowEven() != theme.rowOdd());
     QVERIFY(theme.rowEven() != QString("#000000"));
     QVERIFY(theme.rowOdd() != QString("#000000"));
-    QCOMPARE(theme.trackBg(), Theme::withAlpha("#dfede5", 0.14));
+    QCOMPARE(theme.trackBg(), Theme::withAlpha("#dfede5", 0.09));
     QCOMPARE(theme.pillBg(), Theme::withAlpha("#dfede5", 0.07));
 
     // Zero invalid rgba strings
@@ -449,7 +449,7 @@ void AntigravityHubTests::themeTriStateMatrixAndContrastInvariants() {
             if (modeSetting == QLatin1String("dark") && detectedMode == QLatin1String("light")) {
                 QVERIFY2(bg != QLatin1String("#eff1f5") && bg != QLatin1String("#ffffff"),
                          qPrintable(QStringLiteral("[%1 forced dark] Leaked light background: %2").arg(themeName, bg)));
-                QCOMPARE(t1, QStringLiteral("#ECF2EE"));
+                QCOMPARE(t1, QStringLiteral("#F1F5F9"));
                 QVERIFY2(cText1Bg >= 4.5,
                          qPrintable(QStringLiteral("[%1 forced dark] White on light contrast collapse!").arg(themeName)));
             }
@@ -1479,8 +1479,8 @@ void AntigravityHubTests::v250WindowGeometryLockInvariants() {
     QVERIFY2(!mainContent.contains(QStringLiteral("mainScrollView")), "Main.qml must use direct root ColumnLayout like omarchy-control instead of outer ScrollView");
     QVERIFY2(!mainContent.contains(QStringLiteral("Layout.maximumHeight")), "AccountListView must NOT lock Layout.maximumHeight so tall scrolling/tiled windows have zero bottom dead gap");
     QVERIFY2(mainContent.contains(QStringLiteral("Layout.fillHeight: true")), "AccountListView must fill available window height cleanly");
-    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bfixedVisibleRows\s*:\s*15\b)"))), "Main.qml fixedVisibleRows != 15");
-    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bheight\s*:\s*(?:724|defaultWindowHeight)\b)"))), "Main.qml default height must be 724px");
+    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bmaxPageRows\s*:\s*20\b)"))), "Main.qml maxPageRows != 20");
+    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bheight\s*:\s*adaptiveWindowHeight\b)"))), "Main.qml height must bind to adaptiveWindowHeight");
     QVERIFY2(!mainContent.contains(QStringLiteral("switchTopGemini")), "v4.2.0: Main.qml must not keep TopG shortcut");
     QVERIFY2(!mainContent.contains(QStringLiteral("triggerPrewarm")), "v4.2.0: Main.qml must not keep manual Prewarm shortcut");
 
@@ -1552,16 +1552,17 @@ void AntigravityHubTests::v250WindowGeometryLockInvariants() {
     QCOMPARE(win->property("minimumWidth").toInt(), 640);
     QCOMPARE(win->property("maximumWidth").toInt(), 640);
     QCOMPARE(win->property("minimumHeight").toInt(), 496);
-    QCOMPARE(win->property("fixedVisibleRows").toInt(), 15);
-    QCOMPARE(win->property("defaultWindowHeight").toInt(), 724);
-    QCOMPARE(win->height(), 724);
+    // 14 个账号自适应高度: 154 + 14 * 38 = 686px
+    QCOMPARE(win->property("adaptiveVisibleRows").toInt(), 14);
+    QCOMPARE(win->property("adaptiveWindowHeight").toInt(), 154 + 14 * 38);
+    QCOMPARE(win->height(), 154 + 14 * 38);
 
     win->show();
     QCoreApplication::processEvents();
 
     auto *listViewObj = rootObj->findChild<QQuickItem*>(QStringLiteral("accountListView"));
     QVERIFY2(listViewObj != nullptr, "accountListView item not found in Main.qml");
-    QVERIFY2(listViewObj->height() >= 15 * 38, qPrintable(QStringLiteral("listViewObj height too small for 15 rows: %1").arg(listViewObj->height())));
+    QVERIFY2(listViewObj->height() >= 14 * 38, qPrintable(QStringLiteral("listViewObj height too small for 14 rows: %1").arg(listViewObj->height())));
 
     // HeaderBar Add Account capsule must stay visible, labeled "+ Add" (zh-CN: "+ 添加"), and fit inside 640px without overlap
     auto *addCapsule = rootObj->findChild<QQuickItem*>(QStringLiteral("addAccountCapsule"));
@@ -2586,9 +2587,9 @@ void AntigravityHubTests::v431AdaptiveHeightAndScrollbarInvariants() {
     QVERIFY(win1 != nullptr);
     QCOMPARE(win1->property("minimumWidth").toInt(), 640);
     QCOMPARE(win1->property("minimumHeight").toInt(), 496);
-    QCOMPARE(win1->property("fixedVisibleRows").toInt(), 15);
-    QCOMPARE(win1->property("defaultWindowHeight").toInt(), 724);
-    QCOMPARE(win1->height(), 724);
+    // Case A: 1 个账号 -> 落到最小自适应高度 9 行 (496px) 保障弹窗完整可见
+    QCOMPARE(win1->property("adaptiveVisibleRows").toInt(), 9);
+    QCOMPARE(win1->height(), 154 + 9 * 38);
 
     // Case B: 20 个账号（单页上限），依然锁定 15 行固定高度 814px（右侧滚动条激活）
     QJsonObject accs20;
@@ -2634,8 +2635,46 @@ void AntigravityHubTests::v431AdaptiveHeightAndScrollbarInvariants() {
 
     QQuickWindow *win20 = qobject_cast<QQuickWindow*>(root20.data());
     QVERIFY(win20 != nullptr);
-    QCOMPARE(win20->property("defaultWindowHeight").toInt(), 724);
-    QCOMPARE(win20->height(), 724);
+    // Case B: 20 个账号 (单页上限) -> 自适应 20 行 (914px，若屏幕高度更小则自动限幅)
+    QCOMPARE(win20->property("adaptiveVisibleRows").toInt(), 20);
+    QCOMPARE(win20->height(), win20->property("adaptiveWindowHeight").toInt());
+    QVERIFY2(win20->height() >= 496 && win20->height() <= 154 + 20 * 38, "20-row adaptive height out of range");
+
+    // Case C: 25 个账号 -> 单页最多 20 行 (914px)，超出翻页
+    QJsonObject accs25 = accs20;
+    for (int i = 21; i <= 25; ++i) {
+        QJsonObject a;
+        const QString em = QStringLiteral("acc%1@example.com").arg(i);
+        a["email"] = em;
+        a["tier"] = QStringLiteral("FREE");
+        a["has_5h"] = false;
+        accs25[em] = a;
+    }
+    QJsonObject doc25;
+    doc25["active_email"] = "acc1@example.com";
+    doc25["accounts"] = accs25;
+    QFile f25(tempDir.filePath("data/accounts_hub.json"));
+    QVERIFY(f25.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    f25.write(QJsonDocument(doc25).toJson());
+    f25.close();
+    AccountModel model25;
+    AccountFilterProxyModel proxy25;
+    proxy25.setSourceModel(&model25);
+    QQmlEngine engine25;
+    engine25.addImageProvider(QStringLiteral("icons"), new IconProvider());
+    QQmlContext *ctx25 = engine25.rootContext();
+    ctx25->setContextProperty(QStringLiteral("theme"), &theme20);
+    ctx25->setContextProperty(QStringLiteral("translator"), &trans20);
+    ctx25->setContextProperty(QStringLiteral("backend"), &backend20);
+    ctx25->setContextProperty(QStringLiteral("backendController"), &backend20);
+    ctx25->setContextProperty(QStringLiteral("accountModel"), &model25);
+    ctx25->setContextProperty(QStringLiteral("proxyModel"), &proxy25);
+    ctx25->setContextProperty(QStringLiteral("accountFilterProxyModel"), &proxy25);
+    QQmlComponent comp25(&engine25, QUrl(QStringLiteral("qrc:/Main.qml")));
+    QVERIFY2(!comp25.isError(), qPrintable(comp25.errorString()));
+    QScopedPointer<QObject> root25(comp25.create());
+    QVERIFY(root25 != nullptr);
+    QCOMPARE(root25->property("adaptiveVisibleRows").toInt(), 20);
 
     // 验证 AccountListView 滚动条采用 omarchy-control 视口溢出驱动范式（含 minimumSize: 0.06）
     QFile listFileCheck(QStringLiteral(":/AccountListView.qml"));
