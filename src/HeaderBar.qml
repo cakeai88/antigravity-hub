@@ -462,8 +462,8 @@ Rectangle {
             indicator: Text {
                 x: rotationCombo.width - width - 6
                 y: rotationCombo.topPadding + (rotationCombo.availableHeight - height) / 2
-                text: "▾"
-                font.pixelSize: 10
+                text: "▼"
+                font.pixelSize: 8
                 renderType: Text.NativeRendering
                 color: {
                     if (rotationCombo.currentMode === "ultra_only") return (theme && theme.mode === "light") ? "#714B0C" : "#EED284";
@@ -566,8 +566,11 @@ Rectangle {
             }
 
             delegate: ItemDelegate {
-                width: rotationCombo.popup.width - 4
+                width: rotationCombo.popup.width - 6
                 height: 28
+                padding: 0
+                leftPadding: 8
+                rightPadding: 8
                 highlighted: rotationCombo.highlightedIndex === index
                 contentItem: RowLayout {
                     spacing: 6
@@ -575,33 +578,47 @@ Rectangle {
                         width: 5
                         height: 5
                         radius: 0
+                        Layout.alignment: Qt.AlignVCenter
                         color: modelData.accentCol
                     }
                     Text {
                         Layout.fillWidth: true
+                        Layout.alignment: Qt.AlignVCenter
                         text: modelData.label
                         font.family: theme.uiFont
                         font.pixelSize: 11
-                        font.bold: rotationCombo.currentIndex === index
+                        font.weight: rotationCombo.currentIndex === index ? Font.DemiBold : Font.Normal
                         renderType: Text.NativeRendering
                         verticalAlignment: Text.AlignVCenter
                         color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
+                    }
+                    Text {
+                        visible: rotationCombo.currentIndex === index
+                        Layout.alignment: Qt.AlignVCenter
+                        text: "✓"
+                        font.family: theme.monoFont
+                        font.pixelSize: 10
+                        font.weight: Font.Bold
+                        renderType: Text.NativeRendering
+                        color: modelData.accentCol
                     }
                 }
                 background: Rectangle {
                     color: highlighted ?
                            ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#1A332B") :
-                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162620")
+                           (rotationCombo.currentIndex === index ?
+                               ((theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#142620") :
+                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162620"))
                     radius: 0
                 }
             }
 
             popup: Popup {
-                x: rotationCombo.width - width
+                x: Math.round(rotationCombo.width - width)
                 y: rotationCombo.height + 2
-                width: Math.max(rotationCombo.width, 132)
-                implicitHeight: Math.min(220, contentItem.contentHeight + 4)
-                padding: 2
+                width: Math.max(rotationCombo.width, 124)
+                implicitHeight: Math.min(220, contentItem.contentHeight + 6)
+                padding: 3
                 contentItem: ListView {
                     clip: true
                     implicitHeight: contentHeight
@@ -612,7 +629,7 @@ Rectangle {
                 }
                 background: Rectangle {
                     color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
-                    border.color: (theme && theme.accent) ? theme.accent : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")
+                    border.color: (theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38E6F0EA"
                     border.width: 1
                     radius: 0
                 }

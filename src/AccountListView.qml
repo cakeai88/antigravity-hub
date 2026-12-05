@@ -2896,8 +2896,9 @@ Item {
         focus: true
         dim: true
         closePolicy: Popup.CloseOnEscape
-        anchors.centerIn: Overlay.overlay
-        width: 380
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(380, (Overlay.overlay ? Overlay.overlay.width : 560) - 32)
         header: null
         footer: null
         padding: 20

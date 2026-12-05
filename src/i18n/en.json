@@ -163,7 +163,7 @@
   "Trigger Warmup Now": "Trigger Warmup Now",
   "Account Masking": "Account Masking",
   "Mask Account Identifiers": "Mask Account Identifiers",
-  "Mask account usernames into c***8 format in table view": "Mask account usernames into c***8 format in table view",
+  "Mask account usernames as ****** in table view": "Mask account usernames as ****** in table view",
   "Enable account privacy masking by default": "Enable account privacy masking by default",
   "Theme": "Theme",
   "Dark Mode": "Dark Mode",

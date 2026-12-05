@@ -24,7 +24,7 @@ int main(int argc, char *argv[])
     // 1. Initialize GUI Application
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("antigravity-hub"));
-    app.setApplicationVersion(QStringLiteral("5.4.3"));
+    app.setApplicationVersion(QStringLiteral("5.4.4"));
     app.setOrganizationName(QStringLiteral("Omarchy"));
     app.setOrganizationDomain(QStringLiteral("omarchy.org"));
 
@@ -50,12 +50,16 @@ int main(int argc, char *argv[])
     QCommandLineOption heightOpt(QStringLiteral("height"),
                                  QStringLiteral("Override initial window height"),
                                  QStringLiteral("px"));
+    QCommandLineOption dialogOpt(QStringLiteral("dialog"),
+                                 QStringLiteral("Open a secondary dialog on startup (settings|add|help)"),
+                                 QStringLiteral("name"));
     parser.addOption(screenshotOpt);
     parser.addOption(themeOpt);
     parser.addOption(langOpt);
     parser.addOption(maskedOpt);
     parser.addOption(widthOpt);
     parser.addOption(heightOpt);
+    parser.addOption(dialogOpt);
     parser.process(app);
 
     // Crucial Omarchy / Wayland desktop binding:
@@ -191,6 +195,22 @@ int main(int argc, char *argv[])
                 rootWin->setProperty("cliHeightLocked", true);
                 rootWin->setHeight(h);
             }
+        }
+        if (parser.isSet(dialogOpt)) {
+            const QString dlgName = parser.value(dialogOpt).trimmed().toLower();
+            QTimer::singleShot(120, &app, [rootWin, dlgName]() {
+                QObject *target = nullptr;
+                if (dlgName == QLatin1String("settings")) {
+                    target = rootWin->findChild<QObject *>(QStringLiteral("settingsDialog"));
+                } else if (dlgName == QLatin1String("add")) {
+                    target = rootWin->findChild<QObject *>(QStringLiteral("addAccountDialog"));
+                } else if (dlgName == QLatin1String("help")) {
+                    target = rootWin->findChild<QObject *>(QStringLiteral("helpOverlay"));
+                }
+                if (target) {
+                    QMetaObject::invokeMethod(target, "open");
+                }
+            });
         }
         if (parser.isSet(screenshotOpt)) {
             const QString outPath = parser.value(screenshotOpt);

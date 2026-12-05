@@ -161,7 +161,7 @@
   "Trigger Warmup Now": "立即错峰预热",
   "Account Masking": "账号脱敏打码",
   "Mask Account Identifiers": "账号脱敏呈现",
-  "Mask account usernames into c***8 format in table view": "在表格中以 c***8 格式对用户名进行脱敏呈现",
+  "Mask account usernames as ****** in table view": "在表格中以 ****** 格式对账号进行完全脱敏呈现",
   "Enable account privacy masking by default": "开启账号隐私打码 (截图分享保护)",
   "Theme": "主题模式",
   "Dark Mode": "暗色",

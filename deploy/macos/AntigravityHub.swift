@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private let lightTitlebarColor = NSColor(srgbRed: 0xFF / 255.0, green: 0xFF / 255.0, blue: 0xFF / 255.0, alpha: 1.0)
     private var screenshotPath: String?
     private var forcedTheme: String?
+    private var forcedModal: String?
 
     private func parseCLIArgs() {
         let args = CommandLine.arguments
@@ -30,6 +31,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 let t = args[i + 1].lowercased()
                 if t == "dark" || t == "light" {
                     forcedTheme = t
+                }
+                i += 2
+                continue
+            } else if arg == "--modal", i + 1 < args.count {
+                let m = args[i + 1].lowercased()
+                if m == "settings" || m == "import" || m == "help" {
+                    forcedModal = m
                 }
                 i += 2
                 continue
@@ -548,9 +556,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                     self.applyAdaptiveContentHeight(targetH, centerIfInitial: true)
                 }
                 var loadURL = self.hubURL
-                if let theme = self.forcedTheme,
+                if (self.forcedTheme != nil || self.forcedModal != nil),
                    var comps = URLComponents(url: self.hubURL, resolvingAgainstBaseURL: false) {
-                    comps.queryItems = [URLQueryItem(name: "theme", value: theme)]
+                    var qItems: [URLQueryItem] = []
+                    if let theme = self.forcedTheme {
+                        qItems.append(URLQueryItem(name: "theme", value: theme))
+                    }
+                    if let modal = self.forcedModal {
+                        qItems.append(URLQueryItem(name: "modal", value: modal))
+                    }
+                    comps.queryItems = qItems
                     if let u = comps.url {
                         loadURL = u
                     }

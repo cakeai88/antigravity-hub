@@ -10,11 +10,10 @@ Popup {
     focus: true
     dim: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-
-    x: Math.round(((parent ? parent.width : 640) - width) / 2)
-    y: Math.round(((parent ? parent.height : 496) - height) / 2)
-    width: Math.min(540, (parent ? parent.width : 640) - 32)
-    height: Math.min(implicitHeight, (parent ? parent.height : 496) - 40)
+    parent: Overlay.overlay
+    anchors.centerIn: parent
+    width: Math.min(480, (Overlay.overlay ? Overlay.overlay.width : 560) - 32)
+    height: Math.min(implicitHeight, (Overlay.overlay ? Overlay.overlay.height : 762) - 48)
     padding: 24
     topPadding: 24
     bottomPadding: 24
@@ -76,19 +75,25 @@ Popup {
             }
 
             Button {
-                Layout.preferredWidth: 28
-                Layout.preferredHeight: 28
+                Layout.preferredWidth: 26
+                Layout.preferredHeight: 26
+                padding: 0
                 flat: true
                 background: Rectangle {
                     color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1A3129") : "transparent"
                     radius: 0
-                    border.color: parent.visualFocus ? root.focusColor : "transparent"
+                    border.color: parent.visualFocus ? root.focusColor :
+                                  (parent.hovered ? ((theme && theme.controlBorder) ? theme.controlBorder : "#38E6F0EA") : "transparent")
                     border.width: 1
                 }
-                contentItem: AppIcon {
-                    name: "close"
-                    size: 13
-                    tint: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
+                contentItem: Text {
+                    text: "✕"
+                    font.pixelSize: 13
+                    renderType: Text.NativeRendering
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    color: parent.hovered ? ((theme && theme.text1) ? theme.text1 : "#E6F0EA") :
+                                            ((theme && theme.text3) ? theme.text3 : "#A8BEB4")
                 }
                 onClicked: root.close()
             }

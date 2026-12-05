@@ -9,9 +9,10 @@ Dialog {
     focus: true
     dim: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-    anchors.centerIn: Overlay.overlay
-    width: Math.min(480, (Overlay.overlay ? Overlay.overlay.width : 640) - 32)
-    height: Math.min(implicitHeight, (Overlay.overlay ? Overlay.overlay.height : 496) - 40)
+    parent: Overlay.overlay
+    anchors.centerIn: parent
+    width: Math.min(440, (Overlay.overlay ? Overlay.overlay.width : 560) - 32)
+    height: Math.min(implicitHeight, (Overlay.overlay ? Overlay.overlay.height : 762) - 48)
     header: null
     footer: null
     padding: 20
@@ -119,18 +120,24 @@ Dialog {
             Button {
                 Layout.preferredWidth: 26
                 Layout.preferredHeight: 26
+                padding: 0
                 flat: true
                 focusPolicy: Qt.StrongFocus
                 background: Rectangle {
                     color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1A3129") : "transparent"
                     radius: 0
                     border.width: 1
-                    border.color: parent.visualFocus ? root.focusColor : "transparent"
+                    border.color: parent.visualFocus ? root.focusColor :
+                                  (parent.hovered ? ((theme && theme.controlBorder) ? theme.controlBorder : "#38E6F0EA") : "transparent")
                 }
-                contentItem: AppIcon {
-                    name: "close"
-                    size: 12
-                    tint: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
+                contentItem: Text {
+                    text: "✕"
+                    font.pixelSize: 13
+                    renderType: Text.NativeRendering
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    color: parent.hovered ? ((theme && theme.text1) ? theme.text1 : "#E6F0EA") :
+                                            ((theme && theme.text3) ? theme.text3 : "#A8BEB4")
                 }
                 onClicked: root.close()
             }
@@ -175,7 +182,8 @@ Dialog {
                 AbstractButton {
                     id: opt1Btn
                     Layout.fillWidth: true
-                    implicitHeight: Math.max(56, opt1Row.implicitHeight + 20)
+                    padding: 12
+                    implicitHeight: Math.max(58, opt1Row.implicitHeight + 24)
                     focusPolicy: Qt.StrongFocus
                     Accessible.name: qsTr("Ingest Active Credentials")
                     Keys.onReturnPressed: clicked()
@@ -184,22 +192,32 @@ Dialog {
                     background: Rectangle {
                         radius: 0
                         color: (opt1Btn.hovered || opt1Btn.visualFocus) ?
-                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162922") :
-                               ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#0F1D18")
+                               ((theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#1A3129") :
+                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18")
                         border.width: 1
                         border.color: opt1Btn.visualFocus ? root.focusColor :
                                       (opt1Btn.hovered ? ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1") :
-                                                         ((theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AE6F0EA"))
+                                                         ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"))
                     }
 
                     contentItem: RowLayout {
                         id: opt1Row
                         spacing: 12
 
-                        AppIcon {
-                            name: "shield"
-                            size: 18
-                            tint: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1"
+                        Rectangle {
+                            Layout.preferredWidth: 32
+                            Layout.preferredHeight: 32
+                            Layout.alignment: Qt.AlignVCenter
+                            radius: 0
+                            color: Qt.alpha((theme && theme.accent) ? theme.accent : "#8BCBB1", 0.12)
+                            border.width: 1
+                            border.color: Qt.alpha((theme && theme.accent) ? theme.accent : "#8BCBB1", 0.32)
+                            AppIcon {
+                                anchors.centerIn: parent
+                                name: "shield"
+                                size: 16
+                                tint: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1"
+                            }
                         }
 
                         ColumnLayout {
@@ -211,6 +229,7 @@ Dialog {
                                 text: qsTr("Ingest Active Credentials")
                                 font.pixelSize: 12
                                 font.weight: Font.DemiBold
+                                renderType: Text.NativeRendering
                                 color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                             }
                             Text {
@@ -218,8 +237,16 @@ Dialog {
                                 wrapMode: Text.WordWrap
                                 text: qsTr("Import active Google credentials directly from system keychain / IDE login cache")
                                 font.pixelSize: 11
+                                renderType: Text.NativeRendering
                                 color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
                             }
+                        }
+
+                        Text {
+                            text: "›"
+                            font.pixelSize: 15
+                            renderType: Text.NativeRendering
+                            color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
                         }
                     }
 
@@ -235,7 +262,8 @@ Dialog {
                 AbstractButton {
                     id: opt2Btn
                     Layout.fillWidth: true
-                    implicitHeight: Math.max(56, opt2Row.implicitHeight + 20)
+                    padding: 12
+                    implicitHeight: Math.max(58, opt2Row.implicitHeight + 24)
                     focusPolicy: Qt.StrongFocus
                     Accessible.name: qsTr("Browser OAuth Login")
                     Keys.onReturnPressed: clicked()
@@ -244,22 +272,32 @@ Dialog {
                     background: Rectangle {
                         radius: 0
                         color: (opt2Btn.hovered || opt2Btn.visualFocus) ?
-                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162922") :
-                               ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#0F1D18")
+                               ((theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#1A3129") :
+                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18")
                         border.width: 1
                         border.color: opt2Btn.visualFocus ? root.focusColor :
                                       (opt2Btn.hovered ? ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1") :
-                                                         ((theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AE6F0EA"))
+                                                         ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"))
                     }
 
                     contentItem: RowLayout {
                         id: opt2Row
                         spacing: 12
 
-                        AppIcon {
-                            name: "bolt"
-                            size: 18
-                            tint: (theme && theme.goodText && theme.goodText.charAt(0) === '#') ? theme.goodText : "#8BCBB1"
+                        Rectangle {
+                            Layout.preferredWidth: 32
+                            Layout.preferredHeight: 32
+                            Layout.alignment: Qt.AlignVCenter
+                            radius: 0
+                            color: Qt.alpha((theme && theme.goodText) ? theme.goodText : "#8BCBB1", 0.12)
+                            border.width: 1
+                            border.color: Qt.alpha((theme && theme.goodText) ? theme.goodText : "#8BCBB1", 0.32)
+                            AppIcon {
+                                anchors.centerIn: parent
+                                name: "bolt"
+                                size: 16
+                                tint: (theme && theme.goodText && theme.goodText.charAt(0) === '#') ? theme.goodText : "#8BCBB1"
+                            }
                         }
 
                         ColumnLayout {
@@ -271,6 +309,7 @@ Dialog {
                                 text: qsTr("Browser OAuth Login")
                                 font.pixelSize: 12
                                 font.weight: Font.DemiBold
+                                renderType: Text.NativeRendering
                                 color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                             }
                             Text {
@@ -278,8 +317,16 @@ Dialog {
                                 wrapMode: Text.WordWrap
                                 text: qsTr("Launch default browser for Google OAuth onboarding")
                                 font.pixelSize: 11
+                                renderType: Text.NativeRendering
                                 color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
                             }
+                        }
+
+                        Text {
+                            text: "›"
+                            font.pixelSize: 15
+                            renderType: Text.NativeRendering
+                            color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
                         }
                     }
 
@@ -295,7 +342,8 @@ Dialog {
                 AbstractButton {
                     id: opt3Btn
                     Layout.fillWidth: true
-                    implicitHeight: Math.max(56, opt3Row.implicitHeight + 20)
+                    padding: 12
+                    implicitHeight: Math.max(58, opt3Row.implicitHeight + 24)
                     focusPolicy: Qt.StrongFocus
                     Accessible.name: qsTr("Import JSON Credentials Backup")
                     Keys.onReturnPressed: clicked()
@@ -304,23 +352,33 @@ Dialog {
                     background: Rectangle {
                         radius: 0
                         color: (opt3Btn.hovered || opt3Btn.visualFocus) ?
-                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162922") :
-                               ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#0F1D18")
+                               ((theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#1A3129") :
+                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18")
                         border.width: 1
                         border.color: opt3Btn.visualFocus ? root.focusColor :
                                       ((root.isJsonInputExpanded || opt3Btn.hovered) ?
                                        ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1") :
-                                       ((theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AE6F0EA"))
+                                       ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"))
                     }
 
                     contentItem: RowLayout {
                         id: opt3Row
                         spacing: 12
 
-                        AppIcon {
-                            name: "clipboard"
-                            size: 18
-                            tint: (theme && theme.warningText && theme.warningText.charAt(0) === '#') ? theme.warningText : "#DBBC7F"
+                        Rectangle {
+                            Layout.preferredWidth: 32
+                            Layout.preferredHeight: 32
+                            Layout.alignment: Qt.AlignVCenter
+                            radius: 0
+                            color: Qt.alpha((theme && theme.warningText) ? theme.warningText : "#DBBC7F", 0.14)
+                            border.width: 1
+                            border.color: Qt.alpha((theme && theme.warningText) ? theme.warningText : "#DBBC7F", 0.34)
+                            AppIcon {
+                                anchors.centerIn: parent
+                                name: "clipboard"
+                                size: 16
+                                tint: (theme && theme.warningText && theme.warningText.charAt(0) === '#') ? theme.warningText : "#DBBC7F"
+                            }
                         }
 
                         ColumnLayout {
@@ -332,6 +390,7 @@ Dialog {
                                 text: qsTr("Import JSON Credentials Backup")
                                 font.pixelSize: 12
                                 font.weight: Font.DemiBold
+                                renderType: Text.NativeRendering
                                 color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                             }
                             Text {
@@ -339,13 +398,15 @@ Dialog {
                                 wrapMode: Text.WordWrap
                                 text: qsTr("Paste JSON credential text from other Hub instances or backup files")
                                 font.pixelSize: 11
+                                renderType: Text.NativeRendering
                                 color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
                             }
                         }
 
                         Text {
                             text: root.isJsonInputExpanded ? "▲" : "▼"
-                            font.pixelSize: 10
+                            font.pixelSize: 9
+                            renderType: Text.NativeRendering
                             color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
                         }
                     }

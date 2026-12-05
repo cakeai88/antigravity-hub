@@ -1907,12 +1907,14 @@
         if (cfgHide) cfgHide.checked = state.hideExhausted;
         const cfgTheme = document.getElementById('cfg-theme');
         if (cfgTheme) cfgTheme.value = state.theme;
-        const cfgLang = document.getElementById('cfg-lang');
+        const cfgLang = document.getElementById('cfg-language') || document.getElementById('cfg-lang');
         if (cfgLang) cfgLang.value = state.lang;
 
         fetch('/api/settings').then(r => r.ok ? r.json() : null).then(cfg => {
             if (!cfg) return;
             if (cfgRot && cfg.rotation_mode) cfgRot.value = cfg.rotation_mode;
+            const cfgStrat = document.getElementById('cfg-rot-strategy');
+            if (cfgStrat && cfg.rotation_strategy) cfgStrat.value = cfg.rotation_strategy;
             const thrSel = document.getElementById('cfg-gemini-threshold');
             if (thrSel && cfg.gemini_threshold !== undefined) {
                 const rawVal = Number(cfg.gemini_threshold);
@@ -1960,7 +1962,9 @@
         const refreshVal = parseInt(document.getElementById('cfg-refresh-sec') ? document.getElementById('cfg-refresh-sec').value : String(state.refreshSec), 10);
         const hideEx = document.getElementById('cfg-hide-exhausted') ? document.getElementById('cfg-hide-exhausted').checked : state.hideExhausted;
         const themeVal = document.getElementById('cfg-theme') ? document.getElementById('cfg-theme').value : state.theme;
-        const langVal = document.getElementById('cfg-lang') ? document.getElementById('cfg-lang').value : state.lang;
+        const langEl = document.getElementById('cfg-language') || document.getElementById('cfg-lang');
+        const langVal = langEl ? langEl.value : state.lang;
+        const rotStrategy = document.getElementById('cfg-rot-strategy') ? document.getElementById('cfg-rot-strategy').value : 'highest-quota';
 
         state.defaultSort = defaultSort;
         lsSet('hub_default_sort', defaultSort);
@@ -1978,6 +1982,7 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     mode: rotMode,
+                    rotation_strategy: rotStrategy,
                     gemini_threshold: gThreshold,
                     claude_threshold: cThreshold,
                     default_sort: defaultSort,
@@ -2027,11 +2032,19 @@
     }
 
     function switchImportTab(tabName) {
-        ['oauth', 'sync', 'file'].forEach(tName => {
-            const btn = document.getElementById('tab-btn-' + tName);
-            const pane = document.getElementById('import-pane-' + tName);
-            if (btn) btn.classList.toggle('active', tName === tabName);
-            if (pane) pane.style.display = tName === tabName ? 'block' : 'none';
+        const target = tabName === 'file' ? 'json' : tabName;
+        ['oauth', 'sync', 'json'].forEach(tName => {
+            const pane = document.getElementById('import-pane-' + tName)
+                || (tName === 'json' ? document.getElementById('import-pane-file') : null);
+            const active = (tName === target);
+            if (pane) {
+                pane.hidden = !active;
+                pane.style.display = active ? '' : 'none';
+            }
+        });
+        document.querySelectorAll('#import-modal .modal-tab').forEach(btn => {
+            const dt = btn.getAttribute('data-tab') || '';
+            btn.classList.toggle('active', dt === target);
         });
     }
 
@@ -2384,6 +2397,12 @@
         initDragSort();
         startCountdownTicker();
         setupAutoRefreshTimer();
+        try {
+            const modalParam = (new URLSearchParams(window.location.search).get('modal') || '').toLowerCase();
+            if (modalParam === 'settings') openSettingsModal();
+            else if (modalParam === 'import') openImportModal();
+            else if (modalParam === 'help') openHelpModal();
+        } catch (_) {}
     }
 
     if (document.readyState === 'loading') {
