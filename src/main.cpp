@@ -3,6 +3,10 @@
 #include <QCommandLineParser>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QQuickWindow>
+#include <QTimer>
+#include <QDir>
+#include <QFileInfo>
 #include <QIcon>
 
 #include "theme.h"
@@ -20,15 +24,38 @@ int main(int argc, char *argv[])
     // 1. Initialize GUI Application
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("antigravity-hub"));
-    app.setApplicationVersion(QStringLiteral("4.7.2"));
+    app.setApplicationVersion(QStringLiteral("5.0.0"));
     app.setOrganizationName(QStringLiteral("Omarchy"));
     app.setOrganizationDomain(QStringLiteral("omarchy.org"));
 
-    // Parse standard CLI flags (--version, -v, --help, -h)
+    // Parse standard CLI flags (--version, -v, --help, -h) and offscreen screenshot flags
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Omarchy native account manager and quota hub for Antigravity"));
     parser.addHelpOption();
     parser.addVersionOption();
+    QCommandLineOption screenshotOpt(QStringLiteral("screenshot"),
+                                     QStringLiteral("Capture main window to PNG and exit"),
+                                     QStringLiteral("path"));
+    QCommandLineOption themeOpt(QStringLiteral("theme"),
+                                QStringLiteral("Override theme mode (auto|dark|light)"),
+                                QStringLiteral("mode"));
+    QCommandLineOption langOpt(QStringLiteral("lang"),
+                               QStringLiteral("Override UI language (zh-CN|en)"),
+                               QStringLiteral("code"));
+    QCommandLineOption maskedOpt(QStringLiteral("masked"),
+                                 QStringLiteral("Start with privacy masking enabled"));
+    QCommandLineOption widthOpt(QStringLiteral("width"),
+                                QStringLiteral("Override initial window width"),
+                                QStringLiteral("px"));
+    QCommandLineOption heightOpt(QStringLiteral("height"),
+                                 QStringLiteral("Override initial window height"),
+                                 QStringLiteral("px"));
+    parser.addOption(screenshotOpt);
+    parser.addOption(themeOpt);
+    parser.addOption(langOpt);
+    parser.addOption(maskedOpt);
+    parser.addOption(widthOpt);
+    parser.addOption(heightOpt);
     parser.process(app);
 
     // Crucial Omarchy / Wayland desktop binding:
@@ -83,16 +110,21 @@ int main(int argc, char *argv[])
     QObject::connect(&accountModel, &AccountModel::activeEmailChanged,
                      &backend, &BackendController::setActiveEmail);
 
-    // Synchronize themeMode between BackendController and Theme
+    // Synchronize themeMode between BackendController and Theme (CLI --theme pins override)
+    const bool cliThemePinned = parser.isSet(themeOpt);
+    const QString cliThemeMode = cliThemePinned ? parser.value(themeOpt).trimmed().toLower() : QString();
+    const bool cliLangPinned = parser.isSet(langOpt);
     QObject::connect(&backend, &BackendController::themeModeChanged,
-                     [&backend, &theme]() {
-        theme.setThemeMode(backend.themeMode());
+                     [&backend, &theme, cliThemePinned, cliThemeMode]() {
+        theme.setThemeMode(cliThemePinned ? cliThemeMode : backend.themeMode());
     });
 
     // Synchronize language between BackendController and Translator
     QObject::connect(&backend, &BackendController::languageChanged,
-                     [&translator](const QString &lang) {
-        translator.setLanguage(lang);
+                     [&translator, cliLangPinned](const QString &lang) {
+        if (!cliLangPinned) {
+            translator.setLanguage(lang);
+        }
     });
 
     // 5. Initialize QML Application Engine
@@ -125,6 +157,50 @@ int main(int argc, char *argv[])
     engine.load(url);
     if (engine.rootObjects().isEmpty()) {
         return -1;
+    }
+
+    // Apply CLI overrides after scene creation so bindings and singletons settle cleanly
+    if (parser.isSet(langOpt)) {
+        const QString lang = parser.value(langOpt).trimmed();
+        if (!lang.isEmpty()) {
+            translator.setLanguage(lang);
+        }
+    }
+    if (parser.isSet(themeOpt)) {
+        const QString mode = parser.value(themeOpt).trimmed().toLower();
+        if (mode == QLatin1String("auto") || mode == QLatin1String("dark") || mode == QLatin1String("light")) {
+            backend.setThemeMode(mode);
+            theme.setThemeMode(mode);
+        }
+    }
+    if (parser.isSet(maskedOpt)) {
+        backend.setMasked(true);
+        accountModel.setIsMasked(true);
+    }
+
+    if (auto *rootWin = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
+        if (parser.isSet(widthOpt)) {
+            bool ok = false;
+            const int w = parser.value(widthOpt).toInt(&ok);
+            if (ok && w > 0) rootWin->setWidth(w);
+        }
+        if (parser.isSet(heightOpt)) {
+            bool ok = false;
+            const int h = parser.value(heightOpt).toInt(&ok);
+            if (ok && h > 0) rootWin->setHeight(h);
+        }
+        if (parser.isSet(screenshotOpt)) {
+            const QString outPath = parser.value(screenshotOpt);
+            QTimer::singleShot(350, &app, [rootWin, outPath, &app]() {
+                const QFileInfo fi(outPath);
+                if (!fi.dir().exists()) {
+                    fi.dir().mkpath(QStringLiteral("."));
+                }
+                const QImage img = rootWin->grabWindow();
+                const bool saved = !img.isNull() && img.save(outPath);
+                app.exit(saved ? 0 : 1);
+            });
+        }
     }
 
     // 8. Execute Application Event Loop

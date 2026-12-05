@@ -18,13 +18,14 @@ struct AccountItem {
     QString id;
     QString email;
     QString username;           // 剥离 @gmail.com 等后缀的纯净用户名 (如 cakeai88)
-    QString maskedUsername;     // 脱敏用户名 (如 c***8)
+    QString maskedUsername;     // 脱敏用户名 (如 c***88)
+    QString maskedDisplayName;  // 防碰撞脱敏显示名 (冲突时自动扩位或附域首字母)
     QString name;
     QString shortName;
     QString maskedName;
-    QString tier;
-    QString tierDisplay;
-    int tierRank = 4;           // 0 = PAID_PRO, 1 = STUDENT_PRO, 2 = GOLD FREE_PRO, 3 = FREE_PRO, 4 = FREE
+    QString tier;               // "PRO" or "FREE"
+    QString tierDisplay;        // "20x ULTRA", "PRO", or "FREE"
+    int tierRank = 2;           // 0 = 20x ULTRA, 1 = PRO, 2 = FREE
     bool pro = false;
     bool has5h = false;
     bool hasNeon = false;       // 底层是否具备 Gemini 4 Neon / Claude 5.5 满血能力（黄金背景真源）
@@ -55,7 +56,6 @@ struct AccountItem {
 
     bool hasClaude55 = false;
     bool claudeDisabled = false;
-    bool hdyOnly = false;
     QString status = QStringLiteral("STANDBY"); // "ACTIVE", "STANDBY", "BLOCKED", "EXHAUSTED"
     int manualLockRemaining = 0;        // seconds
 
@@ -77,10 +77,11 @@ class AccountModel : public QAbstractListModel {
     Q_PROPERTY(bool activeIsUltra READ activeIsUltra NOTIFY activeEmailChanged)
     Q_PROPERTY(int totalAccounts READ totalAccounts NOTIFY countChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
-    Q_PROPERTY(int paidProCount READ paidProCount NOTIFY countChanged)
-    Q_PROPERTY(int studentProCount READ studentProCount NOTIFY countChanged)
-    Q_PROPERTY(int freeProCount READ freeProCount NOTIFY countChanged)
+    Q_PROPERTY(int proCount READ proCount NOTIFY countChanged)
+    Q_PROPERTY(int ultraCount READ ultraCount NOTIFY countChanged)
     Q_PROPERTY(int freeCount READ freeCount NOTIFY countChanged)
+    Q_PROPERTY(int geminiReadyCount READ geminiReadyCount NOTIFY countChanged)
+    Q_PROPERTY(int claudeReadyCount READ claudeReadyCount NOTIFY countChanged)
     Q_PROPERTY(bool isMasked READ isMasked WRITE setIsMasked NOTIFY isMaskedChanged)
 
 public:
@@ -89,6 +90,8 @@ public:
         EmailRole,
         UsernameRole,
         DisplayUsernameRole,
+        MaskedDisplayNameRole,
+        DisplayNameRole,
         NameRole,
         ShortNameRole,
         MaskedNameRole,
@@ -120,7 +123,6 @@ public:
         HasNeonRole,
         IsUltraRole,
         ClaudeDisabledRole,
-        HdyOnlyRole,
         IdRole
     };
     Q_ENUM(AccountRoles)
@@ -131,10 +133,11 @@ public:
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     int totalAccounts() const { return rowCount(); }
     Q_INVOKABLE int count() const { return rowCount(); }
-    int paidProCount() const;
-    int studentProCount() const;
-    int freeProCount() const;
+    int proCount() const;
+    int ultraCount() const;
     int freeCount() const;
+    int geminiReadyCount() const;
+    int claudeReadyCount() const;
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
@@ -156,6 +159,7 @@ public:
     Q_INVOKABLE void reorderAccounts(const QStringList &orderedEmails);
     Q_INVOKABLE QStringList accountsOrder() const;
 
+    static QString maskPrefix(const QString &raw, int leadChars = 1);
     static QString computeMaskedName(const QString &rawName);
     static QString computeMaskedUsername(const QString &rawUname);
     static qint64 parseIsoTimestamp(const QString &isoStr);

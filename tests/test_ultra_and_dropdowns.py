@@ -59,7 +59,7 @@ class UltraAndDropdownsTests(unittest.TestCase):
         }
         self.assertTrue(server.detect_account_is_ultra(acc))
         tier, disp, is_pro, has_5h = server.classify_account_tier(acc)
-        self.assertEqual((tier, disp, is_pro, has_5h), ("PAID_PRO", "20x ULTRA", True, True))
+        self.assertEqual((tier, disp, is_pro, has_5h), ("PRO", "20x ULTRA", True, True))
         badge = server.render_tier_badge_html(tier, disp, has_neon=True, email="u@gmail.com", is_ultra=True)
         self.assertIn("badge-ultra", badge)
         self.assertIn("20x ULTRA", badge)
@@ -129,7 +129,7 @@ class UltraAndDropdownsTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertTrue(acc["is_ultra"])
         self.assertEqual(acc["paid_tier_id"], "g1-ultra-tier")
-        self.assertEqual(acc["tier"], "PAID_PRO")
+        self.assertEqual(acc["tier"], "PRO")
         self.assertEqual(acc["tier_display"], "20x ULTRA")
         self.assertFalse(acc["claude_disabled"])
         self.assertFalse(acc["hdy_only"])
@@ -181,6 +181,7 @@ class UltraAndDropdownsTests(unittest.TestCase):
         self.assertNotIn('添加账号', top_bar_chunk)
         self.assertNotIn('添加账户', top_bar_chunk)
         self.assertNotIn('value="ULTRA"', html)
+        self.assertIn('value="20x_ultra"', html)
         self.assertIn("is-ultra-row", html)
         self.assertIn("background-color: #FEF3C7;", html)
         self.assertIn("20x ULTRA", html)
@@ -252,7 +253,7 @@ class UltraAndDropdownsTests(unittest.TestCase):
         self.assertEqual(normalize_rotation_mode("", enabled=True, policy="ultra_only"), ("ultra_only", "ultra_only"))
 
     def test_claude_first_tier_rule_ignores_paid_tier_and_clears_stale_overrides(self):
-        from core.rotator import _is_any_pro_account, _is_ultra_account
+        from core.rotator import is_pro_account, is_ultra_account
 
         # 1. 没有 Claude 且无 5H：即使带 paid_tier_id=g1-pro-tier 与过期 tier_override=PAID_PRO，仍为 FREE
         downgraded = {
@@ -267,10 +268,10 @@ class UltraAndDropdownsTests(unittest.TestCase):
             "has_5h": False,
         }
         self.assertEqual(server.classify_account_tier(downgraded), ("FREE", "FREE", False, False))
-        self.assertFalse(_is_ultra_account(downgraded))
-        self.assertFalse(_is_any_pro_account(downgraded))
+        self.assertFalse(is_ultra_account(downgraded))
+        self.assertFalse(is_pro_account(downgraded))
 
-        # 2. 没有 Claude 但有 5H：即使带 paid_tier_id=g1-pro-tier，也是 FREE_PRO（免费 PRO / 仅 HDY）
+        # 2. 没有 Claude 但有 5H：即使带 paid_tier_id=g1-pro-tier，也是 FREE (保留 has_5h=True)
         hdy_5h = {
             "email": "xiliandu@gmail.com",
             "paid_tier_id": "g1-pro-tier",
@@ -280,10 +281,10 @@ class UltraAndDropdownsTests(unittest.TestCase):
             "claude_version": "hdy",
             "has_5h": True,
         }
-        self.assertEqual(server.classify_account_tier(hdy_5h), ("FREE_PRO", "仅 HDY", True, True))
-        self.assertTrue(_is_any_pro_account(hdy_5h))
+        self.assertEqual(server.classify_account_tier(hdy_5h), ("FREE", "FREE", False, True))
+        self.assertFalse(is_pro_account(hdy_5h))
 
-        # 3. 有 Claude：哪怕 paid_tier_id=free-tier 且无 neon，也是 PAID_PRO（付费 PRO）
+        # 3. 有 Claude：哪怕 paid_tier_id=free-tier 且无 neon，也是 PRO
         has_claude_acct = {
             "email": "claude46@gmail.com",
             "paid_tier_id": "free-tier",
@@ -292,7 +293,7 @@ class UltraAndDropdownsTests(unittest.TestCase):
             "claude_version": "4.6",
             "has_5h": True,
         }
-        self.assertEqual(server.classify_account_tier(has_claude_acct), ("PAID_PRO", "付费 PRO", True, True))
+        self.assertEqual(server.classify_account_tier(has_claude_acct), ("PRO", "PRO", True, True))
 
         # 4. 实时刷新降级路径：novadu8 返回 gemini-weekly（无 gemini-5h）且 claude_disabled=True 时自动清掉过期 tier_override 与 has_5h
         eng = server.HubEngine()
@@ -436,7 +437,7 @@ class UltraAndDropdownsTests(unittest.TestCase):
             with patch.object(server, "BASE_DATA_DIR", str(hub_dir)), \
                  patch.object(server, "HUB_DIR", str(data_dir)), \
                  patch.object(server, "ACCOUNTS_HUB_FILE", str(data_dir / "accounts_hub.json")), \
-                 patch("os.path.expanduser", side_effect=lambda p: str(daemon_dir) if "daemon" in p else p), \
+                 patch("os.path.expanduser", side_effect=lambda p: str(daemon_dir) if "daemon" in p else str(hub_dir / "accounts_hub.json")), \
                  patch("urllib.request.urlopen", side_effect=_fake_urlopen):
                 eng = server.HubEngine()
                 changed = eng.sync_from_local_language_server()
@@ -481,6 +482,75 @@ class UltraAndDropdownsTests(unittest.TestCase):
             with patch.object(rot.switcher, "ensure_fresh_token", return_value=("at", False)):
                 rotated = rot.check_and_rotate_once()
             self.assertFalse(rotated)
+
+    def test_v500_countdown_formatting_and_tier_summary_invariants(self):
+        import datetime as _dt
+
+        now_ts = int(time.time())
+        iso_after = lambda sec: _dt.datetime.fromtimestamp(now_ts + sec, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        # 1. <24h and >=24h countdown formatting invariants (never 23h 59m 59s)
+        with patch("hub.server.time.time", return_value=float(now_ts)):
+            self.assertEqual(server.format_reset_time(iso_after(25)), "25s")
+            self.assertEqual(server.format_reset_time(iso_after(5 * 60 + 3)), "05m 03s")
+            self.assertEqual(server.format_reset_time(iso_after(59 * 60 + 59)), "59m 59s")
+            self.assertEqual(server.format_reset_time(iso_after(10 * 3600)), "10h 00m")
+            self.assertEqual(server.format_reset_time(iso_after(12 * 3600 + 34 * 60)), "12h 34m")
+            self.assertEqual(server.format_reset_time(iso_after(23 * 3600 + 59 * 60)), "23h 59m")
+            self.assertEqual(server.format_reset_time(iso_after(24 * 3600)), "1d 00h")
+            self.assertEqual(server.format_reset_time(iso_after(6 * 86400 + 23 * 3600)), "6d 23h")
+
+        # 2. Tier summary invariant (pro_total + free_count == total) & zero legacy tier leakage
+        mixed_accounts = {
+            "active_email": "u1@gmail.com",
+            "accounts": {
+                "u1@gmail.com": {
+                    "email": "u1@gmail.com",
+                    "has_5h": True,
+                    "is_ultra": True,
+                    "paid_tier_id": "g1-ultra-tier",
+                    "claude_version": "5.5",
+                    "claude_models": ["claude-opus-5-5-high"],
+                    "gemini": {"quota_5h": 0.9, "quota_weekly": 0.9, "reset_time_5h": iso_after(45240)},
+                    "claude": {"quota_5h": 1.0, "quota_weekly": 1.0, "reset_time_5h": iso_after(3599)},
+                },
+                "stu_legacy@gmail.com": {
+                    "email": "stu_legacy@gmail.com",
+                    "tier_override": "STUDENT_PRO",
+                    "has_5h": True,
+                    "claude_version": "5.5",
+                    "claude_models": ["claude-opus-5-5-high"],
+                    "gemini": {"quota_5h": 0.8, "quota_weekly": 0.8},
+                    "claude": {"quota_5h": 0.8, "quota_weekly": 0.8},
+                },
+                "free_hdy@gmail.com": {
+                    "email": "free_hdy@gmail.com",
+                    "tier": "FREE_PRO",
+                    "claude_disabled": True,
+                    "hdy_only": True,
+                    "has_5h": True,
+                    "gemini": {"quota_5h": 0.7, "quota_weekly": 0.7},
+                    "claude": {"quota_5h": 0.0, "quota_weekly": 0.0},
+                },
+            },
+        }
+        pro_total, ultra_count, free_count, active_tier, active_disp = server._summarize_account_tiers(
+            mixed_accounts["accounts"], mixed_accounts["active_email"]
+        )
+        self.assertEqual(pro_total, 2)
+        self.assertEqual(ultra_count, 1)
+        self.assertEqual(free_count, 1)
+        self.assertEqual(pro_total + free_count, 3)
+        self.assertEqual(active_tier, "PRO")
+        self.assertEqual(active_disp, "20x ULTRA")
+
+        with patch.object(server.ENGINE, "load_accounts", return_value=mixed_accounts):
+            html = server.render_dashboard_html()
+        for legacy in ("仅 HDY", "仅 HYD", "学生 PRO", "付费 PRO", "免费 PRO"):
+            self.assertNotIn(legacy, html)
+        self.assertIn("无 Claude", html)
+        self.assertIn(">5H<", html)
+        self.assertIn(">W<", html)
 
 
 if __name__ == "__main__":

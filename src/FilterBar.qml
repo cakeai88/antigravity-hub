@@ -4,7 +4,15 @@ import QtQuick.Layouts 1.15
 
 Item {
     id: filterBar
-    height: 40
+    height: 30
+
+    // Modal guard & dismissal for Main.qml
+    readonly property bool isModalOpen: (statusCombo.popup && statusCombo.popup.visible) ||
+                                        (tierCombo.popup && tierCombo.popup.visible)
+    function closeModals() {
+        if (statusCombo.popup && statusCombo.popup.visible) statusCombo.popup.close();
+        if (tierCombo.popup && tierCombo.popup.visible) tierCombo.popup.close();
+    }
 
     // Public API for external shortcut focus & clearing
     function focusSearch() {
@@ -24,31 +32,32 @@ Item {
         }
     }
 
-    property int selectionCount: 0
-    signal batchExportRequested()
-    signal batchDeleteRequested()
-    signal clearSelectionRequested()
+    function normalizeTierFilter(rawTier) {
+        if (!rawTier) return "";
+        if (rawTier === "ULTRA" || rawTier === "20x_ultra") return "20x_ultra";
+        if (rawTier === "PAID_PRO" || rawTier === "STUDENT_PRO" || rawTier === "PRO") return "PRO";
+        if (rawTier === "FREE_PRO" || rawTier === "FREE") return "FREE";
+        return rawTier;
+    }
 
     RowLayout {
         anchors.fill: parent
-        spacing: 5
+        spacing: 6
 
         // -------------------------------------------------------------
-        // 1. 实时搜索输入框 (支持快捷键 / 聚焦，紧凑自适应宽度)
+        // 1. Live Search Input (30px high, / hint & x clear button)
         // -------------------------------------------------------------
         Rectangle {
             id: searchBox
             Layout.fillWidth: true
-            Layout.minimumWidth: 120
-            Layout.preferredWidth: 180
-            Layout.maximumWidth: 260
+            Layout.minimumWidth: 200
             Layout.preferredHeight: 30
             radius: 0
-            color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26"
-            border.width: searchInput.activeFocus ? 1.5 : 1
+            color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162620"
+            border.width: 1
             border.color: searchInput.activeFocus ?
-                          ((theme && theme.accent) ? theme.accent : "#7daea3") :
-                          ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#3dffffff")
+                          ((theme && theme.focusRing) ? theme.focusRing : ((theme && theme.accent) ? theme.accent : "#34D399")) :
+                          ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38ECF2EE")
 
             Behavior on border.color { ColorAnimation { duration: 150 } }
 
@@ -58,11 +67,10 @@ Item {
                 anchors.rightMargin: 6
                 spacing: 6
 
-                // 搜索矢量图标
                 AppIcon {
                     name: "search"
                     size: 14
-                    tint: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#CBD5E1"
+                    tint: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
                 }
 
                 TextInput {
@@ -73,16 +81,15 @@ Item {
                     font.family: theme.uiFont
                     font.pixelSize: 12
                     renderType: Text.NativeRendering
-                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
+                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
                     selectByMouse: true
                     clip: true
 
-                    // Placeholder Text
                     Text {
                         anchors.fill: parent
                         verticalAlignment: Text.AlignVCenter
                         text: qsTr("Search accounts...")
-                        color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#CBD5E1"
+                        color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
                         font.family: theme.uiFont
                         font.pixelSize: 12
                         renderType: Text.NativeRendering
@@ -92,15 +99,9 @@ Item {
                     onTextChanged: {
                         if (proxyModel) proxyModel.filterText = text;
                     }
-
-                    Keys.onEscapePressed: {
-                        searchInput.text = "";
-                        if (proxyModel) proxyModel.filterText = "";
-                        searchInput.focus = false;
-                    }
                 }
 
-                // 清空搜索按钮
+                // Clear Search Button
                 Rectangle {
                     id: btnClear
                     visible: searchInput.text.length > 0
@@ -108,13 +109,13 @@ Item {
                     height: 16
                     radius: 0
                     color: clearMouse.containsMouse ?
-                           ((theme && theme.surface3) ? theme.surface3 : "#3c3836") : "transparent"
+                           ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") : "transparent"
 
                     AppIcon {
                         anchors.centerIn: parent
                         name: "close"
                         size: 11
-                        tint: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#CBD5E1"
+                        tint: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
                     }
 
                     MouseArea {
@@ -129,14 +130,14 @@ Item {
                     }
                 }
 
-                // 快捷键提示徽章 '/'
+                // Shortcut Hint Badge '/'
                 Rectangle {
                     visible: !searchInput.activeFocus && searchInput.text.length === 0
                     width: 16
                     height: 16
                     radius: 0
-                    color: (theme && theme.surface3) ? theme.surface3 : "#3c3836"
-                    border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1fffffff"
+                    color: (theme && theme.surface3) ? theme.surface3 : "#1C2E27"
+                    border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1aECF2EE"
                     border.width: 1
 
                     Text {
@@ -146,30 +147,33 @@ Item {
                         font.pixelSize: 11
                         font.weight: Font.DemiBold
                         renderType: Text.NativeRendering
-                        color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#CBD5E1"
+                        color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
                     }
                 }
             }
         }
 
         // -------------------------------------------------------------
-        // 2. 状态筛选下拉菜单 (全部 / 可用 / 充足 / 告急 / 枯竭)
+        // 2. Status Filter Dropdown (138px x 30px)
         // -------------------------------------------------------------
         ComboBox {
             id: statusCombo
-            Layout.preferredWidth: 112
-            Layout.preferredHeight: 28
+            objectName: "statusCombo"
+            Layout.preferredWidth: 138
+            Layout.preferredHeight: 30
+            activeFocusOnTab: true
             textRole: "label"
             valueRole: "key"
             property string activeKey: proxyModel ? proxyModel.statusTab : "all"
             property bool isFiltered: activeKey !== "all"
 
             model: [
-                { key: "all", label: qsTr("Status: All"), dot: (theme && theme.accent) ? theme.accent : "#7daea3" },
-                { key: "usable", label: qsTr("Status: Usable"), dot: (theme && theme.accent) ? theme.accent : "#7daea3" },
-                { key: "plentiful", label: qsTr("Status: Plentiful"), dot: (theme && theme.goodText) ? theme.goodText : "#5fc97f" },
-                { key: "warning", label: qsTr("Status: Warning"), dot: (theme && theme.warningText) ? theme.warningText : "#ffc27a" },
-                { key: "exhausted", label: qsTr("Status: Exhausted"), dot: (theme && theme.dangerText) ? theme.dangerText : "#ff5f4a" }
+                { key: "all", label: qsTr("Status: All"), dot: (theme && theme.accent) ? theme.accent : "#34D399" },
+                { key: "usable", label: qsTr("Status: Usable"), dot: (theme && theme.accent) ? theme.accent : "#34D399" },
+                { key: "plentiful", label: qsTr("Status: Plentiful"), dot: (theme && theme.goodText) ? theme.goodText : "#6EE7B7" },
+                { key: "warning", label: qsTr("Status: Warning"), dot: (theme && theme.warningText) ? theme.warningText : "#FCD34D" },
+                { key: "exhausted", label: qsTr("Status: Exhausted"), dot: (theme && theme.dangerText) ? theme.dangerText : "#FCA5A5" },
+                { key: "blocked", label: qsTr("Status: Blocked"), dot: (theme && theme.danger) ? theme.danger : "#F87171" }
             ]
 
             currentIndex: {
@@ -191,21 +195,23 @@ Item {
                 text: "▼"
                 font.pixelSize: 8
                 color: statusCombo.isFiltered ?
-                       ((theme && theme.accentText) ? theme.accentText : "#FFFFFF") :
-                       ((theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#9CA3AF")
+                       ((theme && theme.accentText) ? theme.accentText : "#ECF2EE") :
+                       ((theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4")
             }
 
             background: Rectangle {
                 color: statusCombo.isFiltered ?
-                       ((theme && theme.surface3) ? theme.surface3 : "#3c3836") :
+                       ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
                        (statusCombo.hovered ?
-                           ((theme && theme.surface3) ? theme.surface3 : "#2a2b36") :
-                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26"))
+                           ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
+                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162620"))
                 radius: 0
                 border.width: 1
-                border.color: (statusCombo.isFiltered || statusCombo.popup.visible || statusCombo.hovered) ?
-                              ((theme && theme.accent) ? theme.accent : "#7daea3") :
-                              ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#3dffffff")
+                border.color: statusCombo.activeFocus ?
+                              ((theme && theme.focusRing) ? theme.focusRing : "#34D399") :
+                              ((statusCombo.isFiltered || statusCombo.popup.visible || statusCombo.hovered) ?
+                                  ((theme && theme.accent) ? theme.accent : "#34D399") :
+                                  ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38ECF2EE"))
             }
 
             contentItem: Text {
@@ -219,12 +225,12 @@ Item {
                 elide: Text.ElideRight
                 verticalAlignment: Text.AlignVCenter
                 color: statusCombo.isFiltered ?
-                       ((theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#FFFFFF")) :
-                       ((theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : "#CBD5E1")
+                       ((theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#ECF2EE")) :
+                       ((theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : "#DCE7E1")
             }
 
             delegate: ItemDelegate {
-                width: statusCombo.width
+                width: statusCombo.popup.width - 4
                 height: 28
                 highlighted: statusCombo.highlightedIndex === index
                 contentItem: RowLayout {
@@ -243,26 +249,21 @@ Item {
                         font.bold: statusCombo.currentIndex === index
                         renderType: Text.NativeRendering
                         verticalAlignment: Text.AlignVCenter
-                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
+                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
                     }
                 }
                 background: Rectangle {
                     color: highlighted ?
-                           ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#264f78") :
-                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26")
+                           ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#1A332B") :
+                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162620")
                     radius: 0
-                }
-                onClicked: {
-                    statusCombo.currentIndex = index;
-                    statusCombo.activated(index);
-                    statusCombo.popup.close();
                 }
             }
 
             popup: Popup {
                 y: statusCombo.height + 2
-                width: statusCombo.width
-                implicitHeight: Math.min(200, contentItem.contentHeight + 4)
+                width: Math.max(statusCombo.width, 144)
+                implicitHeight: Math.min(220, contentItem.contentHeight + 4)
                 padding: 2
                 contentItem: ListView {
                     clip: true
@@ -273,8 +274,8 @@ Item {
                     boundsBehavior: Flickable.StopAtBounds
                 }
                 background: Rectangle {
-                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26"
-                    border.color: (theme && theme.accent) ? theme.accent : "#7daea3"
+                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162620"
+                    border.color: (theme && theme.accent) ? theme.accent : "#34D399"
                     border.width: 1
                     radius: 0
                 }
@@ -282,23 +283,24 @@ Item {
         }
 
         // -------------------------------------------------------------
-        // 2.5. 账号类别筛选下拉菜单 (全部 / 付费 PRO / 学生 PRO / 免费 PRO / FREE)
+        // 3. Simplified Tier Filter Dropdown (132px x 30px: ALL / 20x_ultra / PRO / FREE)
         // -------------------------------------------------------------
         ComboBox {
             id: tierCombo
-            Layout.preferredWidth: 116
-            Layout.preferredHeight: 28
+            objectName: "tierCombo"
+            Layout.preferredWidth: 132
+            Layout.preferredHeight: 30
+            activeFocusOnTab: true
             textRole: "label"
             valueRole: "key"
-            property string activeTierKey: proxyModel ? proxyModel.tierFilter : ""
+            property string activeTierKey: filterBar.normalizeTierFilter(proxyModel ? proxyModel.tierFilter : "")
             property bool isFiltered: activeTierKey.length > 0
 
             model: [
-                { key: "", label: qsTr("Tier: All"), color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#9CA3AF", textCol: (theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : "#CBD5E1" },
-                { key: "PAID_PRO", label: qsTr("Tier: Paid Pro"), color: (theme && theme.mode === "light") ? "#D97706" : "#F59E0B", textCol: (theme && theme.mode === "light") ? "#B45309" : "#FBBF24" },
-                { key: "STUDENT_PRO", label: qsTr("Tier: Student Pro"), color: (theme && theme.mode === "light") ? "#D97706" : "#F59E0B", textCol: (theme && theme.mode === "light") ? "#B45309" : "#FBBF24" },
-                { key: "FREE_PRO", label: qsTr("Tier: Free Pro"), color: (theme && theme.mode === "light") ? "#0284C7" : "#22D3EE", textCol: (theme && theme.mode === "light") ? "#0369A1" : "#67E8F9" },
-                { key: "FREE", label: qsTr("Tier: Free"), color: (theme && theme.mode === "light") ? "#6B7280" : "#9CA3AF", textCol: (theme && theme.mode === "light") ? "#4B5563" : "#D1D5DB" }
+                { key: "", label: qsTr("Tier: All"), color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4", textCol: (theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : "#DCE7E1" },
+                { key: "20x_ultra", label: qsTr("20x ULTRA"), color: (theme && theme.mode === "light") ? "#B45309" : "#FDE68A", textCol: (theme && theme.mode === "light") ? "#78350F" : "#FDE68A" },
+                { key: "PRO", label: qsTr("PRO"), color: (theme && theme.mode === "light") ? "#D97706" : "#FCD34D", textCol: (theme && theme.mode === "light") ? "#92400E" : "#FCD34D" },
+                { key: "FREE", label: qsTr("FREE"), color: (theme && theme.mode === "light") ? "#64748B" : "#CBD5E1", textCol: (theme && theme.mode === "light") ? "#334155" : "#CBD5E1" }
             ]
 
             currentIndex: {
@@ -322,22 +324,24 @@ Item {
                 text: "▼"
                 font.pixelSize: 8
                 color: tierCombo.isFiltered ? tierCombo.curItem.textCol :
-                       ((theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#9CA3AF")
+                       ((theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4")
             }
 
             background: Rectangle {
                 color: tierCombo.isFiltered ?
                        Qt.alpha(tierCombo.curItem.color, 0.20) :
                        (tierCombo.hovered ?
-                           ((theme && theme.surface3) ? theme.surface3 : "#2a2b36") :
-                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26"))
+                           ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
+                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162620"))
                 radius: 0
                 border.width: 1
-                border.color: tierCombo.isFiltered ?
-                              tierCombo.curItem.color :
-                              ((tierCombo.popup.visible || tierCombo.hovered) ?
-                                  ((theme && theme.accent) ? theme.accent : "#7daea3") :
-                                  ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#3dffffff"))
+                border.color: tierCombo.activeFocus ?
+                              ((theme && theme.focusRing) ? theme.focusRing : "#34D399") :
+                              (tierCombo.isFiltered ?
+                                  tierCombo.curItem.color :
+                                  ((tierCombo.popup.visible || tierCombo.hovered) ?
+                                      ((theme && theme.accent) ? theme.accent : "#34D399") :
+                                      ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38ECF2EE")))
             }
 
             contentItem: Text {
@@ -351,11 +355,11 @@ Item {
                 elide: Text.ElideRight
                 verticalAlignment: Text.AlignVCenter
                 color: tierCombo.isFiltered ? tierCombo.curItem.textCol :
-                       ((theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : "#CBD5E1")
+                       ((theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : "#DCE7E1")
             }
 
             delegate: ItemDelegate {
-                width: tierCombo.width
+                width: tierCombo.popup.width - 4
                 height: 28
                 highlighted: tierCombo.highlightedIndex === index
                 contentItem: RowLayout {
@@ -374,25 +378,20 @@ Item {
                         font.weight: tierCombo.currentIndex === index ? Font.Bold : Font.DemiBold
                         renderType: Text.NativeRendering
                         verticalAlignment: Text.AlignVCenter
-                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
+                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
                     }
                 }
                 background: Rectangle {
                     color: highlighted ?
-                           ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#264f78") :
-                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26")
+                           ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#1A332B") :
+                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162620")
                     radius: 0
-                }
-                onClicked: {
-                    tierCombo.currentIndex = index;
-                    tierCombo.activated(index);
-                    tierCombo.popup.close();
                 }
             }
 
             popup: Popup {
                 y: tierCombo.height + 2
-                width: tierCombo.width
+                width: Math.max(tierCombo.width, 136)
                 implicitHeight: Math.min(200, contentItem.contentHeight + 4)
                 padding: 2
                 contentItem: ListView {
@@ -404,50 +403,79 @@ Item {
                     boundsBehavior: Flickable.StopAtBounds
                 }
                 background: Rectangle {
-                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26"
-                    border.color: (theme && theme.accent) ? theme.accent : "#7daea3"
+                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162620"
+                    border.color: (theme && theme.accent) ? theme.accent : "#34D399"
                     border.width: 1
                     radius: 0
                 }
             }
         }
 
-        // 弹性占位空间
-        Item {
-            Layout.fillWidth: true
-        }
-
         // -------------------------------------------------------------
-        // 3. 动态过滤数量徽章 (filteredCount / totalCount)
+        // 4. Pool Readiness & Filtered Count Pill (G:X C:Y · shown/total)
         // -------------------------------------------------------------
         Rectangle {
-            implicitWidth: counterText.implicitWidth + 10
-            Layout.preferredHeight: 28
+            id: poolCountPill
+            objectName: "poolCountPill"
+            implicitWidth: counterText.implicitWidth + 14
+            Layout.preferredHeight: 30
             radius: 0
-            color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26"
+            color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162620"
             border.width: 1
-            border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#14ffffff"
+            border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1aECF2EE"
+
+            readonly property int gReady: (accountModel && typeof accountModel.geminiReadyCount !== "undefined") ? accountModel.geminiReadyCount : 0
+            readonly property int cReady: (accountModel && typeof accountModel.claudeReadyCount !== "undefined") ? accountModel.claudeReadyCount : 0
+            readonly property int shownCount: proxyModel ? proxyModel.filteredCount : 0
+            readonly property int allCount: proxyModel ? proxyModel.totalCount : 0
 
             RowLayout {
                 id: counterText
                 anchors.centerIn: parent
-                spacing: 2
+                spacing: 4
 
                 Text {
-                    text: proxyModel ? proxyModel.filteredCount : 0
+                    text: "G:" + poolCountPill.gReady
                     font.family: theme.monoFont
                     font.pixelSize: 11
                     font.weight: Font.DemiBold
                     renderType: Text.NativeRendering
-                    color: (theme && theme.accent) ? theme.accent : "#7daea3"
+                    color: (theme && theme.goodText) ? theme.goodText : "#6EE7B7"
                 }
                 Text {
-                    text: " / " + (proxyModel ? proxyModel.totalCount : 0)
+                    text: "C:" + poolCountPill.cReady
+                    font.family: theme.monoFont
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                    renderType: Text.NativeRendering
+                    color: (theme && theme.accentText) ? theme.accentText : "#34D399"
+                }
+                Text {
+                    text: "·"
                     font.family: theme.monoFont
                     font.pixelSize: 11
                     renderType: Text.NativeRendering
-                    color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#9CA3AF"
+                    color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
                 }
+                Text {
+                    text: poolCountPill.shownCount + "/" + poolCountPill.allCount
+                    font.family: theme.monoFont
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                    renderType: Text.NativeRendering
+                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                }
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                ToolTip.visible: containsMouse
+                ToolTip.text: qsTr("Gemini ready %1 / Claude ready %2 · Showing %3 of %4")
+                              .arg(poolCountPill.gReady)
+                              .arg(poolCountPill.cReady)
+                              .arg(poolCountPill.shownCount)
+                              .arg(poolCountPill.allCount)
             }
         }
     }

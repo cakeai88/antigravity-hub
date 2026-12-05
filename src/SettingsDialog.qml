@@ -14,7 +14,8 @@ Dialog {
     dim: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     anchors.centerIn: Overlay.overlay
-    width: 440
+    width: Math.min(Overlay.overlay ? Overlay.overlay.width - 40 : 460, 460)
+    height: Math.min(implicitHeight, Overlay.overlay ? Overlay.overlay.height - 48 : 640)
     padding: 0
     topPadding: 0
     bottomPadding: 0
@@ -29,23 +30,50 @@ Dialog {
     property bool initialMasked: false
     property bool savedApplied: false
 
-    background: Rectangle {
-        color: (theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#13141c"
-        radius: 0
-        border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#14ffffff"
-        border.width: 1
+    readonly property color focusColor: (theme && theme.focusRing) ? theme.focusRing :
+                                        ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399")
 
-        Rectangle {
-            anchors.fill: parent
-            radius: 0
-            color: "transparent"
-            border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#0affffff"
-            border.width: 1
+    function normalizeRotationMode(rawMode) {
+        var m = (rawMode || "gemini").toLowerCase();
+        if (m === "paid_pro" || m === "paid_pro_only" || m === "all_pro" || m === "all_pro_only" || m === "pro") {
+            return "pro_only";
         }
+        if (m === "claude" || m === "claude_only" || m === "opus_55_only") {
+            return "opus_55";
+        }
+        if (m === "ultra" || m === "20x_ultra") {
+            return "ultra_only";
+        }
+        if (m === "free") {
+            return "free_only";
+        }
+        return m;
+    }
+
+    function anyComboPopupOpen() {
+        return (rotationModeCombo.popup && rotationModeCombo.popup.visible) ||
+               (strategyCombo.popup && strategyCombo.popup.visible) ||
+               (themeModeCombo.popup && themeModeCombo.popup.visible) ||
+               (languageCombo.popup && languageCombo.popup.visible);
+    }
+
+    function closeOpenComboPopup() {
+        if (rotationModeCombo.popup && rotationModeCombo.popup.visible) { rotationModeCombo.popup.close(); return true; }
+        if (strategyCombo.popup && strategyCombo.popup.visible) { strategyCombo.popup.close(); return true; }
+        if (themeModeCombo.popup && themeModeCombo.popup.visible) { themeModeCombo.popup.close(); return true; }
+        if (languageCombo.popup && languageCombo.popup.visible) { languageCombo.popup.close(); return true; }
+        return false;
+    }
+
+    background: Rectangle {
+        color: (theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#162620"
+        radius: 0
+        border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AECF2EE"
+        border.width: 1
     }
 
     Overlay.modal: Rectangle {
-        color: "#a6000000"
+        color: "#94060C0A"
         Behavior on opacity { NumberAnimation { duration: 150 } }
     }
 
@@ -55,6 +83,7 @@ Dialog {
     }
 
     onClosed: {
+        closeOpenComboPopup();
         if (!savedApplied) {
             if (theme) theme.setThemeMode(initialThemeMode);
             if (translator) translator.setLanguage(initialLang);
@@ -75,57 +104,89 @@ Dialog {
         }
     }
 
+    Shortcut {
+        sequence: "Ctrl+S"
+        enabled: root.visible
+        context: Qt.ApplicationShortcut
+        onActivated: root.saveAndApply()
+    }
+
     function loadCurrentSettings() {
         var s = (backend && backend.settings) ? backend.settings : {};
 
-        // 1. Rotation Strategy
-        var strat = s.rotation_strategy || (backend ? backend.rotationMode : "highest-quota");
+        // 1. Auto-Rotation Mode (6 canonical modes)
+        var rawMode = s.rotation_mode || (backend ? backend.rotationMode : "gemini");
+        var normMode = normalizeRotationMode(rawMode);
+        var modeMatched = false;
+        for (var m = 0; m < rotationModeCombo.model.length; ++m) {
+            if (rotationModeCombo.model[m].value === normMode) {
+                rotationModeCombo.currentIndex = m;
+                modeMatched = true;
+                break;
+            }
+        }
+        if (!modeMatched) rotationModeCombo.currentIndex = 0;
+
+        // 2. Rotation Strategy (never fall back to backend.rotationMode)
+        var strat = s.rotation_strategy || "highest-quota";
+        var stratMatched = false;
         for (var i = 0; i < strategyCombo.model.length; ++i) {
             if (strategyCombo.model[i].value === strat) {
                 strategyCombo.currentIndex = i;
+                stratMatched = true;
                 break;
             }
         }
+        if (!stratMatched) strategyCombo.currentIndex = 0;
 
-        // 2. Thresholds
+        // 3. Thresholds (0.00 minimum floor invariant)
         geminiSlider.value = (s.gemini_threshold !== undefined) ? Number(s.gemini_threshold) : 0.00;
         claudeSlider.value = (s.claude_threshold !== undefined) ? Number(s.claude_threshold) : 0.00;
 
-        // 3. Switches
+        // 4. Switches
         prewarmSwitch.checked = (s.hourly_warmup !== undefined) ? s.hourly_warmup : true;
         notificationSwitch.checked = (s.notifications_enabled !== undefined) ? s.notifications_enabled : true;
 
-        // 4. Language
-        var curLang = (translator && translator.overrideLanguage && translator.overrideLanguage !== "") ?
-                      translator.overrideLanguage :
-                      ((s.language && s.language !== "") ? s.language : "system");
+        // 5. Language (prefer persisted backend setting over transient Cancel override)
+        var curLang = (s.language && s.language !== "") ? s.language :
+                      ((translator && translator.overrideLanguage && translator.overrideLanguage !== "") ?
+                       translator.overrideLanguage : "system");
         initialLang = curLang;
+        var langMatched = false;
         for (var j = 0; j < languageCombo.model.length; ++j) {
             if (languageCombo.model[j].value === curLang) {
                 languageCombo.currentIndex = j;
+                langMatched = true;
                 break;
             }
         }
+        if (!langMatched) languageCombo.currentIndex = 0;
 
-        // 5. Theme Mode
+        // 6. Theme Mode
         var thMode = (theme && theme.themeMode && theme.themeMode !== "") ?
                      theme.themeMode :
                      (backend ? backend.themeMode : (s.theme_mode || "system"));
         initialThemeMode = thMode;
+        var themeMatched = false;
         for (var k = 0; k < themeModeCombo.model.length; ++k) {
             if (themeModeCombo.model[k].value === thMode) {
                 themeModeCombo.currentIndex = k;
+                themeMatched = true;
                 break;
             }
         }
+        if (!themeMatched) themeModeCombo.currentIndex = 0;
 
-        // 6. Account Mask
+        // 7. Account Mask
         initialMasked = (backend ? Boolean(backend.masked) : Boolean(s.account_mask || false));
         maskSwitch.checked = initialMasked;
     }
 
     function saveAndApply() {
+        closeOpenComboPopup();
         savedApplied = true;
+        var selectedRotMode = (rotationModeCombo.currentIndex >= 0 && rotationModeCombo.currentIndex < rotationModeCombo.model.length) ?
+                              rotationModeCombo.model[rotationModeCombo.currentIndex].value : "gemini";
         var selectedStrat = (strategyCombo.currentIndex >= 0 && strategyCombo.currentIndex < strategyCombo.model.length) ?
                             strategyCombo.model[strategyCombo.currentIndex].value : "highest-quota";
         var selectedTheme = (themeModeCombo.currentIndex >= 0 && themeModeCombo.currentIndex < themeModeCombo.model.length) ?
@@ -139,6 +200,7 @@ Dialog {
         var claudeThresh = Number(claudeSlider.value.toFixed(2));
 
         var payload = {
+            "mode": selectedRotMode,
             "rotation_strategy": selectedStrat,
             "gemini_threshold": gemThresh,
             "claude_threshold": claudeThresh,
@@ -159,10 +221,13 @@ Dialog {
             translator.setLanguage(selectedLang);
         }
 
-        // 3. Immediately apply Mask live
+        // 3. Immediately apply Mask, Rotation Mode & Persist
         if (backend) {
             backend.setMasked(isMasked);
             backend.setThemeMode(selectedTheme);
+            if (typeof backend.setRotationMode === "function") {
+                backend.setRotationMode(selectedRotMode);
+            }
             backend.saveSettings(payload);
         }
 
@@ -172,6 +237,24 @@ Dialog {
 
     contentItem: ColumnLayout {
         spacing: 0
+
+        Keys.onEscapePressed: function(event) {
+            if (root.closeOpenComboPopup()) {
+                event.accepted = true;
+            }
+        }
+        Keys.onReturnPressed: function(event) {
+            if (!root.anyComboPopupOpen()) {
+                event.accepted = true;
+                root.saveAndApply();
+            }
+        }
+        Keys.onEnterPressed: function(event) {
+            if (!root.anyComboPopupOpen()) {
+                event.accepted = true;
+                root.saveAndApply();
+            }
+        }
 
         // Dialog Header
         Item {
@@ -187,7 +270,7 @@ Dialog {
                     text: qsTr("Preferences")
                     font.pixelSize: 15
                     font.weight: Font.DemiBold
-                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
+                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
                     Layout.fillWidth: true
                 }
 
@@ -195,14 +278,17 @@ Dialog {
                     Layout.preferredWidth: 28
                     Layout.preferredHeight: 28
                     flat: true
+                    focusPolicy: Qt.StrongFocus
                     background: Rectangle {
-                        color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#14ffffff") : "transparent"
+                        color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") : "transparent"
                         radius: 0
+                        border.width: 1
+                        border.color: parent.visualFocus ? root.focusColor : "transparent"
                     }
                     contentItem: AppIcon {
                         name: "close"
                         size: 13
-                        tint: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#CBD5E1"
+                        tint: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
                     }
                     onClicked: root.close()
                 }
@@ -212,7 +298,7 @@ Dialog {
                 anchors.bottom: parent.bottom
                 width: parent.width
                 height: 1
-                color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#14ffffff"
+                color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE"
                 radius: 0
             }
         }
@@ -221,8 +307,8 @@ Dialog {
         ScrollView {
             id: formScrollView
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(580, Math.max(240, (Overlay.overlay ? Overlay.overlay.height : 800) - 130))
-            Layout.maximumHeight: 600
+            Layout.fillHeight: true
+            Layout.preferredHeight: Math.min(540, formLayout.implicitHeight)
             contentWidth: availableWidth
             clip: true
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -235,7 +321,7 @@ Dialog {
                     implicitWidth: 5
                     radius: 0
                     visible: settingsScrollBar.size < 0.999
-                    color: (theme && theme.trackBg && theme.trackBg.charAt(0) === '#') ? theme.trackBg : "#29ffffff"
+                    color: (theme && theme.trackBg && theme.trackBg.charAt(0) === '#') ? theme.trackBg : "#24ECF2EE"
                 }
                 background: Item {}
             }
@@ -252,615 +338,720 @@ Dialog {
                     anchors.rightMargin: 18
                     spacing: 12
 
-                Item { Layout.preferredHeight: 4 }
+                    Item { Layout.preferredHeight: 4 }
 
-                // 1. Rotation Strategy
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 4
-
-                    Text {
-                        text: qsTr("Auto-Rotation Strategy")
-                        font.pixelSize: 12
-                        font.weight: Font.Medium
-                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
-                    }
-
-                    ComboBox {
-                        id: strategyCombo
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 34
-                        textRole: "text"
-                        valueRole: "value"
-                        model: [
-                            { text: qsTr("Highest Quota First"), value: "highest-quota" },
-                            { text: qsTr("Round-Robin"), value: "round-robin" },
-                            { text: qsTr("Least-Used"), value: "least-used" },
-                            { text: qsTr("Sticky Current"), value: "sticky" }
-                        ]
-
-                        indicator: Text {
-                            x: strategyCombo.width - width - 10
-                            y: strategyCombo.topPadding + (strategyCombo.availableHeight - height) / 2
-                            text: "▼"
-                            font.pixelSize: 8
-                            color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#888888"
-                        }
-
-                        background: Rectangle {
-                            color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26"
-                            radius: 0
-                            border.color: parent.activeFocus ?
-                                          ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8bcbb1") :
-                                          ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#14ffffff")
-                            border.width: 1
-                        }
-
-                        contentItem: Text {
-                            leftPadding: 10
-                            rightPadding: 24
-                            text: strategyCombo.displayText
-                            font.pixelSize: 12
-                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
-                            verticalAlignment: Text.AlignVCenter
-                            elide: Text.ElideRight
-                        }
-
-                        delegate: ItemDelegate {
-                            width: strategyCombo.width
-                            height: 32
-                            highlighted: strategyCombo.highlightedIndex === index
-                            contentItem: Text {
-                                text: modelData.text
-                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
-                                font.pixelSize: 12
-                                verticalAlignment: Text.AlignVCenter
-                                leftPadding: 8
-                            }
-                            background: Rectangle {
-                                color: highlighted ? ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#264f78") :
-                                       ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26")
-                                radius: 0
-                            }
-                            onClicked: {
-                                strategyCombo.currentIndex = index;
-                                strategyCombo.activated(index);
-                                strategyCombo.popup.close();
-                            }
-                        }
-
-                        popup: Popup {
-                            y: strategyCombo.height + 2
-                            width: strategyCombo.width
-                            implicitHeight: Math.min(180, contentItem.contentHeight + 4)
-                            padding: 2
-                            contentItem: ListView {
-                                clip: true
-                                implicitHeight: contentHeight
-                                model: strategyCombo.delegateModel
-                                currentIndex: strategyCombo.highlightedIndex
-                                highlightMoveDuration: 0
-                                boundsBehavior: Flickable.StopAtBounds
-                            }
-                            background: Rectangle {
-                                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26"
-                                border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#14ffffff"
-                                border.width: 1
-                                radius: 0
-                            }
-                        }
-                    }
-                }
-
-                // 2. Gemini Threshold
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 4
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Text {
-                            text: qsTr("Gemini Depletion Threshold")
-                            font.pixelSize: 12
-                            font.weight: Font.Medium
-                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
-                            Layout.fillWidth: true
-                        }
-                        Rectangle {
-                            Layout.preferredWidth: 46
-                            Layout.preferredHeight: 22
-                            radius: 0
-                            color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26"
-                            border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#14ffffff"
-                            border.width: 1
-                            Text {
-                                anchors.centerIn: parent
-                                text: Math.round(geminiSlider.value * 100) + "%"
-                                font.pixelSize: 11
-                                font.family: (theme && theme.monoFont) ? theme.monoFont : "monospace"
-                                font.weight: Font.DemiBold
-                                color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8bcbb1"
-                            }
-                        }
-                    }
-
-                    Slider {
-                        id: geminiSlider
-                        objectName: "geminiSlider"
-                        Layout.fillWidth: true
-                        from: 0.00
-                        to: 0.50
-                        stepSize: 0.01
-                        value: 0.00
-
-                        background: Rectangle {
-                            x: geminiSlider.leftPadding
-                            y: geminiSlider.topPadding + geminiSlider.availableHeight / 2 - height / 2
-                            width: geminiSlider.availableWidth
-                            height: 4
-                            radius: 0
-                            color: (theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#24283b"
-
-                            Rectangle {
-                                width: geminiSlider.visualPosition * parent.width
-                                height: parent.height
-                                radius: 0
-                                color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8bcbb1"
-                            }
-                        }
-
-                        handle: Rectangle {
-                            x: geminiSlider.leftPadding + geminiSlider.visualPosition * (geminiSlider.availableWidth - width)
-                            y: geminiSlider.topPadding + geminiSlider.availableHeight / 2 - height / 2
-                            width: 14
-                            height: 14
-                            radius: 0
-                            color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8bcbb1"
-                            border.color: (theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#13141c"
-                            border.width: 1
-                        }
-                    }
-                }
-
-                // 3. Claude Threshold
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 4
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Text {
-                            text: qsTr("Claude Depletion Threshold")
-                            font.pixelSize: 12
-                            font.weight: Font.Medium
-                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
-                            Layout.fillWidth: true
-                        }
-                        Rectangle {
-                            Layout.preferredWidth: 46
-                            Layout.preferredHeight: 22
-                            radius: 0
-                            color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26"
-                            border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#14ffffff"
-                            border.width: 1
-                            Text {
-                                anchors.centerIn: parent
-                                text: Math.round(claudeSlider.value * 100) + "%"
-                                font.pixelSize: 11
-                                font.family: (theme && theme.monoFont) ? theme.monoFont : "monospace"
-                                font.weight: Font.DemiBold
-                                color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8bcbb1"
-                            }
-                        }
-                    }
-
-                    Slider {
-                        id: claudeSlider
-                        objectName: "claudeSlider"
-                        Layout.fillWidth: true
-                        from: 0.00
-                        to: 0.50
-                        stepSize: 0.01
-                        value: 0.00
-
-                        background: Rectangle {
-                            x: claudeSlider.leftPadding
-                            y: claudeSlider.topPadding + claudeSlider.availableHeight / 2 - height / 2
-                            width: claudeSlider.availableWidth
-                            height: 4
-                            radius: 0
-                            color: (theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#24283b"
-
-                            Rectangle {
-                                width: claudeSlider.visualPosition * parent.width
-                                height: parent.height
-                                radius: 0
-                                color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8bcbb1"
-                            }
-                        }
-
-                        handle: Rectangle {
-                            x: claudeSlider.leftPadding + claudeSlider.visualPosition * (claudeSlider.availableWidth - width)
-                            y: claudeSlider.topPadding + claudeSlider.availableHeight / 2 - height / 2
-                            width: 14
-                            height: 14
-                            radius: 0
-                            color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8bcbb1"
-                            border.color: (theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#13141c"
-                            border.width: 1
-                        }
-                    }
-                }
-
-                // 4. Auto Random Prewarm Switch
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 12
-
+                    // 1. Auto-Rotation Mode (6 simplified modes)
                     ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 2
+                        spacing: 4
+
                         Text {
-                            text: qsTr("Auto Random Prewarm")
+                            text: qsTr("Rotation Mode")
                             font.pixelSize: 12
                             font.weight: Font.Medium
-                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
+                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
                         }
-                        Text {
-                            text: qsTr("Automatically send 1-token staggered warmup to idle PRO accounts to lock 5H countdowns")
-                            font.pixelSize: 11
-                            color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#CBD5E1"
-                            wrapMode: Text.WordWrap
+
+                        ComboBox {
+                            id: rotationModeCombo
                             Layout.fillWidth: true
+                            Layout.preferredHeight: 34
+                            textRole: "text"
+                            valueRole: "value"
+                            model: [
+                                { text: qsTr("All · Gemini"), value: "gemini" },
+                                { text: qsTr("Ultra Only"), value: "ultra_only" },
+                                { text: qsTr("PRO Only"), value: "pro_only" },
+                                { text: qsTr("Claude Only"), value: "opus_55" },
+                                { text: qsTr("FREE Only"), value: "free_only" },
+                                { text: qsTr("Rotation Off"), value: "off" }
+                            ]
+
+                            indicator: Text {
+                                x: rotationModeCombo.width - width - 10
+                                y: rotationModeCombo.topPadding + (rotationModeCombo.availableHeight - height) / 2
+                                text: "▼"
+                                font.pixelSize: 8
+                                color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
+                            }
+
+                            background: Rectangle {
+                                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
+                                radius: 0
+                                border.color: (parent.activeFocus || parent.visualFocus) ? root.focusColor :
+                                              ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE")
+                                border.width: 1
+                            }
+
+                            contentItem: Text {
+                                leftPadding: 10
+                                rightPadding: 24
+                                text: rotationModeCombo.displayText
+                                font.pixelSize: 12
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                            }
+
+                            delegate: ItemDelegate {
+                                width: rotationModeCombo.width
+                                height: 32
+                                highlighted: rotationModeCombo.highlightedIndex === index
+                                contentItem: Text {
+                                    text: modelData.text
+                                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                    font.pixelSize: 12
+                                    verticalAlignment: Text.AlignVCenter
+                                    leftPadding: 8
+                                    elide: Text.ElideRight
+                                }
+                                background: Rectangle {
+                                    color: highlighted ? ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#1A332B") :
+                                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18")
+                                    radius: 0
+                                }
+                                onClicked: {
+                                    rotationModeCombo.currentIndex = index;
+                                    rotationModeCombo.activated(index);
+                                    rotationModeCombo.popup.close();
+                                }
+                            }
+
+                            popup: Popup {
+                                y: rotationModeCombo.height + 2
+                                width: rotationModeCombo.width
+                                implicitHeight: Math.min(200, contentItem.contentHeight + 4)
+                                padding: 2
+                                contentItem: ListView {
+                                    clip: true
+                                    implicitHeight: contentHeight
+                                    model: rotationModeCombo.delegateModel
+                                    currentIndex: rotationModeCombo.highlightedIndex
+                                    highlightMoveDuration: 0
+                                    boundsBehavior: Flickable.StopAtBounds
+                                }
+                                background: Rectangle {
+                                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
+                                    border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE"
+                                    border.width: 1
+                                    radius: 0
+                                }
+                            }
                         }
                     }
 
-                    Switch {
-                        id: prewarmSwitch
-                        objectName: "prewarmSwitch"
-                        Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-                        checked: true
+                    // 2. Rotation Strategy
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
 
-                        indicator: Rectangle {
-                            implicitWidth: 38
-                            implicitHeight: 22
-                            radius: 0
-                            color: prewarmSwitch.checked ?
-                                   ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8bcbb1") :
-                                   ((theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#24283b")
-                            border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#14ffffff"
-                            border.width: 1
+                        Text {
+                            text: qsTr("Auto-Rotation Strategy")
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                        }
 
+                        ComboBox {
+                            id: strategyCombo
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 34
+                            textRole: "text"
+                            valueRole: "value"
+                            model: [
+                                { text: qsTr("Highest Quota First"), value: "highest-quota" },
+                                { text: qsTr("Round-Robin"), value: "round-robin" },
+                                { text: qsTr("Least-Used"), value: "least-used" },
+                                { text: qsTr("Sticky Current"), value: "sticky" }
+                            ]
+
+                            indicator: Text {
+                                x: strategyCombo.width - width - 10
+                                y: strategyCombo.topPadding + (strategyCombo.availableHeight - height) / 2
+                                text: "▼"
+                                font.pixelSize: 8
+                                color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
+                            }
+
+                            background: Rectangle {
+                                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
+                                radius: 0
+                                border.color: (parent.activeFocus || parent.visualFocus) ? root.focusColor :
+                                              ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE")
+                                border.width: 1
+                            }
+
+                            contentItem: Text {
+                                leftPadding: 10
+                                rightPadding: 24
+                                text: strategyCombo.displayText
+                                font.pixelSize: 12
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                            }
+
+                            delegate: ItemDelegate {
+                                width: strategyCombo.width
+                                height: 32
+                                highlighted: strategyCombo.highlightedIndex === index
+                                contentItem: Text {
+                                    text: modelData.text
+                                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                    font.pixelSize: 12
+                                    verticalAlignment: Text.AlignVCenter
+                                    leftPadding: 8
+                                    elide: Text.ElideRight
+                                }
+                                background: Rectangle {
+                                    color: highlighted ? ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#1A332B") :
+                                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18")
+                                    radius: 0
+                                }
+                                onClicked: {
+                                    strategyCombo.currentIndex = index;
+                                    strategyCombo.activated(index);
+                                    strategyCombo.popup.close();
+                                }
+                            }
+
+                            popup: Popup {
+                                y: strategyCombo.height + 2
+                                width: strategyCombo.width
+                                implicitHeight: Math.min(180, contentItem.contentHeight + 4)
+                                padding: 2
+                                contentItem: ListView {
+                                    clip: true
+                                    implicitHeight: contentHeight
+                                    model: strategyCombo.delegateModel
+                                    currentIndex: strategyCombo.highlightedIndex
+                                    highlightMoveDuration: 0
+                                    boundsBehavior: Flickable.StopAtBounds
+                                }
+                                background: Rectangle {
+                                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
+                                    border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE"
+                                    border.width: 1
+                                    radius: 0
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. Gemini Threshold
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                text: qsTr("Gemini Depletion Threshold")
+                                font.pixelSize: 12
+                                font.weight: Font.Medium
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                Layout.fillWidth: true
+                            }
                             Rectangle {
-                                x: prewarmSwitch.checked ? parent.width - width - 4 : 4
-                                y: 4
+                                Layout.preferredWidth: 46
+                                Layout.preferredHeight: 22
+                                radius: 0
+                                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
+                                border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE"
+                                border.width: 1
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: Math.round(geminiSlider.value * 100) + "%"
+                                    font.pixelSize: 11
+                                    font.family: (theme && theme.monoFont) ? theme.monoFont : "monospace"
+                                    font.weight: Font.DemiBold
+                                    color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399"
+                                }
+                            }
+                        }
+
+                        Slider {
+                            id: geminiSlider
+                            objectName: "geminiSlider"
+                            Layout.fillWidth: true
+                            from: 0.00
+                            to: 0.50
+                            stepSize: 0.01
+                            value: 0.00
+
+                            background: Rectangle {
+                                x: geminiSlider.leftPadding
+                                y: geminiSlider.topPadding + geminiSlider.availableHeight / 2 - height / 2
+                                width: geminiSlider.availableWidth
+                                height: 4
+                                radius: 0
+                                color: (theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#1C2E27"
+
+                                Rectangle {
+                                    width: geminiSlider.visualPosition * parent.width
+                                    height: parent.height
+                                    radius: 0
+                                    color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399"
+                                }
+                            }
+
+                            handle: Rectangle {
+                                x: geminiSlider.leftPadding + geminiSlider.visualPosition * (geminiSlider.availableWidth - width)
+                                y: geminiSlider.topPadding + geminiSlider.availableHeight / 2 - height / 2
                                 width: 14
                                 height: 14
+                                radius: 0
+                                color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399"
+                                border.color: (geminiSlider.activeFocus || geminiSlider.visualFocus) ? root.focusColor :
+                                              ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#162620")
+                                border.width: (geminiSlider.activeFocus || geminiSlider.visualFocus) ? 2 : 1
+                            }
+                        }
+                    }
+
+                    // 4. Claude Threshold
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                text: qsTr("Claude Depletion Threshold")
+                                font.pixelSize: 12
+                                font.weight: Font.Medium
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                Layout.fillWidth: true
+                            }
+                            Rectangle {
+                                Layout.preferredWidth: 46
+                                Layout.preferredHeight: 22
+                                radius: 0
+                                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
+                                border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE"
+                                border.width: 1
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: Math.round(claudeSlider.value * 100) + "%"
+                                    font.pixelSize: 11
+                                    font.family: (theme && theme.monoFont) ? theme.monoFont : "monospace"
+                                    font.weight: Font.DemiBold
+                                    color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399"
+                                }
+                            }
+                        }
+
+                        Slider {
+                            id: claudeSlider
+                            objectName: "claudeSlider"
+                            Layout.fillWidth: true
+                            from: 0.00
+                            to: 0.50
+                            stepSize: 0.01
+                            value: 0.00
+
+                            background: Rectangle {
+                                x: claudeSlider.leftPadding
+                                y: claudeSlider.topPadding + claudeSlider.availableHeight / 2 - height / 2
+                                width: claudeSlider.availableWidth
+                                height: 4
+                                radius: 0
+                                color: (theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#1C2E27"
+
+                                Rectangle {
+                                    width: claudeSlider.visualPosition * parent.width
+                                    height: parent.height
+                                    radius: 0
+                                    color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399"
+                                }
+                            }
+
+                            handle: Rectangle {
+                                x: claudeSlider.leftPadding + claudeSlider.visualPosition * (claudeSlider.availableWidth - width)
+                                y: claudeSlider.topPadding + claudeSlider.availableHeight / 2 - height / 2
+                                width: 14
+                                height: 14
+                                radius: 0
+                                color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399"
+                                border.color: (claudeSlider.activeFocus || claudeSlider.visualFocus) ? root.focusColor :
+                                              ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#162620")
+                                border.width: (claudeSlider.activeFocus || claudeSlider.visualFocus) ? 2 : 1
+                            }
+                        }
+                    }
+
+                    // 5. Auto Random Prewarm Switch
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Text {
+                                text: qsTr("Auto Random Prewarm")
+                                font.pixelSize: 12
+                                font.weight: Font.Medium
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                            }
+                            Text {
+                                text: qsTr("Automatically send 1-token staggered warmup to idle PRO accounts to lock 5H countdowns")
+                                font.pixelSize: 11
+                                color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
+                        }
+
+                        Switch {
+                            id: prewarmSwitch
+                            objectName: "prewarmSwitch"
+                            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                            checked: true
+
+                            indicator: Rectangle {
+                                implicitWidth: 38
+                                implicitHeight: 22
                                 radius: 0
                                 color: prewarmSwitch.checked ?
-                                       ((theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#FFFFFF") :
-                                       ((theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#CBD5E1")
-                                Behavior on x { NumberAnimation { duration: 120 } }
+                                       ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399") :
+                                       ((theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#1C2E27")
+                                border.color: (prewarmSwitch.activeFocus || prewarmSwitch.visualFocus) ? root.focusColor :
+                                              ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE")
+                                border.width: 1
+
+                                Rectangle {
+                                    x: prewarmSwitch.checked ? parent.width - width - 4 : 4
+                                    y: 4
+                                    width: 14
+                                    height: 14
+                                    radius: 0
+                                    color: prewarmSwitch.checked ?
+                                           ((theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#0B1F17") :
+                                           ((theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4")
+                                    Behavior on x { NumberAnimation { duration: 120 } }
+                                }
                             }
                         }
                     }
-                }
 
-                // 5. Desktop Notifications Switch
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 12
-
-                    ColumnLayout {
+                    // 6. Desktop Notifications Switch
+                    RowLayout {
                         Layout.fillWidth: true
-                        spacing: 2
-                        Text {
-                            text: qsTr("Desktop Notifications")
-                            font.pixelSize: 12
-                            font.weight: Font.Medium
-                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
-                        }
-                        Text {
-                            text: qsTr("Show system toast on account switch and quota depletion")
-                            font.pixelSize: 11
-                            color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#CBD5E1"
-                            wrapMode: Text.WordWrap
+                        spacing: 12
+
+                        ColumnLayout {
                             Layout.fillWidth: true
+                            spacing: 2
+                            Text {
+                                text: qsTr("Desktop Notifications")
+                                font.pixelSize: 12
+                                font.weight: Font.Medium
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                            }
+                            Text {
+                                text: qsTr("Show system toast on account switch and quota depletion")
+                                font.pixelSize: 11
+                                color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
                         }
-                    }
 
-                    Switch {
-                        id: notificationSwitch
-                        Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-                        checked: true
+                        Switch {
+                            id: notificationSwitch
+                            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                            checked: true
 
-                        indicator: Rectangle {
-                            implicitWidth: 38
-                            implicitHeight: 22
-                            radius: 0
-                            color: notificationSwitch.checked ?
-                                   ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8bcbb1") :
-                                   ((theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#24283b")
-                            border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#14ffffff"
-                            border.width: 1
-
-                            Rectangle {
-                                x: notificationSwitch.checked ? parent.width - width - 4 : 4
-                                y: 4
-                                width: 14
-                                height: 14
+                            indicator: Rectangle {
+                                implicitWidth: 38
+                                implicitHeight: 22
                                 radius: 0
                                 color: notificationSwitch.checked ?
-                                       ((theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#FFFFFF") :
-                                       ((theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#CBD5E1")
-                                Behavior on x { NumberAnimation { duration: 120 } }
+                                       ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399") :
+                                       ((theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#1C2E27")
+                                border.color: (notificationSwitch.activeFocus || notificationSwitch.visualFocus) ? root.focusColor :
+                                              ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE")
+                                border.width: 1
+
+                                Rectangle {
+                                    x: notificationSwitch.checked ? parent.width - width - 4 : 4
+                                    y: 4
+                                    width: 14
+                                    height: 14
+                                    radius: 0
+                                    color: notificationSwitch.checked ?
+                                           ((theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#0B1F17") :
+                                           ((theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4")
+                                    Behavior on x { NumberAnimation { duration: 120 } }
+                                }
                             }
                         }
                     }
-                }
 
-                // 6. Mask Account Identifiers Switch (账号脱敏选项)
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 12
-
-                    ColumnLayout {
+                    // 7. Mask Account Identifiers Switch
+                    RowLayout {
                         Layout.fillWidth: true
-                        spacing: 2
-                        Text {
-                            text: qsTr("Mask Account Identifiers")
-                            font.pixelSize: 12
-                            font.weight: Font.Medium
-                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
-                        }
-                        Text {
-                            text: qsTr("Mask account usernames into c***8 format in table view")
-                            font.pixelSize: 11
-                            color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#CBD5E1"
-                            wrapMode: Text.WordWrap
+                        spacing: 12
+
+                        ColumnLayout {
                             Layout.fillWidth: true
+                            spacing: 2
+                            Text {
+                                text: qsTr("Mask Account Identifiers")
+                                font.pixelSize: 12
+                                font.weight: Font.Medium
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                            }
+                            Text {
+                                text: qsTr("Mask account usernames into c***8 format in table view")
+                                font.pixelSize: 11
+                                color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
                         }
-                    }
 
-                    Switch {
-                        id: maskSwitch
-                        Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-                        checked: backend ? Boolean(backend.masked) : false
-                        onToggled: {
-                            if (backend) backend.setMasked(checked);
-                        }
+                        Switch {
+                            id: maskSwitch
+                            Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                            checked: backend ? Boolean(backend.masked) : false
+                            onToggled: {
+                                if (backend) backend.setMasked(checked);
+                            }
 
-                        indicator: Rectangle {
-                            implicitWidth: 38
-                            implicitHeight: 22
-                            radius: 0
-                            color: maskSwitch.checked ?
-                                   ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8bcbb1") :
-                                   ((theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#203b31")
-                            border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#14ffffff"
-                            border.width: 1
-
-                            Rectangle {
-                                x: maskSwitch.checked ? parent.width - width - 4 : 4
-                                y: 4
-                                width: 14
-                                height: 14
+                            indicator: Rectangle {
+                                implicitWidth: 38
+                                implicitHeight: 22
                                 radius: 0
                                 color: maskSwitch.checked ?
-                                       ((theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#FFFFFF") :
-                                       ((theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#CBD5E1")
-                                Behavior on x { NumberAnimation { duration: 120 } }
-                            }
-                        }
-                    }
-                }
-
-                // 7. Theme Mode Selection
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 4
-
-                    Text {
-                        text: qsTr("Theme")
-                        font.pixelSize: 12
-                        font.weight: Font.Medium
-                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
-                    }
-
-                    ComboBox {
-                        id: themeModeCombo
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 34
-                        textRole: "text"
-                        valueRole: "value"
-                        model: [
-                            { text: qsTr("Follow System"), value: "system" },
-                            { text: qsTr("Dark Mode"), value: "dark" },
-                            { text: qsTr("Light Mode (White Theme)"), value: "light" }
-                        ]
-
-                        onActivated: {
-                            var val = model[currentIndex].value;
-                            if (theme) theme.setThemeMode(val);
-                            if (backend) backend.setThemeMode(val);
-                        }
-
-                        indicator: Text {
-                            x: themeModeCombo.width - width - 10
-                            y: themeModeCombo.topPadding + (themeModeCombo.availableHeight - height) / 2
-                            text: "▼"
-                            font.pixelSize: 8
-                            color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#888888"
-                        }
-
-                        background: Rectangle {
-                            color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#142620"
-                            radius: 0
-                            border.color: parent.activeFocus ?
-                                          ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8bcbb1") :
-                                          ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#14ffffff")
-                            border.width: 1
-                        }
-
-                        contentItem: Text {
-                            leftPadding: 10
-                            rightPadding: 24
-                            text: themeModeCombo.displayText
-                            font.pixelSize: 12
-                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
-                            verticalAlignment: Text.AlignVCenter
-                            elide: Text.ElideRight
-                        }
-
-                        delegate: ItemDelegate {
-                            width: themeModeCombo.width
-                            height: 32
-                            highlighted: themeModeCombo.highlightedIndex === index
-                            contentItem: Text {
-                                text: modelData.text
-                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
-                                font.pixelSize: 12
-                                verticalAlignment: Text.AlignVCenter
-                                leftPadding: 8
-                            }
-                            background: Rectangle {
-                                color: highlighted ? ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#264f78") :
-                                       ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26")
-                                radius: 0
-                            }
-                            onClicked: {
-                                themeModeCombo.currentIndex = index;
-                                themeModeCombo.activated(index);
-                                themeModeCombo.popup.close();
-                            }
-                        }
-
-                        popup: Popup {
-                            y: themeModeCombo.height + 2
-                            width: themeModeCombo.width
-                            implicitHeight: Math.min(180, contentItem.contentHeight + 4)
-                            padding: 2
-                            contentItem: ListView {
-                                clip: true
-                                implicitHeight: contentHeight
-                                model: themeModeCombo.delegateModel
-                                currentIndex: themeModeCombo.highlightedIndex
-                                highlightMoveDuration: 0
-                                boundsBehavior: Flickable.StopAtBounds
-                            }
-                            background: Rectangle {
-                                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26"
-                                border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#14ffffff"
+                                       ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399") :
+                                       ((theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#1C2E27")
+                                border.color: (maskSwitch.activeFocus || maskSwitch.visualFocus) ? root.focusColor :
+                                              ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE")
                                 border.width: 1
-                                radius: 0
+
+                                Rectangle {
+                                    x: maskSwitch.checked ? parent.width - width - 4 : 4
+                                    y: 4
+                                    width: 14
+                                    height: 14
+                                    radius: 0
+                                    color: maskSwitch.checked ?
+                                           ((theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#0B1F17") :
+                                           ((theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4")
+                                    Behavior on x { NumberAnimation { duration: 120 } }
+                                }
                             }
                         }
                     }
-                }
 
-                // 8. Language Selection
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 4
-
-                    Text {
-                        text: qsTr("Language")
-                        font.pixelSize: 12
-                        font.weight: Font.Medium
-                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
-                    }
-
-                    ComboBox {
-                        id: languageCombo
+                    // 8. Theme Mode Selection
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 34
-                        textRole: "text"
-                        valueRole: "value"
-                        model: [
-                            { text: qsTr("Follow System"), value: "system" },
-                            { text: "English", value: "en" },
-                            { text: "简体中文", value: "zh-CN" }
-                        ]
+                        spacing: 4
 
-                        onActivated: {
-                            var val = model[currentIndex].value;
-                            if (translator) translator.setLanguage(val);
-                        }
-
-                        indicator: Text {
-                            x: languageCombo.width - width - 10
-                            y: languageCombo.topPadding + (languageCombo.availableHeight - height) / 2
-                            text: "▼"
-                            font.pixelSize: 8
-                            color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#888888"
-                        }
-
-                        background: Rectangle {
-                            color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26"
-                            radius: 0
-                            border.color: parent.activeFocus ?
-                                          ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8bcbb1") :
-                                          ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#14ffffff")
-                            border.width: 1
-                        }
-
-                        contentItem: Text {
-                            leftPadding: 10
-                            rightPadding: 24
-                            text: languageCombo.displayText
+                        Text {
+                            text: qsTr("Theme")
                             font.pixelSize: 12
-                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
-                            verticalAlignment: Text.AlignVCenter
-                            elide: Text.ElideRight
+                            font.weight: Font.Medium
+                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
                         }
 
-                        delegate: ItemDelegate {
-                            width: languageCombo.width
-                            height: 32
-                            highlighted: languageCombo.highlightedIndex === index
-                            contentItem: Text {
-                                text: modelData.text
-                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
-                                font.pixelSize: 12
-                                verticalAlignment: Text.AlignVCenter
-                                leftPadding: 8
+                        ComboBox {
+                            id: themeModeCombo
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 34
+                            textRole: "text"
+                            valueRole: "value"
+                            model: [
+                                { text: qsTr("Follow System"), value: "system" },
+                                { text: qsTr("Dark Mode"), value: "dark" },
+                                { text: qsTr("Light Mode (White Theme)"), value: "light" }
+                            ]
+
+                            onActivated: {
+                                var val = model[currentIndex].value;
+                                if (theme) theme.setThemeMode(val);
+                                if (backend) backend.setThemeMode(val);
                             }
+
+                            indicator: Text {
+                                x: themeModeCombo.width - width - 10
+                                y: themeModeCombo.topPadding + (themeModeCombo.availableHeight - height) / 2
+                                text: "▼"
+                                font.pixelSize: 8
+                                color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
+                            }
+
                             background: Rectangle {
-                                color: highlighted ? ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#264f78") :
-                                       ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26")
+                                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
                                 radius: 0
-                            }
-                            onClicked: {
-                                languageCombo.currentIndex = index;
-                                languageCombo.activated(index);
-                                languageCombo.popup.close();
-                            }
-                        }
-
-                        popup: Popup {
-                            y: languageCombo.height + 2
-                            width: languageCombo.width
-                            implicitHeight: Math.min(180, contentItem.contentHeight + 4)
-                            padding: 2
-                            contentItem: ListView {
-                                clip: true
-                                implicitHeight: contentHeight
-                                model: languageCombo.delegateModel
-                                currentIndex: languageCombo.highlightedIndex
-                                highlightMoveDuration: 0
-                                boundsBehavior: Flickable.StopAtBounds
-                            }
-                            background: Rectangle {
-                                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a1b26"
-                                border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#14ffffff"
+                                border.color: (parent.activeFocus || parent.visualFocus) ? root.focusColor :
+                                              ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE")
                                 border.width: 1
-                                radius: 0
+                            }
+
+                            contentItem: Text {
+                                leftPadding: 10
+                                rightPadding: 24
+                                text: themeModeCombo.displayText
+                                font.pixelSize: 12
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                            }
+
+                            delegate: ItemDelegate {
+                                width: themeModeCombo.width
+                                height: 32
+                                highlighted: themeModeCombo.highlightedIndex === index
+                                contentItem: Text {
+                                    text: modelData.text
+                                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                    font.pixelSize: 12
+                                    verticalAlignment: Text.AlignVCenter
+                                    leftPadding: 8
+                                    elide: Text.ElideRight
+                                }
+                                background: Rectangle {
+                                    color: highlighted ? ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#1A332B") :
+                                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18")
+                                    radius: 0
+                                }
+                                onClicked: {
+                                    themeModeCombo.currentIndex = index;
+                                    themeModeCombo.activated(index);
+                                    themeModeCombo.popup.close();
+                                }
+                            }
+
+                            popup: Popup {
+                                y: themeModeCombo.height + 2
+                                width: themeModeCombo.width
+                                implicitHeight: Math.min(180, contentItem.contentHeight + 4)
+                                padding: 2
+                                contentItem: ListView {
+                                    clip: true
+                                    implicitHeight: contentHeight
+                                    model: themeModeCombo.delegateModel
+                                    currentIndex: themeModeCombo.highlightedIndex
+                                    highlightMoveDuration: 0
+                                    boundsBehavior: Flickable.StopAtBounds
+                                }
+                                background: Rectangle {
+                                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
+                                    border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE"
+                                    border.width: 1
+                                    radius: 0
+                                }
                             }
                         }
                     }
-                }
 
-                Item { Layout.preferredHeight: 4 }
+                    // 9. Language Selection
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+
+                        Text {
+                            text: qsTr("Language")
+                            font.pixelSize: 12
+                            font.weight: Font.Medium
+                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                        }
+
+                        ComboBox {
+                            id: languageCombo
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 34
+                            textRole: "text"
+                            valueRole: "value"
+                            model: [
+                                { text: qsTr("Follow System"), value: "system" },
+                                { text: "English", value: "en" },
+                                { text: "简体中文", value: "zh-CN" }
+                            ]
+
+                            onActivated: {
+                                var val = model[currentIndex].value;
+                                if (translator) translator.setLanguage(val);
+                            }
+
+                            indicator: Text {
+                                x: languageCombo.width - width - 10
+                                y: languageCombo.topPadding + (languageCombo.availableHeight - height) / 2
+                                text: "▼"
+                                font.pixelSize: 8
+                                color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
+                            }
+
+                            background: Rectangle {
+                                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
+                                radius: 0
+                                border.color: (parent.activeFocus || parent.visualFocus) ? root.focusColor :
+                                              ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE")
+                                border.width: 1
+                            }
+
+                            contentItem: Text {
+                                leftPadding: 10
+                                rightPadding: 24
+                                text: languageCombo.displayText
+                                font.pixelSize: 12
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                            }
+
+                            delegate: ItemDelegate {
+                                width: languageCombo.width
+                                height: 32
+                                highlighted: languageCombo.highlightedIndex === index
+                                contentItem: Text {
+                                    text: modelData.text
+                                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                    font.pixelSize: 12
+                                    verticalAlignment: Text.AlignVCenter
+                                    leftPadding: 8
+                                    elide: Text.ElideRight
+                                }
+                                background: Rectangle {
+                                    color: highlighted ? ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#1A332B") :
+                                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18")
+                                    radius: 0
+                                }
+                                onClicked: {
+                                    languageCombo.currentIndex = index;
+                                    languageCombo.activated(index);
+                                    languageCombo.popup.close();
+                                }
+                            }
+
+                            popup: Popup {
+                                y: languageCombo.height + 2
+                                width: languageCombo.width
+                                implicitHeight: Math.min(180, contentItem.contentHeight + 4)
+                                padding: 2
+                                contentItem: ListView {
+                                    clip: true
+                                    implicitHeight: contentHeight
+                                    model: languageCombo.delegateModel
+                                    currentIndex: languageCombo.highlightedIndex
+                                    highlightMoveDuration: 0
+                                    boundsBehavior: Flickable.StopAtBounds
+                                }
+                                background: Rectangle {
+                                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
+                                    border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE"
+                                    border.width: 1
+                                    radius: 0
+                                }
+                            }
+                        }
+                    }
+
+                    Item { Layout.preferredHeight: 4 }
                 }
             }
         }
@@ -874,7 +1065,7 @@ Dialog {
                 anchors.top: parent.top
                 width: parent.width
                 height: 1
-                color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#14ffffff"
+                color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE"
                 radius: 0
             }
 
@@ -889,15 +1080,17 @@ Dialog {
                     Layout.preferredHeight: 32
                     Layout.minimumWidth: 96
                     flat: true
+                    focusPolicy: Qt.StrongFocus
                     background: Rectangle {
-                        color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#0fffffff") : Qt.alpha((theme && theme.accent) ? theme.accent : "#7daea3", 0.14)
+                        color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
+                               Qt.alpha((theme && theme.accent) ? theme.accent : "#34D399", 0.14)
                         radius: 0
-                        border.color: (theme && theme.accent) ? theme.accent : "#7daea3"
+                        border.color: parent.visualFocus ? root.focusColor : ((theme && theme.accent) ? theme.accent : "#34D399")
                         border.width: 1
                     }
                     contentItem: Text {
                         text: parent.text
-                        color: (theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#FFFFFF")
+                        color: (theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#ECF2EE")
                         font.pixelSize: 12
                         font.weight: Font.DemiBold
                         horizontalAlignment: Text.AlignHCenter
@@ -913,15 +1106,17 @@ Dialog {
                     Layout.preferredHeight: 32
                     Layout.preferredWidth: 84
                     flat: true
+                    focusPolicy: Qt.StrongFocus
                     background: Rectangle {
-                        color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#0fffffff") : "transparent"
+                        color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") : "transparent"
                         radius: 0
-                        border.color: (theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#14ffffff"
+                        border.color: parent.visualFocus ? root.focusColor :
+                                      ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38ECF2EE")
                         border.width: 1
                     }
                     contentItem: Text {
                         text: parent.text
-                        color: (theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : "#F3F4F6"
+                        color: (theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : "#DCE7E1"
                         font.pixelSize: 12
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
@@ -933,14 +1128,17 @@ Dialog {
                     text: qsTr("Save & Apply")
                     Layout.preferredHeight: 32
                     Layout.minimumWidth: 100
+                    focusPolicy: Qt.StrongFocus
                     background: Rectangle {
-                        color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8bcbb1"
+                        color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399"
                         radius: 0
+                        border.width: parent.visualFocus ? 1 : 0
+                        border.color: root.focusColor
                         opacity: parent.pressed ? 0.85 : (parent.hovered ? 0.95 : 1.0)
                     }
                     contentItem: Text {
                         text: parent.text
-                        color: (theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#FFFFFF"
+                        color: (theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#0B1F17"
                         font.pixelSize: 12
                         font.weight: Font.Medium
                         horizontalAlignment: Text.AlignHCenter

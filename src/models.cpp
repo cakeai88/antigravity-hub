@@ -19,11 +19,11 @@
 // 辅助函数: 敏感账号打码与时间格式化
 // ============================================================================
 
-QString AccountModel::computeMaskedName(const QString &rawName) {
-    if (rawName.isEmpty()) return QString();
+QString AccountModel::maskPrefix(const QString &raw, int leadChars) {
+    if (raw.isEmpty()) return QString();
 
-    QString target = rawName;
-    int atIdx = target.indexOf('@');
+    QString target = raw;
+    const int atIdx = target.indexOf('@');
     if (atIdx != -1) {
         target = target.left(atIdx);
     }
@@ -35,41 +35,33 @@ QString AccountModel::computeMaskedName(const QString &rawName) {
         return target + QStringLiteral("***");
     } else if (len == 2) {
         return target.left(1) + QStringLiteral("***") + target.right(1);
-    } else {
-        // 长度 >= 3: 首位保留 1 字符，末尾保留 2 字符，中间使用 3 个星号 "***"
-        // 验证：bob -> b***ob, user -> u***er, cakeai66 -> c***66, novadu99 -> n***99
-        return target.left(1) + QStringLiteral("***") + target.right(2);
     }
+    const int safeLead = qBound(1, leadChars, qMax(1, len - 2));
+    return target.left(safeLead) + QStringLiteral("***") + target.right(2);
+}
+
+QString AccountModel::computeMaskedName(const QString &rawName) {
+    return maskPrefix(rawName, 1);
 }
 
 QString AccountModel::computeMaskedUsername(const QString &rawUname) {
-    if (rawUname.isEmpty()) return QString();
-
-    QString target = rawUname;
-    int atIdx = target.indexOf('@');
-    if (atIdx != -1) {
-        target = target.left(atIdx);
-    }
-
-    const int len = target.length();
-    if (len == 0) {
-        return QString();
-    } else if (len == 1) {
-        return target + QStringLiteral("***");
-    } else if (len == 2) {
-        return target.left(1) + QStringLiteral("***") + target.right(1);
-    } else {
-        return target.left(1) + QStringLiteral("***") + target.right(2);
-    }
+    return maskPrefix(rawUname, 1);
 }
 
 qint64 AccountModel::parseIsoTimestamp(const QString &isoStr) {
     if (isoStr.isEmpty() || isoStr == QStringLiteral("--")) {
         return 0;
     }
-    QDateTime dt = QDateTime::fromString(isoStr, Qt::ISODate);
+    QString normalized = isoStr.trimmed();
+    const int tPos = normalized.indexOf('T');
+    const bool hasTz = normalized.endsWith('Z', Qt::CaseInsensitive) ||
+                       (tPos != -1 && (normalized.indexOf('+', tPos) != -1 || normalized.indexOf('-', tPos) != -1));
+    if (!hasTz && tPos != -1) {
+        normalized.append('Z');
+    }
+    QDateTime dt = QDateTime::fromString(normalized, Qt::ISODate);
     if (!dt.isValid()) {
-        dt = QDateTime::fromString(isoStr, Qt::ISODateWithMs);
+        dt = QDateTime::fromString(normalized, Qt::ISODateWithMs);
     }
     return dt.isValid() ? dt.toSecsSinceEpoch() : 0;
 }
@@ -83,6 +75,7 @@ QString AccountModel::formatCountdown(qint64 targetEpoch, qint64 nowEpoch) {
     const qint64 days = diff / 86400;
     const qint64 hours = (diff % 86400) / 3600;
     const qint64 mins = (diff % 3600) / 60;
+    const qint64 secs = diff % 60;
 
     if (days > 0) {
         return QStringLiteral("%1d %2h").arg(days).arg(hours, 2, 10, QLatin1Char('0'));
@@ -91,19 +84,22 @@ QString AccountModel::formatCountdown(qint64 targetEpoch, qint64 nowEpoch) {
         return QStringLiteral("%1h %2m").arg(hours).arg(mins, 2, 10, QLatin1Char('0'));
     }
     if (mins > 0) {
-        return QStringLiteral("0h %1m").arg(mins, 2, 10, QLatin1Char('0'));
+        return QStringLiteral("%1m %2s").arg(mins, 2, 10, QLatin1Char('0')).arg(secs, 2, 10, QLatin1Char('0'));
     }
     return QStringLiteral("%1s").arg(diff);
 }
 
-static QString format5hCountdown(qint64 targetEpoch, qint64 nowEpoch) {
+static QString format5hCountdown(qint64 targetEpoch, qint64 nowEpoch, double quota5h) {
     if (targetEpoch > nowEpoch && targetEpoch <= nowEpoch + 18060) {
         return AccountModel::formatCountdown(targetEpoch, nowEpoch);
     }
     if (targetEpoch > 0 && targetEpoch > nowEpoch - 60 && targetEpoch <= nowEpoch) {
         return QStringLiteral("0s");
     }
-    return QStringLiteral("4h 59m");
+    if (targetEpoch <= 0 && quota5h >= 0.999) {
+        return QStringLiteral("4h 59m");
+    }
+    return QStringLiteral("--");
 }
 
 // ============================================================================
@@ -273,7 +269,6 @@ void AccountModel::loadFromDisk() {
         const bool isClaudeDisabled = a.value(QStringLiteral("claude_disabled")).toBool(false) ||
                                       (sawDisabledClaude && enabledClaudeCount == 0) ||
                                       (explicitVer == QStringLiteral("hdy"));
-        const bool isHdyOnly = a.value(QStringLiteral("hdy_only")).toBool(false) || isClaudeDisabled;
         if (isClaudeDisabled) {
             hasReal55 = false;
         }
@@ -282,7 +277,8 @@ void AccountModel::loadFromDisk() {
         bool has5h = false;
         if (a.contains(QStringLiteral("has_5h")) && a.value(QStringLiteral("has_5h")).isBool()) {
             has5h = a.value(QStringLiteral("has_5h")).toBool();
-        } else if (tierRaw == QStringLiteral("PAID_PRO") || tierRaw == QStringLiteral("STUDENT_PRO") || tierRaw == QStringLiteral("FREE_PRO")) {
+        } else if (tierRaw == QStringLiteral("PRO") || tierRaw == QStringLiteral("PAID_PRO") ||
+                   tierRaw == QStringLiteral("STUDENT_PRO") || tierRaw == QStringLiteral("FREE_PRO")) {
             has5h = true;
         } else if (tierRaw == QStringLiteral("FREE")) {
             has5h = false;
@@ -292,7 +288,6 @@ void AccountModel::loadFromDisk() {
             has5h = (!g5Val.isUndefined() && !g5Val.isNull()) || (!c5Val.isUndefined() && !c5Val.isNull());
         }
 
-        // 底层满血能力 hasNeon 独立于来源标签：凡能用 Opus 5.5 / Claude 5.5 一律渲染黄金背景；明确仅 4.6 的账号强制青蓝
         const bool hasValidG4Field = (a.contains(QStringLiteral("gemini4")) && a.value(QStringLiteral("gemini4")).isObject()) ||
                                      (a.contains(QStringLiteral("gemini_4")) && a.value(QStringLiteral("gemini_4")).isObject());
         const bool explicitNo55 = isClaudeDisabled || (!hasReal55 && (explicitVer == QStringLiteral("4.6") || enabledClaudeCount > 0));
@@ -319,102 +314,74 @@ void AccountModel::loadFromDisk() {
             }
         }
 
-        // 权威账号来源分类（只看 Claude 与 5H 实测能力，忽略 paid_tier 与禁用后的旧付费覆写）：
-        // 1. PAID_PRO    (付费 PRO / AI ULTRA): 具备有效 Claude 模型配额
-        // 2. STUDENT_PRO (学生 PRO): 具备 Claude 且显式标记为学生教育订阅 PRO
-        // 3. FREE_PRO    (免费 PRO / 仅 HDY): 无 Claude 但具备 5H 滑动窗口
-        // 4. FREE        (FREE): 无 Claude 且无 5H 滑动窗口
-        bool isPaidPro = false;
-        bool isStudentPro = false;
-        bool isFreePro = false;
+        // v5.0.0 极简权威分层（PRO / FREE + isUltra）:
+        // 1. PRO  (含 20x ULTRA): 具备有效 Claude 能力且未被标记为 FREE
+        // 2. FREE: 无 Claude 能力 (claude_disabled / hdy_only / 无 Claude 模型) 或显式标记为 FREE
+        QString normOverride = overrideTier;
+        if (normOverride == QStringLiteral("PAID_PRO") || normOverride == QStringLiteral("STUDENT_PRO")) {
+            normOverride = QStringLiteral("PRO");
+        } else if (normOverride == QStringLiteral("FREE_PRO")) {
+            normOverride.clear();
+        }
 
+        QString normTierRaw = tierRaw;
+        if (normTierRaw == QStringLiteral("PAID_PRO") || normTierRaw == QStringLiteral("STUDENT_PRO")) {
+            normTierRaw = QStringLiteral("PRO");
+        } else if (normTierRaw == QStringLiteral("FREE_PRO")) {
+            normTierRaw = isClaudeDisabled ? QStringLiteral("FREE") : QStringLiteral("PRO");
+        }
+
+        bool isPro = false;
         if (isClaudeDisabled) {
+            isPro = false;
             hasNeon = false;
-            if (overrideTier == QStringLiteral("FREE") || !has5h) {
-                has5h = false;
-            } else {
-                isFreePro = true;
-                has5h = true;
-            }
-        } else if (overrideTier == QStringLiteral("PAID_PRO")) {
-            isPaidPro = true;
+        } else if (normOverride == QStringLiteral("PRO")) {
+            isPro = true;
             has5h = true;
             hasNeon = !explicitNo55 && (hasNeon || hasReal55 || (explicitVer != QStringLiteral("4.6")));
-        } else if (overrideTier == QStringLiteral("STUDENT_PRO")) {
-            isStudentPro = true;
-            has5h = true;
-        } else if (overrideTier == QStringLiteral("FREE_PRO")) {
-            isFreePro = true;
-            has5h = true;
-        } else if (overrideTier == QStringLiteral("FREE")) {
-            has5h = false;
+        } else if (normOverride == QStringLiteral("FREE")) {
+            isPro = false;
             hasNeon = false;
         } else if (isUltra) {
-            isPaidPro = true;
+            isPro = true;
             has5h = true;
-        } else if (tierRaw == QStringLiteral("PAID_PRO")) {
-            isPaidPro = true;
+        } else if (normTierRaw == QStringLiteral("PRO")) {
+            isPro = true;
             if (!a.contains(QStringLiteral("has_5h"))) {
                 has5h = true;
             }
             hasNeon = hasNeon || (explicitVer != QStringLiteral("4.6"));
-        } else if (tierRaw == QStringLiteral("STUDENT_PRO")) {
-            isStudentPro = true;
-            has5h = true;
-        } else if (tierRaw == QStringLiteral("FREE_PRO")) {
-            isFreePro = true;
-            has5h = true;
-        } else if (tierRaw == QStringLiteral("FREE")) {
-            has5h = false;
+        } else if (normTierRaw == QStringLiteral("FREE")) {
+            isPro = false;
             hasNeon = false;
-        } else if (has5h) {
-            if (hasNeon) {
-                isPaidPro = true;
-            } else {
-                isFreePro = true;
-            }
+        } else if (has5h && (hasNeon || enabledClaudeCount > 0 || !claudeObj.isEmpty())) {
+            isPro = true;
         }
 
-        item.isUltra = isUltra && !isClaudeDisabled && (overrideTier != QStringLiteral("FREE"));
-        if (isPaidPro) {
-            item.tier = QStringLiteral("PAID_PRO");
-            item.tierDisplay = item.isUltra ? QStringLiteral("20x ULTRA") : QStringLiteral("付费 PRO");
-            item.tierRank = 0;
+        item.isUltra = isPro && isUltra;
+        if (isPro) {
+            item.tier = QStringLiteral("PRO");
+            item.tierDisplay = item.isUltra ? QStringLiteral("20x ULTRA") : QStringLiteral("PRO");
+            item.tierRank = item.isUltra ? 0 : 1;
             item.pro = true;
             item.has5h = has5h;
-            item.hasNeon = hasNeon;
-            item.hasClaude55 = hasNeon;
-        } else if (isStudentPro) {
-            item.tier = QStringLiteral("STUDENT_PRO");
-            item.tierDisplay = QStringLiteral("学生 PRO");
-            item.tierRank = 1;
-            item.pro = true;
-            item.has5h = true;
-            item.hasNeon = hasNeon;
-            item.hasClaude55 = hasNeon;
-        } else if (isFreePro) {
-            item.tier = QStringLiteral("FREE_PRO");
-            item.tierDisplay = isHdyOnly ? QStringLiteral("仅 HDY") : QStringLiteral("免费 PRO");
-            item.tierRank = hasNeon ? 2 : 3;
-            item.pro = true;
-            item.has5h = true;
             item.hasNeon = hasNeon;
             item.hasClaude55 = hasNeon;
         } else {
             item.tier = QStringLiteral("FREE");
             item.tierDisplay = QStringLiteral("FREE");
-            item.tierRank = 4;
+            item.tierRank = 2;
             item.pro = false;
-            item.has5h = false;
+            item.has5h = has5h;
             item.hasNeon = false;
             item.hasClaude55 = false;
         }
-        item.claudeDisabled = isClaudeDisabled;
-        item.hdyOnly = isHdyOnly;
+        item.claudeDisabled = isClaudeDisabled || !isPro;
 
         // 账号名与脱敏名 (剥离 @ 后缀保留纯净用户名作为账号列标识)
         item.username = item.email.contains('@') ? item.email.section('@', 0, 0) : item.email;
         item.maskedUsername = computeMaskedUsername(item.username);
+        item.maskedDisplayName = item.maskedUsername;
 
         QString rawName = a.value(QStringLiteral("name")).toString();
         if (rawName.isEmpty()) {
@@ -469,46 +436,56 @@ void AccountModel::loadFromDisk() {
             if (item.gemini38QuotaW < 0.01) {
                 item.gemini38Quota5h = 0.0; // 周耗尽短路 (< 1% 即 0% 用尽)
                 item.gemini38Reset5hTs = 0;
-                item.gemini38Reset5h = QStringLiteral("用尽");
+                item.gemini38Reset5h = tr("Depleted");
             } else {
                 item.gemini38Quota5h = geminiObj.value(QStringLiteral("quota_5h")).toDouble(1.0);
                 const QString gReset5hIso = geminiObj.value(QStringLiteral("reset_time_5h")).toString();
                 item.gemini38Reset5hTs = parseIsoTimestamp(gReset5hIso);
                 if (item.gemini38Quota5h < 0.01 && item.gemini38Reset5hTs > 0 && item.gemini38Reset5hTs <= nowEpoch - 60) {
                     item.gemini38Quota5h = 1.0;
+                    item.gemini38Reset5hTs = 0;
                 }
-                item.gemini38Reset5h = format5hCountdown(item.gemini38Reset5hTs, nowEpoch);
+                item.gemini38Reset5h = format5hCountdown(item.gemini38Reset5hTs, nowEpoch, item.gemini38Quota5h);
             }
         }
 
-        // Claude 配额解析 (带过期自动归满与周耗尽短路；FREE 账号无 5H)
-        item.claudeQuotaW = claudeObj.value(QStringLiteral("quota_weekly")).toDouble(1.0);
-        const QString cResetWIso = claudeObj.value(QStringLiteral("reset_time_weekly")).toString();
-        item.claudeResetWTs = parseIsoTimestamp(cResetWIso);
-        if (item.claudeQuotaW < 0.01 && item.claudeResetWTs > 0 && item.claudeResetWTs <= nowEpoch - 60) {
-            item.claudeQuotaW = 1.0;
+        // Claude 配额解析 (带过期自动归满与周耗尽短路；FREE/无 Claude 权限账号归零)
+        if (item.claudeDisabled) {
+            item.claudeQuotaW = 0.0;
             item.claudeResetWTs = 0;
-        }
-        item.claudeResetW = formatCountdown(item.claudeResetWTs, nowEpoch);
-
-        if (!item.has5h) {
-            // 免费账号只有周限制，无 5H 限制
+            item.claudeResetW = QStringLiteral("--");
             item.claudeQuota5h = 0.0;
             item.claudeReset5hTs = 0;
             item.claudeReset5h = QStringLiteral("--");
         } else {
-            if (item.claudeQuotaW < 0.01) {
-                item.claudeQuota5h = 0.0; // 周耗尽短路 (< 1% 即 0% 用尽)
+            item.claudeQuotaW = claudeObj.value(QStringLiteral("quota_weekly")).toDouble(1.0);
+            const QString cResetWIso = claudeObj.value(QStringLiteral("reset_time_weekly")).toString();
+            item.claudeResetWTs = parseIsoTimestamp(cResetWIso);
+            if (item.claudeQuotaW < 0.01 && item.claudeResetWTs > 0 && item.claudeResetWTs <= nowEpoch - 60) {
+                item.claudeQuotaW = 1.0;
+                item.claudeResetWTs = 0;
+            }
+            item.claudeResetW = formatCountdown(item.claudeResetWTs, nowEpoch);
+
+            if (!item.has5h) {
+                item.claudeQuota5h = 0.0;
                 item.claudeReset5hTs = 0;
-                item.claudeReset5h = QStringLiteral("用尽");
+                item.claudeReset5h = QStringLiteral("--");
             } else {
-                item.claudeQuota5h = claudeObj.value(QStringLiteral("quota_5h")).toDouble(1.0);
-                const QString cReset5hIso = claudeObj.value(QStringLiteral("reset_time_5h")).toString();
-                item.claudeReset5hTs = parseIsoTimestamp(cReset5hIso);
-                if (item.claudeQuota5h < 0.01 && item.claudeReset5hTs > 0 && item.claudeReset5hTs <= nowEpoch - 60) {
-                    item.claudeQuota5h = 1.0;
+                if (item.claudeQuotaW < 0.01) {
+                    item.claudeQuota5h = 0.0; // 周耗尽短路 (< 1% 即 0% 用尽)
+                    item.claudeReset5hTs = 0;
+                    item.claudeReset5h = tr("Depleted");
+                } else {
+                    item.claudeQuota5h = claudeObj.value(QStringLiteral("quota_5h")).toDouble(1.0);
+                    const QString cReset5hIso = claudeObj.value(QStringLiteral("reset_time_5h")).toString();
+                    item.claudeReset5hTs = parseIsoTimestamp(cReset5hIso);
+                    if (item.claudeQuota5h < 0.01 && item.claudeReset5hTs > 0 && item.claudeReset5hTs <= nowEpoch - 60) {
+                        item.claudeQuota5h = 1.0;
+                        item.claudeReset5hTs = 0;
+                    }
+                    item.claudeReset5h = format5hCountdown(item.claudeReset5hTs, nowEpoch, item.claudeQuota5h);
                 }
-                item.claudeReset5h = format5hCountdown(item.claudeReset5hTs, nowEpoch);
             }
         }
 
@@ -596,6 +573,43 @@ void AccountModel::loadFromDisk() {
         newItems = std::move(orderedItems);
     }
 
+    // 智能防碰撞隐私打码: 先用 c***88；仅在出现碰撞时才扩位为 ca***88 或附域首字母 @g
+    {
+        QHash<QString, int> maskCounts;
+        for (const auto &itItem : newItems) {
+            maskCounts[itItem.maskedDisplayName]++;
+        }
+        for (auto &itItem : newItems) {
+            if (maskCounts.value(itItem.maskedDisplayName) > 1) {
+                itItem.maskedDisplayName = maskPrefix(itItem.username, 2);
+            }
+        }
+        QHash<QString, int> wideCounts;
+        for (const auto &itItem : newItems) {
+            wideCounts[itItem.maskedDisplayName]++;
+        }
+        for (auto &itItem : newItems) {
+            if (wideCounts.value(itItem.maskedDisplayName) > 1 && itItem.email.contains('@')) {
+                const QString dom = itItem.email.section('@', 1, 1);
+                if (!dom.isEmpty()) {
+                    itItem.maskedDisplayName += QStringLiteral("@") + dom.left(1).toLower();
+                }
+            }
+        }
+        QHash<QString, int> domCounts;
+        for (const auto &itItem : newItems) {
+            domCounts[itItem.maskedDisplayName]++;
+        }
+        for (auto &itItem : newItems) {
+            if (domCounts.value(itItem.maskedDisplayName) > 1 && itItem.email.contains('@')) {
+                const QString dom = itItem.email.section('@', 1, 1);
+                if (dom.length() > 1) {
+                    itItem.maskedDisplayName = maskPrefix(itItem.username, 2) + QStringLiteral("@") + dom.left(3).toLower();
+                }
+            }
+        }
+    }
+
     beginResetModel();
     m_accounts = std::move(newItems);
     m_activeEmail = activeEmail;
@@ -669,11 +683,12 @@ void AccountModel::onSecondTick() {
             if (acc.gemini38QuotaW >= 0.01 && acc.gemini38Quota5h < 0.01 &&
                 acc.gemini38Reset5hTs > 0 && acc.gemini38Reset5hTs <= nowEpoch - 60) {
                 acc.gemini38Quota5h = 1.0;
+                acc.gemini38Reset5hTs = 0;
                 anyChanged = true;
             }
             const QString g38R5 = (acc.gemini38QuotaW < 0.01)
-                ? QStringLiteral("用尽")
-                : format5hCountdown(acc.gemini38Reset5hTs, nowEpoch);
+                ? tr("Depleted")
+                : format5hCountdown(acc.gemini38Reset5hTs, nowEpoch, acc.gemini38Quota5h);
             if (g38R5 != acc.gemini38Reset5h) { acc.gemini38Reset5h = g38R5; anyChanged = true; }
         }
 
@@ -685,25 +700,28 @@ void AccountModel::onSecondTick() {
         const QString g38RW = formatCountdown(acc.gemini38ResetWTs, nowEpoch);
         if (g38RW != acc.gemini38ResetW) { acc.gemini38ResetW = g38RW; anyChanged = true; }
 
-        if (acc.has5h) {
+        if (!acc.claudeDisabled && acc.has5h) {
             if (acc.claudeQuotaW >= 0.01 && acc.claudeQuota5h < 0.01 &&
                 acc.claudeReset5hTs > 0 && acc.claudeReset5hTs <= nowEpoch - 60) {
                 acc.claudeQuota5h = 1.0;
+                acc.claudeReset5hTs = 0;
                 anyChanged = true;
             }
             const QString cR5 = (acc.claudeQuotaW < 0.01)
-                ? QStringLiteral("用尽")
-                : format5hCountdown(acc.claudeReset5hTs, nowEpoch);
+                ? tr("Depleted")
+                : format5hCountdown(acc.claudeReset5hTs, nowEpoch, acc.claudeQuota5h);
             if (cR5 != acc.claudeReset5h) { acc.claudeReset5h = cR5; anyChanged = true; }
         }
 
-        if (acc.claudeQuotaW < 0.01 && acc.claudeResetWTs > 0 && acc.claudeResetWTs <= nowEpoch - 60) {
-            acc.claudeQuotaW = 1.0;
-            acc.claudeResetWTs = 0;
-            anyChanged = true;
+        if (!acc.claudeDisabled) {
+            if (acc.claudeQuotaW < 0.01 && acc.claudeResetWTs > 0 && acc.claudeResetWTs <= nowEpoch - 60) {
+                acc.claudeQuotaW = 1.0;
+                acc.claudeResetWTs = 0;
+                anyChanged = true;
+            }
+            const QString cRW = formatCountdown(acc.claudeResetWTs, nowEpoch);
+            if (cRW != acc.claudeResetW) { acc.claudeResetW = cRW; anyChanged = true; }
         }
-        const QString cRW = formatCountdown(acc.claudeResetWTs, nowEpoch);
-        if (cRW != acc.claudeResetW) { acc.claudeResetW = cRW; anyChanged = true; }
     }
 
     if (anyChanged && !m_accounts.isEmpty()) {
@@ -720,7 +738,9 @@ void AccountModel::setIsMasked(bool masked) {
         m_isMasked = masked;
         emit isMaskedChanged(m_isMasked);
         if (!m_accounts.isEmpty()) {
-            emit dataChanged(index(0), index(m_accounts.size() - 1), { MaskedNameRole, NameRole, UsernameRole, DisplayUsernameRole });
+            emit dataChanged(index(0), index(m_accounts.size() - 1), {
+                MaskedNameRole, NameRole, UsernameRole, DisplayUsernameRole, MaskedDisplayNameRole, DisplayNameRole
+            });
         }
     }
 }
@@ -730,26 +750,18 @@ int AccountModel::rowCount(const QModelIndex &parent) const {
     return m_accounts.size();
 }
 
-int AccountModel::paidProCount() const {
+int AccountModel::proCount() const {
     int n = 0;
     for (const auto &a : m_accounts) {
-        if (a.tier == QStringLiteral("PAID_PRO")) ++n;
+        if (a.tier == QStringLiteral("PRO")) ++n;
     }
     return n;
 }
 
-int AccountModel::studentProCount() const {
+int AccountModel::ultraCount() const {
     int n = 0;
     for (const auto &a : m_accounts) {
-        if (a.tier == QStringLiteral("STUDENT_PRO")) ++n;
-    }
-    return n;
-}
-
-int AccountModel::freeProCount() const {
-    int n = 0;
-    for (const auto &a : m_accounts) {
-        if (a.tier == QStringLiteral("FREE_PRO")) ++n;
+        if (a.tier == QStringLiteral("PRO") && a.isUltra) ++n;
     }
     return n;
 }
@@ -758,6 +770,29 @@ int AccountModel::freeCount() const {
     int n = 0;
     for (const auto &a : m_accounts) {
         if (a.tier == QStringLiteral("FREE")) ++n;
+    }
+    return n;
+}
+
+int AccountModel::geminiReadyCount() const {
+    int n = 0;
+    for (const auto &a : m_accounts) {
+        if (!a.isBlocked && !a.regionRestricted && a.gemini38QuotaW >= 0.01 &&
+            (!a.has5h || a.gemini38Quota5h > 0.0001)) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+int AccountModel::claudeReadyCount() const {
+    int n = 0;
+    for (const auto &a : m_accounts) {
+        if (!a.isBlocked && !a.regionRestricted && !a.claudeDisabled &&
+            a.tier == QStringLiteral("PRO") && a.claudeQuotaW >= 0.01 &&
+            (!a.has5h || a.claudeQuota5h > 0.0001)) {
+            ++n;
+        }
     }
     return n;
 }
@@ -805,9 +840,13 @@ QVariant AccountModel::data(const QModelIndex &index, int role) const {
     case UsernameRole:
         return item.username;
     case DisplayUsernameRole:
-        return m_isMasked ? item.maskedUsername : item.username;
+        return m_isMasked ? item.maskedDisplayName : item.username;
+    case MaskedDisplayNameRole:
+        return item.maskedDisplayName;
+    case DisplayNameRole:
+        return m_isMasked ? item.maskedDisplayName : item.username;
     case NameRole:
-        return m_isMasked ? item.maskedName : item.name;
+        return m_isMasked ? item.maskedDisplayName : item.name;
     case ShortNameRole:
         return item.shortName;
     case MaskedNameRole:
@@ -873,8 +912,6 @@ QVariant AccountModel::data(const QModelIndex &index, int role) const {
         return item.isUltra;
     case ClaudeDisabledRole:
         return item.claudeDisabled;
-    case HdyOnlyRole:
-        return item.hdyOnly;
     case IdRole:
         return item.id;
     default:
@@ -888,6 +925,8 @@ QHash<int, QByteArray> AccountModel::roleNames() const {
     roles[EmailRole] = "email";
     roles[UsernameRole] = "username";
     roles[DisplayUsernameRole] = "displayUsername";
+    roles[MaskedDisplayNameRole] = "maskedDisplayName";
+    roles[DisplayNameRole] = "displayName";
     roles[NameRole] = "name";
     roles[ShortNameRole] = "shortName";
     roles[MaskedNameRole] = "maskedName";
@@ -919,7 +958,6 @@ QHash<int, QByteArray> AccountModel::roleNames() const {
     roles[HasNeonRole] = "hasNeon";
     roles[IsUltraRole] = "isUltra";
     roles[ClaudeDisabledRole] = "claudeDisabled";
-    roles[HdyOnlyRole] = "hdyOnly";
     roles[IdRole] = "id";
     return roles;
 }
@@ -933,8 +971,10 @@ QVariantMap AccountModel::getAccount(int row) const {
     map[QStringLiteral("accountIndex")] = row + 1;
     map[QStringLiteral("email")] = item.email;
     map[QStringLiteral("username")] = item.username;
-    map[QStringLiteral("displayUsername")] = m_isMasked ? item.maskedUsername : item.username;
-    map[QStringLiteral("name")] = m_isMasked ? item.maskedName : item.name;
+    map[QStringLiteral("displayUsername")] = m_isMasked ? item.maskedDisplayName : item.username;
+    map[QStringLiteral("maskedDisplayName")] = item.maskedDisplayName;
+    map[QStringLiteral("displayName")] = m_isMasked ? item.maskedDisplayName : item.username;
+    map[QStringLiteral("name")] = m_isMasked ? item.maskedDisplayName : item.name;
     map[QStringLiteral("shortName")] = item.shortName;
     map[QStringLiteral("maskedName")] = item.maskedName;
     map[QStringLiteral("isActive")] = item.isActive;
@@ -962,7 +1002,6 @@ QVariantMap AccountModel::getAccount(int row) const {
     map[QStringLiteral("has5h")] = item.has5h;
     map[QStringLiteral("isUltra")] = item.isUltra;
     map[QStringLiteral("claudeDisabled")] = item.claudeDisabled;
-    map[QStringLiteral("hdyOnly")] = item.hdyOnly;
     return map;
 }
 
@@ -1019,7 +1058,6 @@ void AccountModel::reorderAccounts(const QStringList &orderedEmails)
     m_accounts = std::move(reordered);
     endResetModel();
 
-    emit countChanged();
     emit dataRefreshed();
 }
 
@@ -1083,7 +1121,16 @@ void AccountFilterProxyModel::setStatusTab(const QString &tab) {
 
 void AccountFilterProxyModel::setTierFilter(const QString &tier) {
     const QString norm = tier.trimmed().toUpper();
-    const QString canonical = (norm == QStringLiteral("ALL")) ? QString() : norm;
+    QString canonical = norm;
+    if (norm == QStringLiteral("ALL") || norm.isEmpty()) {
+        canonical.clear();
+    } else if (norm == QStringLiteral("ULTRA") || norm == QStringLiteral("20X_ULTRA")) {
+        canonical = QStringLiteral("20X_ULTRA");
+    } else if (norm == QStringLiteral("PAID_PRO") || norm == QStringLiteral("STUDENT_PRO") || norm == QStringLiteral("PRO")) {
+        canonical = QStringLiteral("PRO");
+    } else if (norm == QStringLiteral("FREE_PRO") || norm == QStringLiteral("FREE")) {
+        canonical = QStringLiteral("FREE");
+    }
     if (m_tierFilter != canonical) {
         m_tierFilter = canonical;
         emit tierFilterChanged(m_tierFilter);
@@ -1158,30 +1205,39 @@ bool AccountFilterProxyModel::filterAcceptsRow(int sourceRow, const QModelIndex 
     const QString regionCode = sourceModel()->data(idx, AccountModel::RegionCodeRole).toString();
     const bool hasC55 = sourceModel()->data(idx, AccountModel::HasClaude55Role).toBool();
     const bool has5h = sourceModel()->data(idx, AccountModel::Has5hRole).toBool();
+    const bool claudeDisabled = sourceModel()->data(idx, AccountModel::ClaudeDisabledRole).toBool();
     const QString tier = sourceModel()->data(idx, AccountModel::TierRole).toString();
     const QString tierDisplay = sourceModel()->data(idx, AccountModel::TierDisplayRole).toString();
+    const bool isUltra = sourceModel()->data(idx, AccountModel::IsUltraRole).toBool();
 
-    // 1.5 账号类别快筛门禁 (PAID_PRO / FREE_PRO / FREE)
-    if (!m_tierFilter.isEmpty() && tier != m_tierFilter) {
-        return false;
+    // 1.5 账号类别快筛门禁 (20X_ULTRA / PRO / FREE)
+    if (!m_tierFilter.isEmpty()) {
+        if (m_tierFilter == QStringLiteral("20X_ULTRA")) {
+            if (!isUltra) return false;
+        } else if (tier != m_tierFilter) {
+            return false;
+        }
     }
 
     if (m_statusTab == QStringLiteral("usable")) {
         // 可用: 未风控、非地区受限且拥有可用周配额 (>= 1%)
         if (isBlocked || isRegionRestricted || gW < 0.01) return false;
     } else if (m_statusTab == QStringLiteral("plentiful")) {
-        // 充足: 综合配额充沛 (Gemini 周度 >= 50% 且 Claude 周度 >= 50%)
+        // 充足: 综合配额充沛 (Gemini 周度 >= 50% 且 PRO 账号 Claude 周度 >= 50%)
         if (isBlocked || isRegionRestricted) return false;
         if (gW < 0.50) return false;
-        if (hasC55 && cW < 0.50) return false;
+        if (!claudeDisabled && tier == QStringLiteral("PRO") && cW < 0.50) return false;
     } else if (m_statusTab == QStringLiteral("warning")) {
-        // 告急: 处于低水位但未彻底耗尽 (仅对拥有 5H 桶的 Pro 账号判定 5H 低水位，避免误伤 FREE 账号)
+        // 告急: 处于低水位但未彻底耗尽 (仅对 PRO 账号判定 Claude 低水位，仅对拥有 5H 桶账号判定 5H 低水位)
         if (gW < 0.01) return false;
-        const bool isLow = (gW < 0.15 || cW < 0.15 || (has5h && (g5h < 0.10 || c5h < 0.10)));
+        const bool claudeLow = (!claudeDisabled && tier == QStringLiteral("PRO") && cW < 0.15);
+        const bool isLow = (gW < 0.15 || claudeLow || (has5h && (g5h < 0.10 || (!claudeDisabled && tier == QStringLiteral("PRO") && c5h < 0.10))));
         if (!isLow) return false;
     } else if (m_statusTab == QStringLiteral("exhausted")) {
         // 枯竭: 周配额耗尽 (< 1% 即 0%)
         if (gW >= 0.01) return false;
+    } else if (m_statusTab == QStringLiteral("blocked")) {
+        if (!isBlocked && !isRegionRestricted) return false;
     }
 
     // 2. 搜索框模糊过滤
@@ -1205,11 +1261,9 @@ bool AccountFilterProxyModel::filterAcceptsRow(int sourceRow, const QModelIndex 
         if (lowerFilter == QStringLiteral("5.5") && hasC55) return true;
         if (lowerFilter == QStringLiteral("4.6") && !hasC55) return true;
         if (lowerFilter == QStringLiteral("active") && sourceModel()->data(idx, AccountModel::IsActiveRole).toBool()) return true;
-        if ((lowerFilter == QStringLiteral("paid") || lowerFilter == QStringLiteral("付费")) && tier == QStringLiteral("PAID_PRO")) return true;
-        if ((lowerFilter == QStringLiteral("student") || lowerFilter == QStringLiteral("学生")) && tier == QStringLiteral("STUDENT_PRO")) return true;
+        if ((lowerFilter == QStringLiteral("paid") || lowerFilter == QStringLiteral("付费") || lowerFilter == QStringLiteral("pro")) && tier == QStringLiteral("PRO")) return true;
         if ((lowerFilter == QStringLiteral("neon") || lowerFilter == QStringLiteral("黄金")) && sourceModel()->data(idx, AccountModel::HasNeonRole).toBool()) return true;
         if (lowerFilter == QStringLiteral("ultra") && sourceModel()->data(idx, AccountModel::IsUltraRole).toBool()) return true;
-        if ((lowerFilter == QStringLiteral("pro")) && (tier == QStringLiteral("PAID_PRO") || tier == QStringLiteral("STUDENT_PRO") || tier == QStringLiteral("FREE_PRO"))) return true;
 
         return false;
     }
@@ -1227,15 +1281,14 @@ bool AccountFilterProxyModel::lessThan(const QModelIndex &sourceLeft, const QMod
         const QString b = sourceModel()->data(sourceRight, AccountModel::DisplayUsernameRole).toString().toLower();
         if (a != b) return a < b;
     } else if (m_sortField == QStringLiteral("status")) {
-        // Active > Standby > Cooling > Exhausted > Blocked
+        // Active > Standby > Blocked > Exhausted
         const auto statusRank = [](const QModelIndex &idx) -> int {
             if (idx.data(AccountModel::IsActiveRole).toBool()) return 0;
+            if (idx.data(AccountModel::IsBlockedRole).toBool()) return 2;
             const QString st = idx.data(AccountModel::StatusRole).toString();
             if (st == QStringLiteral("STANDBY")) return 1;
-            if (st == QStringLiteral("COOLING")) return 2;
             if (st == QStringLiteral("EXHAUSTED")) return 3;
-            if (idx.data(AccountModel::IsBlockedRole).toBool()) return 4;
-            return 5;
+            return 4;
         };
         const int a = statusRank(sourceLeft);
         const int b = statusRank(sourceRight);

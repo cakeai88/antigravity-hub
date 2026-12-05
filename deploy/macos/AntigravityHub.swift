@@ -2,11 +2,16 @@ import Cocoa
 import WebKit
 import Darwin
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     private var window: NSWindow!
     private var webView: WKWebView!
     private var backendProcess: Process?
     private let hubURL = URL(string: "http://127.0.0.1:18088")!
+
+    private let defaultContentSize = NSSize(width: 880, height: 812)
+    private let minContentSize = NSSize(width: 780, height: 508)
+    private let darkBgColor = NSColor(srgbRed: 0x0D / 255.0, green: 0x17 / 255.0, blue: 0x14 / 255.0, alpha: 1.0)
+    private let lightBgColor = NSColor(srgbRed: 0xF8 / 255.0, green: 0xFA / 255.0, blue: 0xFC / 255.0, alpha: 1.0)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupMenu()
@@ -18,17 +23,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         return true
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            if window.isMiniaturized {
+                window.deminiaturize(nil)
+            }
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        return true
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
-        teardownAllHubProcesses()
+        teardownOwnedBackendProcess()
     }
 
     private func setupMenu() {
         let mainMenu = NSMenu()
+
         let appItem = NSMenuItem()
         mainMenu.addItem(appItem)
-
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Reload", action: #selector(reloadWeb), keyEquivalent: "r")
+        appMenu.addItem(withTitle: "Settings...", action: #selector(openSettings), keyEquivalent: ",")
         appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(withTitle: "Hide Antigravity Hub", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(withTitle: "Quit Antigravity Hub", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -44,32 +60,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(NSMenuItem.separator())
+        editMenu.addItem(withTitle: "Find...", action: #selector(focusSearch), keyEquivalent: "f")
         editItem.submenu = editMenu
+
+        let viewItem = NSMenuItem()
+        mainMenu.addItem(viewItem)
+        let viewMenu = NSMenu(title: "View")
+        viewMenu.addItem(withTitle: "Reload Page", action: #selector(reloadWeb), keyEquivalent: "r")
+        let forceRefreshItem = NSMenuItem(title: "Refresh All Quotas", action: #selector(forceRefreshQuotas), keyEquivalent: "R")
+        forceRefreshItem.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(forceRefreshItem)
+        viewMenu.addItem(withTitle: "Toggle Privacy Mask", action: #selector(toggleMask), keyEquivalent: "d")
+        viewMenu.addItem(NSMenuItem.separator())
+        viewMenu.addItem(withTitle: "Actual Size", action: #selector(zoomReset), keyEquivalent: "0")
+        viewMenu.addItem(withTitle: "Zoom In", action: #selector(zoomIn), keyEquivalent: "=")
+        viewMenu.addItem(withTitle: "Zoom Out", action: #selector(zoomOut), keyEquivalent: "-")
+        viewMenu.addItem(NSMenuItem.separator())
+        viewMenu.addItem(withTitle: "Keyboard Shortcuts", action: #selector(openHelp), keyEquivalent: "/")
+        viewItem.submenu = viewMenu
 
         NSApp.mainMenu = mainMenu
     }
 
+    private func isEffectiveDark(_ appearance: NSAppearance) -> Bool {
+        return appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    private func applyWindowBackground(isDark: Bool) {
+        window.backgroundColor = isDark ? darkBgColor : lightBgColor
+    }
+
     private func setupWindow() {
-        let compactSize = NSSize(width: 640, height: 804)
-        let rect = NSRect(origin: .zero, size: compactSize)
+        let initialSize = clampedInitialContentSize()
+        let rect = NSRect(origin: .zero, size: initialSize)
         window = NSWindow(
             contentRect: rect,
-            styleMask: [.titled, .closable, .miniaturizable],
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "Antigravity Hub"
-        window.collectionBehavior = [.fullScreenNone]
-        window.standardWindowButton(.zoomButton)?.isEnabled = false
-        window.contentMinSize = compactSize
-        window.contentMaxSize = compactSize
-        window.setContentSize(compactSize)
-        window.center()
+        window.isReleasedWhenClosed = false
+        window.contentMinSize = minContentSize
+        window.setContentSize(initialSize)
+        window.standardWindowButton(.zoomButton)?.isEnabled = true
+
+        let darkNow = isEffectiveDark(NSApp.effectiveAppearance)
+        applyWindowBackground(isDark: darkNow)
+        centerWindowWithinVisibleFrame()
 
         let config = WKWebViewConfiguration()
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        config.userContentController.add(self, name: "hubTheme")
+
         webView = WKWebView(frame: rect, configuration: config)
         webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.setValue(false, forKey: "drawsBackground")
         webView.autoresizingMask = [.width, .height]
 
         window.contentView = webView
@@ -77,9 +125,168 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    @objc private func reloadWeb() {
-        webView.reload()
+    private func clampedInitialContentSize() -> NSSize {
+        guard let visible = NSScreen.main?.visibleFrame else {
+            return defaultContentSize
+        }
+        let titleBarHeight: CGFloat = 28.0
+        let maxW = max(minContentSize.width, visible.width - 24.0)
+        let maxH = max(minContentSize.height, visible.height - titleBarHeight - 16.0)
+        return NSSize(
+            width: min(defaultContentSize.width, maxW),
+            height: min(defaultContentSize.height, maxH)
+        )
     }
+
+    private func centerWindowWithinVisibleFrame() {
+        guard let visible = NSScreen.main?.visibleFrame else {
+            window.center()
+            return
+        }
+        var frame = window.frame
+        if frame.width > visible.width {
+            frame.size.width = visible.width
+        }
+        if frame.height > visible.height {
+            frame.size.height = visible.height
+        }
+        frame.origin.x = visible.origin.x + floor((visible.width - frame.width) / 2.0)
+        frame.origin.y = visible.origin.y + floor((visible.height - frame.height) / 2.0)
+        window.setFrame(frame, display: false)
+    }
+
+    // MARK: - Menu Actions & JS Bridge
+
+    private func evalHubJS(_ script: String) {
+        DispatchQueue.main.async {
+            self.webView?.evaluateJavaScript(script, completionHandler: nil)
+        }
+    }
+
+    @objc private func reloadWeb() {
+        webView.reloadFromOrigin()
+    }
+
+    @objc private func forceRefreshQuotas() {
+        evalHubJS("if (window.hubApp && window.hubApp.refresh) { window.hubApp.refresh(); } else { document.getElementById('btn-refresh-all')?.click(); }")
+    }
+
+    @objc private func focusSearch() {
+        evalHubJS("if (window.hubApp && window.hubApp.focusSearch) { window.hubApp.focusSearch(); } else { const el = document.getElementById('search-input'); if (el) { el.focus(); el.select(); } }")
+    }
+
+    @objc private func openSettings() {
+        evalHubJS("if (window.hubApp && window.hubApp.openSettings) { window.hubApp.openSettings(); } else { document.getElementById('btn-settings')?.click(); }")
+    }
+
+    @objc private func toggleMask() {
+        evalHubJS("if (window.hubApp && window.hubApp.toggleMask) { window.hubApp.toggleMask(); } else { document.getElementById('btn-mask-toggle')?.click(); }")
+    }
+
+    @objc private func openHelp() {
+        evalHubJS("if (window.hubApp && window.hubApp.openHelp) { window.hubApp.openHelp(); } else { window.dispatchEvent(new KeyboardEvent('keydown', { key: '?' })); }")
+    }
+
+    @objc private func zoomReset() {
+        webView.pageZoom = 1.0
+    }
+
+    @objc private func zoomIn() {
+        webView.pageZoom = min(1.5, webView.pageZoom + 0.1)
+    }
+
+    @objc private func zoomOut() {
+        webView.pageZoom = max(0.8, webView.pageZoom - 0.1)
+    }
+
+    // MARK: - WKScriptMessageHandler (Theme Sync)
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "hubTheme" else { return }
+        let mode = (message.body as? String)?.lowercased() ?? "auto"
+        DispatchQueue.main.async {
+            switch mode {
+            case "dark":
+                self.window.appearance = NSAppearance(named: .darkAqua)
+                self.applyWindowBackground(isDark: true)
+            case "light":
+                self.window.appearance = NSAppearance(named: .aqua)
+                self.applyWindowBackground(isDark: false)
+            default:
+                self.window.appearance = nil
+                self.applyWindowBackground(isDark: self.isEffectiveDark(NSApp.effectiveAppearance))
+            }
+        }
+    }
+
+    // MARK: - WKUIDelegate & WKNavigationDelegate
+
+    private func isLocalHubURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        if scheme == "about" || scheme == "blob" || scheme == "data" {
+            return true
+        }
+        guard scheme == "http" || scheme == "https" else { return false }
+        let host = url.host?.lowercased() ?? ""
+        return host == "127.0.0.1" || host == "localhost"
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if let url = navigationAction.request.url,
+           let scheme = url.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            NSWorkspace.shared.open(url)
+        }
+        return nil
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        if let url = navigationAction.request.url, !isLocalHubURL(url) {
+            if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                NSWorkspace.shared.open(url)
+            }
+            decisionHandler(.cancel)
+            return
+        }
+        if #available(macOS 11.3, *), navigationAction.shouldPerformDownload {
+            decisionHandler(.download)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        if #available(macOS 11.3, *), !navigationResponse.canShowMIMEType {
+            decisionHandler(.download)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    @available(macOS 11.3, *)
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    @available(macOS 11.3, *)
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    // MARK: - Backend Lifecycle
 
     private func resolvePythonBinary(home: String) -> String {
         let candidates = [
@@ -157,13 +364,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
                 Thread.sleep(forTimeInterval: 0.25)
             }
             DispatchQueue.main.async {
-                self.webView.load(URLRequest(url: self.hubURL))
+                let req = URLRequest(
+                    url: self.hubURL,
+                    cachePolicy: .reloadIgnoringLocalCacheData,
+                    timeoutInterval: 15.0
+                )
+                self.webView.load(req)
             }
         }
     }
 
-    private func teardownAllHubProcesses() {
-        if let proc = backendProcess, proc.isRunning {
+    // Only terminate the backend process spawned by this app instance.
+    // Never pkill external headless start_hub.py daemons (e.g. on Mac 02).
+    private func teardownOwnedBackendProcess() {
+        guard let proc = backendProcess else { return }
+        if proc.isRunning {
             let pid = proc.processIdentifier
             proc.terminate()
             let deadline = Date().addingTimeInterval(1.0)
@@ -173,15 +388,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
             if proc.isRunning {
                 kill(pid, SIGKILL)
             }
-            backendProcess = nil
         }
-        let killer = Process()
-        killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-        killer.arguments = ["-TERM", "-f", "Projects/antigravity-hub/start_hub.py"]
-        killer.standardOutput = FileHandle.nullDevice
-        killer.standardError = FileHandle.nullDevice
-        try? killer.run()
-        killer.waitUntilExit()
+        backendProcess = nil
+    }
+}
+
+@available(macOS 11.3, *)
+extension AppDelegate: WKDownloadDelegate {
+    func download(
+        _ download: WKDownload,
+        decideDestinationUsing response: URLResponse,
+        suggestedFilename: String,
+        completionHandler: @escaping (URL?) -> Void
+    ) {
+        DispatchQueue.main.async {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = suggestedFilename.isEmpty ? "antigravity_export.json" : suggestedFilename
+            panel.canCreateDirectories = true
+            panel.beginSheetModal(for: self.window) { result in
+                completionHandler(result == .OK ? panel.url : nil)
+            }
+        }
     }
 }
 

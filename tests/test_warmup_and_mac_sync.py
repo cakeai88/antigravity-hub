@@ -339,9 +339,10 @@ class TestWarmupAndMacSync(unittest.TestCase):
             html = render_dashboard_html()
 
         self.assertIn("active-tier-paid", html)
-        self.assertIn('data-tier-filter="PAID_PRO"', html)
-        self.assertIn('data-tier-filter="FREE_PRO"', html)
-        self.assertIn('data-tier-filter="FREE"', html)
+        self.assertIn('id="tier-filter-select"', html)
+        self.assertIn('value="20x_ultra"', html)
+        self.assertIn('value="PRO"', html)
+        self.assertIn('value="FREE"', html)
         self.assertNotIn("10.0.0." + "200", html)
         self.assertNotIn("01 M4", html)
         # v4.2.0 紧凑化与功能收口门禁：删除状态列、TopG 与预热按钮，保留勾选、序号与设置内预热开关
@@ -447,35 +448,38 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertIsNone(rec["claude"]["quota_5h"])
 
     def test_v440_four_tier_and_gold_neon_badge(self):
-        """v4.4.0 四档来源分类 + 满血 Gemini 4 Neon 一律黄金背景渲染与满血轮转归池"""
+        """v5.0.0 统一 PRO/FREE/20x ULTRA 分类与 badge-ultra/badge-pro/badge-free 徽标渲染"""
         from hub.server import classify_account_tier, detect_account_has_neon, render_tier_badge_html
-        from core.rotator import _is_paid_pro_account
+        from core.rotator import is_pro_account, is_ultra_account
 
-        stu_acc = {"email": "stu@example.com", "tier_override": "STUDENT_PRO", "has_5h": True, "claude_version": "5.5"}
-        gold_free_acc = {"email": "goldfree@example.com", "tier_override": "FREE_PRO", "has_5h": True, "claude_version": "5.5"}
-        normal_free_acc = {"email": "normfree@example.com", "tier": "FREE_PRO", "has_5h": True, "claude_version": "4.6"}
+        ultra_acc = {"email": "ultra@example.com", "tier": "PRO", "is_ultra": True, "paid_tier_id": "g1-ultra-tier", "has_5h": True, "claude_version": "5.5"}
+        pro_acc = {"email": "pro@example.com", "tier_override": "STUDENT_PRO", "has_5h": True, "claude_version": "5.5"}
+        legacy_freepro_acc = {"email": "normfree@example.com", "tier": "FREE_PRO", "has_5h": True, "claude_version": "4.6"}
+        pure_free_acc = {"email": "free@example.com", "tier": "FREE", "has_5h": False, "claude_disabled": True}
 
-        self.assertEqual(classify_account_tier(stu_acc)[:2], ("STUDENT_PRO", "学生 PRO"))
-        self.assertTrue(detect_account_has_neon(stu_acc))
-        self.assertTrue(_is_paid_pro_account(stu_acc))
+        self.assertEqual(classify_account_tier(ultra_acc)[:2], ("PRO", "20x ULTRA"))
+        self.assertTrue(is_ultra_account(ultra_acc))
+        self.assertTrue(is_pro_account(ultra_acc))
 
-        self.assertEqual(classify_account_tier(gold_free_acc)[:2], ("FREE_PRO", "免费 PRO"))
-        self.assertTrue(detect_account_has_neon(gold_free_acc))
-        self.assertTrue(_is_paid_pro_account(gold_free_acc))
+        self.assertEqual(classify_account_tier(pro_acc)[:2], ("PRO", "PRO"))
+        self.assertTrue(detect_account_has_neon(pro_acc))
+        self.assertTrue(is_pro_account(pro_acc))
 
-        self.assertEqual(classify_account_tier(normal_free_acc)[:2], ("FREE_PRO", "免费 PRO"))
-        self.assertFalse(detect_account_has_neon(normal_free_acc))
-        self.assertFalse(_is_paid_pro_account(normal_free_acc))
+        self.assertEqual(classify_account_tier(legacy_freepro_acc)[:2], ("PRO", "PRO"))
+        self.assertTrue(is_pro_account(legacy_freepro_acc))
 
-        # 黄金背景断言：18 个月满血免费 PRO 与学生 PRO 均为 #FEF3C7 黄金背景，普通免费 PRO 为 #E0F2FE 青蓝背景
-        html_stu = render_tier_badge_html("STUDENT_PRO", "学生 PRO", has_neon=True, email="stu@example.com")
-        html_gold_free = render_tier_badge_html("FREE_PRO", "免费 PRO", has_neon=True, email="goldfree@example.com")
-        html_norm_free = render_tier_badge_html("FREE_PRO", "免费 PRO", has_neon=False, email="normfree@example.com")
-        self.assertIn("#FEF3C7", html_stu)
-        self.assertIn("学生 PRO", html_stu)
-        self.assertIn("#FEF3C7", html_gold_free)
-        self.assertIn("免费 PRO", html_gold_free)
-        self.assertIn("#E0F2FE", html_norm_free)
+        self.assertEqual(classify_account_tier(pure_free_acc)[:2], ("FREE", "FREE"))
+        self.assertFalse(is_pro_account(pure_free_acc))
+
+        html_ultra = render_tier_badge_html("PRO", "20x ULTRA", has_neon=True, email="ultra@example.com", is_ultra=True)
+        html_pro = render_tier_badge_html("PRO", "PRO", has_neon=True, email="pro@example.com")
+        html_free = render_tier_badge_html("FREE", "FREE", has_neon=False, email="free@example.com")
+        self.assertIn("badge-ultra", html_ultra)
+        self.assertIn("20x ULTRA", html_ultra)
+        self.assertIn("badge-pro", html_pro)
+        self.assertIn("PRO", html_pro)
+        self.assertIn("badge-free", html_free)
+        self.assertIn("FREE", html_free)
 
     def test_v440_scheme_a_isolation_invariants(self):
         """v4.4.0 方案 A 强隔离：独立浏览器容器、永久独立 installation_id、低并发错峰与独立代理"""
@@ -712,7 +716,7 @@ class TestWarmupAndMacSync(unittest.TestCase):
              patch.object(eng, "fetch_live_quota", return_value=({"3p-5h": 0.99, "3p-weekly": 0.4}, {"3p-5h": future_5h}, None)):
             self.assertTrue(eng.refresh_single_account_quota(fp_email, fp_acc))
         self.assertTrue(fp_acc["has_5h"])
-        self.assertEqual(fp_acc["tier"], "FREE_PRO")
+        self.assertEqual(fp_acc["tier"], "PRO")
         self.assertAlmostEqual(fp_acc["gemini"]["quota_5h"], 0.85)
         self.assertAlmostEqual(fp_acc["claude"]["quota_5h"], 0.99)
 
@@ -772,9 +776,9 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertEqual(sched_after[em]["status"], "rate_limited_cooldown")
 
     def test_v444_hdy_only_claude_disabled_sky_blue_tier(self):
-        """v4.4.4 仅 HDY (claude-*-5-5-disabled) 必须分类为 仅 HDY + 天蓝(#E0F2FE)，不得标黄且禁 Claude 预热"""
+        """v5.0.0 禁用 Claude 账号统一归类为 FREE + badge-free，不得标黄且禁 Claude 预热"""
         from hub.server import classify_account_tier, detect_account_has_neon, render_tier_badge_html
-        from core.rotator import _is_paid_pro_account
+        from core.rotator import is_pro_account
         from core.switcher import AntigravityPhysicalManager
 
         hdy_acc = {
@@ -787,14 +791,14 @@ class TestWarmupAndMacSync(unittest.TestCase):
             "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0},
             "claude": {"quota_5h": 0.99, "quota_weekly": 0.99},
         }
-        self.assertEqual(classify_account_tier(hdy_acc)[:2], ("FREE_PRO", "仅 HDY"))
+        self.assertEqual(classify_account_tier(hdy_acc)[:2], ("FREE", "FREE"))
         self.assertFalse(detect_account_has_neon(hdy_acc))
-        self.assertFalse(_is_paid_pro_account(hdy_acc))
+        self.assertFalse(is_pro_account(hdy_acc))
 
-        badge_html = render_tier_badge_html("FREE_PRO", "仅 HDY", has_neon=False, email="hdyonly@example.com")
-        self.assertIn("#E0F2FE", badge_html)
-        self.assertNotIn("#FEF3C7", badge_html)
-        self.assertIn("仅 HDY", badge_html)
+        badge_html = render_tier_badge_html("FREE", "FREE", has_neon=False, email="hdyonly@example.com")
+        self.assertIn("badge-free", badge_html)
+        self.assertNotIn("badge-ultra", badge_html)
+        self.assertIn("FREE", badge_html)
 
         with tempfile.TemporaryDirectory() as td:
             mgr = AntigravityPhysicalManager(data_dir=td)
@@ -1060,7 +1064,8 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertTrue(acc_h["claude_disabled"])
         self.assertTrue(acc_h["hdy_only"])
         self.assertFalse(acc_h["has_neon"])
-        self.assertEqual(acc_h["tier_display"], "仅 HDY")
+        self.assertEqual(acc_h["tier"], "FREE")
+        self.assertEqual(acc_h["tier_display"], "FREE")
 
     def test_v445_fetch_live_quota_403_subscription_required_fallback(self):
         """v4.4.5 当空/自定义 project 返回 403 SUBSCRIPTION_REQUIRED 时，自动回退携带 aicode-consumers 并成功解析"""

@@ -190,22 +190,33 @@ def _has_explicit_no_opus55(acc: Dict[str, Any]) -> bool:
     return ver in ("4.6", "hdy", "disabled")
 
 
-ROTATION_MODES = ("gemini", "ultra_only", "paid_pro", "opus_55", "all_pro", "free_only", "off")
+ROTATION_MODES = ("gemini", "ultra_only", "pro_only", "opus_55", "free_only", "off")
 _MODE_TO_POLICY = {
     "gemini": "gemini_first",
     "ultra_only": "ultra_only",
-    "paid_pro": "paid_pro_only",
+    "pro_only": "pro_only",
     "opus_55": "opus_55_only",
-    "all_pro": "all_pro_only",
     "free_only": "free_only",
     "off": "gemini_first",
 }
 _POLICY_TO_MODE = {
     "ultra_only": "ultra_only",
-    "paid_pro_only": "paid_pro",
+    "pro_only": "pro_only",
+    "paid_pro_only": "pro_only",
+    "all_pro_only": "pro_only",
     "opus_55_only": "opus_55",
-    "all_pro_only": "all_pro",
+    "claude_only": "opus_55",
     "free_only": "free_only",
+}
+_LEGACY_MODE_ALIASES = {
+    "paid_pro": "pro_only",
+    "paid_pro_only": "pro_only",
+    "all_pro": "pro_only",
+    "all_pro_only": "pro_only",
+    "pro": "pro_only",
+    "claude": "opus_55",
+    "claude_only": "opus_55",
+    "opus_55_only": "opus_55",
 }
 
 
@@ -214,8 +225,9 @@ def normalize_rotation_mode(
     enabled: Optional[bool] = True,
     policy: Any = "",
 ) -> Tuple[str, str]:
-    """统一归一化七态自动轮换模式与策略名。"""
+    """统一归一化六态自动轮换模式与策略名。"""
     raw_mode = str(mode or "").strip().lower()
+    raw_mode = _LEGACY_MODE_ALIASES.get(raw_mode, raw_mode)
     if raw_mode in ROTATION_MODES:
         norm_mode = raw_mode
     elif enabled is False:
@@ -225,15 +237,32 @@ def normalize_rotation_mode(
     return norm_mode, _MODE_TO_POLICY.get(norm_mode, "gemini_first")
 
 
-def _is_ultra_account(acc: Dict[str, Any]) -> bool:
-    """判断账号是否为 Google AI Ultra 账号（且必须具备 Claude 权限，禁用 Claude 时降回免费系）。"""
+def is_pro_account(acc: Dict[str, Any]) -> bool:
+    """判断账号是否为 PRO 账号（仅看 Claude 可用性；Ultra 属于 PRO 子集）。"""
     if not isinstance(acc, dict):
         return False
-    if _has_explicit_no_opus55(acc):
+    c_ver = str(acc.get("claude_version") or "").strip().lower()
+    if acc.get("claude_disabled") or acc.get("hdy_only") or c_ver in ("hdy", "disabled"):
         return False
     override = str(acc.get("tier_override") or "").strip().upper()
+    if override == "FREE":
+        return False
+    if override in ("PRO", "PAID_PRO", "STUDENT_PRO"):
+        return True
     tier = str(acc.get("tier") or "").strip().upper()
-    if override == "FREE" or tier == "FREE":
+    if tier == "FREE":
+        return False
+    if tier in ("PRO", "PAID_PRO", "STUDENT_PRO"):
+        return True
+    c_mods = [m for m in (acc.get("claude_models") or []) if "disabled" not in str(m).lower()]
+    if c_mods or c_ver in ("5.5", "4.6", "4.5", "3.8") or acc.get("has_neon") is True:
+        return True
+    return False
+
+
+def is_ultra_account(acc: Dict[str, Any]) -> bool:
+    """判断账号是否为 Google AI Ultra 账号（必须具备 Claude 权限）。"""
+    if not is_pro_account(acc):
         return False
     paid_id = str(acc.get("paid_tier_id") or "").strip().lower()
     paid_name = str(acc.get("paid_tier_name") or acc.get("paid_tier") or "").strip().lower()
@@ -245,77 +274,14 @@ def _is_ultra_account(acc: Dict[str, Any]) -> bool:
     )
 
 
-def _is_paid_pro_account(acc: Dict[str, Any]) -> bool:
-    """判断账号是否为黄金满血 PRO 账号（能用 Opus/Sonnet 5.5：涵盖满血付费 PRO、学生 PRO、满血免费 PRO；明确仅 4.6 或仅 HDY 的账号排除）"""
+def is_free_account(acc: Dict[str, Any]) -> bool:
+    """判断账号是否为 FREE 账号（不具备可用 Claude 权限）。"""
     if not isinstance(acc, dict):
         return False
-    if _has_explicit_no_opus55(acc):
-        return False
-    if acc.get("has_neon") is True:
-        return True
-    override = str(acc.get("tier_override") or "").strip().upper()
-    if override == "FREE":
-        return False
-    if override in ("PAID_PRO", "STUDENT_PRO"):
-        return True
-    tier = str(acc.get("tier") or "").strip().upper()
-    if tier in ("PAID_PRO", "STUDENT_PRO"):
-        return True
-    raw_has_5h = acc.get("has_5h")
-    if isinstance(raw_has_5h, bool):
-        has_5h = raw_has_5h
-    else:
-        g_q5h = (acc.get("gemini") or {}).get("quota_5h")
-        c_q5h = (acc.get("claude") or {}).get("quota_5h")
-        has_5h = (g_q5h is not None) or (c_q5h is not None)
-    if not has_5h:
-        return False
-    c_mods = [m for m in (acc.get("claude_models") or []) if "disabled" not in str(m).lower()]
-    if c_mods:
-        has_55 = any(("5-5" in str(m) or "5.5" in str(m) or "neon" in str(m).lower()) for m in c_mods)
-    else:
-        has_55 = (str(acc.get("claude_version") or "").strip() == "5.5")
-    return bool(has_5h and has_55)
+    return not is_pro_account(acc)
 
 
-def _is_free_tier_account(acc: Dict[str, Any]) -> bool:
-    """判断账号是否为非黄金免费系账号（普通免费 PRO 与 FREE 账号，即排除全部黄金满血 PRO）"""
-    if not isinstance(acc, dict):
-        return False
-    return not _is_paid_pro_account(acc)
-
-
-def _is_any_pro_account(acc: Dict[str, Any]) -> bool:
-    """判断账号是否为任意 PRO 账号（涵盖全部黄金满血 PRO 与普通/免费 PRO，严格排除纯 FREE 账号）"""
-    if not isinstance(acc, dict):
-        return False
-    if _is_paid_pro_account(acc):
-        return True
-    raw_has_5h = acc.get("has_5h")
-    if isinstance(raw_has_5h, bool):
-        has_5h = raw_has_5h
-    else:
-        g_q5h = (acc.get("gemini") or {}).get("quota_5h")
-        c_q5h = (acc.get("claude") or {}).get("quota_5h")
-        has_5h = (g_q5h is not None) or (c_q5h is not None)
-    c_ver = str(acc.get("claude_version") or "").strip().lower()
-    no_claude = bool(acc.get("claude_disabled") or acc.get("hdy_only") or c_ver in ("hdy", "disabled"))
-    if no_claude:
-        override = str(acc.get("tier_override") or "").strip().upper()
-        if override == "FREE":
-            return False
-        return bool(has_5h)
-    override = str(acc.get("tier_override") or "").strip().upper()
-    if override == "FREE":
-        return False
-    if override in ("PAID_PRO", "STUDENT_PRO", "FREE_PRO"):
-        return True
-    tier = str(acc.get("tier") or "").strip().upper()
-    if tier in ("PAID_PRO", "STUDENT_PRO", "FREE_PRO"):
-        return True
-    if tier == "FREE":
-        return False
-    return has_5h
+_is_ultra_account = is_ultra_account
 
 
 class AntigravityQuotaRotator:
@@ -447,10 +413,10 @@ class AntigravityQuotaRotator:
             self.depletion_threshold if depletion_thresh is None else depletion_thresh,
             0.0,
         )
+        rot_mode, _ = normalize_rotation_mode(mode=rot_mode)
         ultra_only = (rot_mode == "ultra_only")
-        paid_pro_only = (rot_mode == "paid_pro")
+        pro_only = (rot_mode == "pro_only")
         opus_55_only = (rot_mode == "opus_55")
-        all_pro_only = (rot_mode == "all_pro")
         free_only = (rot_mode == "free_only")
 
         candidates: List[Dict[str, Any]] = []
@@ -458,19 +424,13 @@ class AntigravityQuotaRotator:
             if not isinstance(acc, dict) or email == current_email:
                 continue
 
-            if ultra_only and not _is_ultra_account(acc):
+            if ultra_only and not is_ultra_account(acc):
                 continue
 
-            if (paid_pro_only or opus_55_only) and not _is_paid_pro_account(acc):
+            if (pro_only or opus_55_only) and not is_pro_account(acc):
                 continue
 
-            if opus_55_only and (acc.get("claude_disabled") or acc.get("hdy_only")):
-                continue
-
-            if all_pro_only and not _is_any_pro_account(acc):
-                continue
-
-            if free_only and not _is_free_tier_account(acc):
+            if free_only and not is_free_account(acc):
                 continue
 
             if self.exhausted_cooldown_map.get(email, 0) > now_ts:
@@ -543,12 +503,10 @@ class AntigravityQuotaRotator:
             else:
                 tier = 2
 
-            free_pro_rank = 0 if _is_any_pro_account(acc) else 1
             candidates.append({
                 "email": email,
                 "tier": tier,
                 "priority": priority,
-                "free_pro_rank": free_pro_rank,
                 "eff_quota": eff_quota,
                 "k_5h": k_5h,
                 "k_wk": k_wk,
@@ -566,7 +524,6 @@ class AntigravityQuotaRotator:
             pool.sort(
                 key=lambda c: (
                     c["priority"],
-                    c["free_pro_rank"] if free_only else 0,
                     round(c["k_wk"], 6),
                     c["reset_wk_ts"],
                 )
@@ -636,11 +593,9 @@ class AntigravityQuotaRotator:
             return pool[0]["email"]
 
         if free_only:
-            # Hyd 4.6 专精（free_only）：优先使用 4.6 免费 PRO，全部耗尽后再降级至普通 FREE
             pool.sort(
                 key=lambda c: (
                     c["priority"],
-                    c["free_pro_rank"],
                     -round(c["eff_quota"], 6),
                     -round(c["k_wk"], 6),
                     -round(c["k_5h"], 6),
@@ -814,17 +769,15 @@ class AntigravityQuotaRotator:
         else:
             is_depleted = is_truly_exhausted or (check_5h < depletion_thresh)
 
-        tier_mismatch_ultra_only = (rot_mode == "ultra_only" and not _is_ultra_account(active_acc))
-        tier_mismatch_free_only = (rot_mode == "free_only" and _is_paid_pro_account(active_acc))
-        tier_mismatch_all_pro = (rot_mode == "all_pro" and not _is_any_pro_account(active_acc))
-        tier_mismatch_paid_pro = (rot_mode in ("paid_pro", "opus_55") and not _is_paid_pro_account(active_acc))
+        tier_mismatch_ultra_only = (rot_mode == "ultra_only" and not is_ultra_account(active_acc))
+        tier_mismatch_free_only = (rot_mode == "free_only" and is_pro_account(active_acc))
+        tier_mismatch_pro_only = (rot_mode in ("pro_only", "opus_55") and not is_pro_account(active_acc))
         if (
             not is_depleted
             and not active_acc.get("validation_blocked")
             and not tier_mismatch_ultra_only
             and not tier_mismatch_free_only
-            and not tier_mismatch_all_pro
-            and not tier_mismatch_paid_pro
+            and not tier_mismatch_pro_only
         ):
             return False
 
@@ -843,15 +796,11 @@ class AntigravityQuotaRotator:
             )
         elif tier_mismatch_free_only and not is_depleted and not active_acc.get("validation_blocked"):
             logger.info(
-                f"🛡️ [仅限免费池保护] 当前活跃账号 {active_email} 属于黄金 PRO，自动切换至免费账号池以保护付费额度"
+                f"🛡️ [仅限免费池保护] 当前活跃账号 {active_email} 属于 PRO，自动切换至 FREE 账号池以保护付费额度"
             )
-        elif tier_mismatch_all_pro and not is_depleted and not active_acc.get("validation_blocked"):
+        elif tier_mismatch_pro_only and not is_depleted and not active_acc.get("validation_blocked"):
             logger.info(
-                f"👑 [全 PRO 池保护] 当前活跃账号 {active_email} 属于纯 FREE 账号，自动切换至 PRO 账号池避免 503 拥堵"
-            )
-        elif tier_mismatch_paid_pro and not is_depleted and not active_acc.get("validation_blocked"):
-            logger.info(
-                f"👑 [Opus 5.5 池保护] 当前活跃账号 {active_email} 不具备 Opus 5.5 满血权限，自动切换至黄金 PRO 池"
+                f"👑 [PRO 池保护] 当前活跃账号 {active_email} 属于 FREE 账号，自动切换至 PRO 账号池"
             )
         else:
             logger.warning(

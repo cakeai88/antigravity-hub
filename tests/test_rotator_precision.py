@@ -172,36 +172,37 @@ class TestRotatorPrecision(unittest.TestCase):
         )
 
     def test_paid_pro_only_mode_and_legacy_claude_fallback_and_free_null_5h(self):
-        """paid_pro 模式严格只选 PAID_PRO 账号；历史 claude 模式回退至 gemini；FREE (quota_5h=None) 在全局模式正常参与轮转与 TopG"""
+        """pro_only (含 legacy paid_pro) 模式严格只选 PRO 账号；历史 claude 模式归一化为 opus_55；FREE (quota_5h=None) 在全局模式正常参与轮转"""
         accounts = {
             "paid_active@test.com": {
                 "email": "paid_active@test.com",
                 "refresh_token": "rt0",
-                "tier": "PAID_PRO",
+                "tier": "PRO",
                 "has_5h": True,
                 "claude_version": "5.5",
                 "gemini": {"quota_5h": 0.0, "quota_weekly": 0.20},
             },
-            "free_pro_full@test.com": {
-                "email": "free_pro_full@test.com",
+            "free_hdy_full@test.com": {
+                "email": "free_hdy_full@test.com",
                 "refresh_token": "rt1",
-                "tier": "FREE_PRO",
+                "tier": "FREE",
+                "claude_disabled": True,
+                "hdy_only": True,
                 "has_5h": True,
-                "claude_version": "4.6",
                 "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0},
             },
             "free_full@test.com": {
                 "email": "free_full@test.com",
                 "refresh_token": "rt2",
                 "tier": "FREE",
+                "claude_disabled": True,
                 "has_5h": False,
-                "claude_version": "4.6",
                 "gemini": {"quota_5h": None, "quota_weekly": 1.0},
             },
             "paid_standby@test.com": {
                 "email": "paid_standby@test.com",
                 "refresh_token": "rt3",
-                "tier": "PAID_PRO",
+                "tier": "PRO",
                 "has_5h": True,
                 "claude_version": "5.5",
                 "gemini": {"quota_5h": 0.60, "quota_weekly": 0.50},
@@ -209,13 +210,13 @@ class TestRotatorPrecision(unittest.TestCase):
         }
         rotator = AntigravityQuotaRotator(depletion_threshold=0.0, data_dir=self.data_dir)
 
-        # 1. paid_pro 模式：尽管 free_pro_full 和 free_full 都是 100%，仍严格只切往 paid_standby
+        # 1. pro_only (legacy paid_pro) 模式：尽管 free_hdy_full 和 free_full 都是 100%，仍严格只切往 paid_standby
         self.assertEqual(
             rotator.pick_best_standby_account(accounts, "paid_active@test.com", rot_mode="paid_pro"),
             "paid_standby@test.com",
         )
 
-        # 2. paid_pro 模式下若无其他可用 PAID_PRO 账号，返回 None，绝不降级切到免费 PRO / FREE
+        # 2. pro_only 模式下若无其他可用 PRO 账号，返回 None，绝不降级切到 FREE
         no_other_paid = {k: v for k, v in accounts.items() if k != "paid_standby@test.com"}
         self.assertIsNone(
             rotator.pick_best_standby_account(no_other_paid, "paid_active@test.com", rot_mode="paid_pro")
@@ -231,46 +232,45 @@ class TestRotatorPrecision(unittest.TestCase):
             "free_full@test.com",
         )
 
-        # 4. 历史残留 mode="claude" 自动降级为 "gemini"
+        # 4. 历史残留 mode="claude" 归一化为 "opus_55"
         _write_json(
             os.path.join(self.data_dir, "auto_rotation_config.json"),
             {"mode": "claude", "enabled": True, "policy": "claude_first"},
         )
         rot_mode, _, _ = rotator._load_runtime_settings()
-        self.assertEqual(rot_mode, "gemini")
+        self.assertEqual(rot_mode, "opus_55")
 
         # 5. v4.2.0 起已彻底移除 TopG 功能
         self.assertFalse(hasattr(HubEngine, "switch_top_gemini_account"))
 
     def test_paid_pro_without_opus55_excluded_and_rendered_blue(self):
-        """明确仅 Claude 4.6（无 Opus 5.5）的 PAID_PRO 账号必须排除出 paid_pro 轮转池并渲染为青蓝 PRO 徽标"""
+        """v5.0.0 统一 PRO/FREE：禁用 Claude 的 FREE 账号严格排除出 pro_only 轮转池并渲染为 badge-free，PRO 渲染 badge-pro"""
         from hub.server import detect_account_has_neon, render_tier_badge_html
 
         accounts = {
-            "paid_46_only@test.com": {
-                "email": "paid_46_only@test.com",
+            "free_disabled_claude@test.com": {
+                "email": "free_disabled_claude@test.com",
                 "refresh_token": "rt0",
-                "tier": "PAID_PRO",
+                "tier": "FREE",
+                "claude_disabled": True,
                 "has_5h": True,
-                "has_neon": True,  # 即使旧缓存残留 has_neon=True，实测 4.6 也必须强制判定无 Opus 5.5
-                "claude_version": "4.6",
-                "claude_models": ["claude-sonnet-4-6", "claude-opus-4-6-thinking"],
+                "claude_models": [],
                 "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0},
             },
-            "paid_55_gold@test.com": {
-                "email": "paid_55_gold@test.com",
+            "pro_standby@test.com": {
+                "email": "pro_standby@test.com",
                 "refresh_token": "rt1",
-                "tier": "PAID_PRO",
+                "tier": "PRO",
                 "has_5h": True,
                 "has_neon": True,
                 "claude_version": "5.5",
                 "claude_models": ["claude-opus-5-5-high", "claude-sonnet-5-5-high"],
                 "gemini": {"quota_5h": 0.80, "quota_weekly": 0.90},
             },
-            "paid_55_depleted@test.com": {
-                "email": "paid_55_depleted@test.com",
+            "pro_depleted@test.com": {
+                "email": "pro_depleted@test.com",
                 "refresh_token": "rt2",
-                "tier": "PAID_PRO",
+                "tier": "PRO",
                 "has_5h": True,
                 "claude_version": "5.5",
                 "claude_models": ["claude-opus-5-5-high"],
@@ -278,19 +278,19 @@ class TestRotatorPrecision(unittest.TestCase):
             },
         }
         rotator = AntigravityQuotaRotator(depletion_threshold=0.0, data_dir=self.data_dir)
-        # 1. paid_pro 选号绝不选仅 4.6 的 paid_46_only，即便它 100% 满额
+        # 1. pro_only 选号绝不选禁用 Claude 的 FREE 账号，即便它 100% 满额
         self.assertEqual(
-            rotator.pick_best_standby_account(accounts, "paid_55_depleted@test.com", rot_mode="paid_pro"),
-            "paid_55_gold@test.com",
+            rotator.pick_best_standby_account(accounts, "pro_depleted@test.com", rot_mode="pro_only"),
+            "pro_standby@test.com",
         )
-        # 2. detect_account_has_neon 与蓝色徽标渲染校验
-        self.assertFalse(detect_account_has_neon(accounts["paid_46_only@test.com"]))
-        badge_46 = render_tier_badge_html("PAID_PRO", "付费 PRO", has_neon=False, email="paid_46_only@test.com")
-        self.assertIn("#E0F2FE", badge_46)
-        self.assertNotIn("#FEF3C7", badge_46)
-        self.assertTrue(detect_account_has_neon(accounts["paid_55_gold@test.com"]))
-        badge_55 = render_tier_badge_html("PAID_PRO", "付费 PRO", has_neon=True, email="paid_55_gold@test.com")
-        self.assertIn("#FEF3C7", badge_55)
+        # 2. 徽标渲染校验
+        self.assertFalse(detect_account_has_neon(accounts["free_disabled_claude@test.com"]))
+        badge_free = render_tier_badge_html("FREE", "FREE", has_neon=False, email="free_disabled_claude@test.com")
+        self.assertIn("badge-free", badge_free)
+        self.assertNotIn("badge-ultra", badge_free)
+        self.assertTrue(detect_account_has_neon(accounts["pro_standby@test.com"]))
+        badge_pro = render_tier_badge_html("PRO", "PRO", has_neon=True, email="pro_standby@test.com")
+        self.assertIn("badge-pro", badge_pro)
 
     def test_one_percent_weekly_accounts_swept_cleanly_and_zero_skipped(self):
         """1% 至 2% 残余周额度且 5H>=15% 优先清零收口（不堆积 1% 或 2% 残号）；低 5H 残丝不抢占，0% 账号永久屏蔽"""
@@ -440,7 +440,7 @@ class TestRotatorPrecision(unittest.TestCase):
         self.assertEqual(defaults["rotation_strategy"], "highest-quota")
 
     def test_free_only_mode_excludes_gold_pro_and_evicts_gold_active(self):
-        """free_only 模式严格仅在非黄金免费/普通免费 PRO 账号间轮转，且当活跃账号为黄金 PRO 时主动切回免费池"""
+        """free_only 模式严格仅在 FREE (无 Claude) 账号间轮转，且当活跃账号为 PRO 时主动切回免费池"""
         _write_json(
             os.path.join(self.data_dir, "auto_rotation_config.json"),
             {"mode": "free_only", "enabled": True, "policy": "free_only"},
@@ -453,32 +453,26 @@ class TestRotatorPrecision(unittest.TestCase):
             "gold_paid@test.com": {
                 "email": "gold_paid@test.com",
                 "refresh_token": "rt_g1",
-                "tier": "PAID_PRO",
+                "tier": "PRO",
                 "has_neon": True,
                 "has_5h": True,
                 "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0},
             },
-            "gold_free_18m@test.com": {
-                "email": "gold_free_18m@test.com",
-                "refresh_token": "rt_g2",
-                "tier": "FREE_PRO",
-                "has_neon": True,
-                "has_5h": True,
-                "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0},
-            },
-            "blue_free_pro@test.com": {
-                "email": "blue_free_pro@test.com",
+            "free_hdy@test.com": {
+                "email": "free_hdy@test.com",
                 "refresh_token": "rt_f1",
-                "tier": "FREE_PRO",
+                "tier": "FREE",
+                "claude_disabled": True,
+                "hdy_only": True,
                 "has_neon": False,
                 "has_5h": True,
-                "claude_version": "4.6",
                 "gemini": {"quota_5h": 0.80, "quota_weekly": 0.90},
             },
             "plain_free@test.com": {
                 "email": "plain_free@test.com",
                 "refresh_token": "rt_f2",
                 "tier": "FREE",
+                "claude_disabled": True,
                 "has_neon": False,
                 "has_5h": False,
                 "gemini": {"quota_5h": None, "quota_weekly": 1.0},
@@ -491,22 +485,21 @@ class TestRotatorPrecision(unittest.TestCase):
         rot_mode, _, _ = rotator._load_runtime_settings()
         self.assertEqual(rot_mode, "free_only")
 
-        # 1. 选号绝不选任何 has_neon=True 的黄金 PRO（包括 18 个月免费黄金 PRO）
-        picked = rotator.pick_best_standby_account(accounts, "blue_free_pro@test.com", rot_mode="free_only")
+        # 1. 选号绝不选任何 PRO 账号
+        picked = rotator.pick_best_standby_account(accounts, "free_hdy@test.com", rot_mode="free_only")
         self.assertEqual(picked, "plain_free@test.com")
-        only_gold = {
-            "blue_free_pro@test.com": accounts["blue_free_pro@test.com"],
+        only_pro = {
+            "free_hdy@test.com": accounts["free_hdy@test.com"],
             "gold_paid@test.com": accounts["gold_paid@test.com"],
-            "gold_free_18m@test.com": accounts["gold_free_18m@test.com"],
         }
-        self.assertIsNone(rotator.pick_best_standby_account(only_gold, "blue_free_pro@test.com", rot_mode="free_only"))
+        self.assertIsNone(rotator.pick_best_standby_account(only_pro, "free_hdy@test.com", rot_mode="free_only"))
 
-        # 2. 当处于 free_only 模式且当前活跃账号是黄金 PRO 时，即使未耗尽也自动切走至免费池保护付费额度（优先选免费 PRO）
+        # 2. 当处于 free_only 模式且当前活跃账号是 PRO 时，即使未耗尽也自动切走至免费池保护付费额度
         rotator.switcher.ensure_fresh_token = MagicMock(return_value=(None, False))
         rotator.switcher.switch_account = MagicMock(return_value=(True, "ok"))
         self.assertTrue(rotator.check_and_rotate_once())
         rotator.switcher.switch_account.assert_called_once_with(
-            "blue_free_pro@test.com", force_hot_switch=True, inject_recovery=True
+            "plain_free@test.com", force_hot_switch=True, inject_recovery=True
         )
 
     def test_two_percent_threshold_rotates_before_429_exhaustion(self):
@@ -559,7 +552,7 @@ class TestRotatorPrecision(unittest.TestCase):
         )
 
     def test_all_pro_mode_includes_all_pro_excludes_free_and_evicts_free_active(self):
-        """all_pro 模式包含全部黄金 PRO 与普通免费 PRO，严格排除纯 FREE，且活跃账号为 FREE 时立即切回 PRO 池"""
+        """legacy all_pro 归一化为 pro_only：包含全部 PRO，严格排除 FREE，且活跃账号为 FREE 时立即切回 PRO 池"""
         _write_json(
             os.path.join(self.data_dir, "auto_rotation_config.json"),
             {"mode": "all_pro", "enabled": True, "policy": "all_pro_only"},
@@ -573,23 +566,24 @@ class TestRotatorPrecision(unittest.TestCase):
                 "email": "pure_free@test.com",
                 "refresh_token": "rt_free",
                 "tier": "FREE",
+                "claude_disabled": True,
                 "has_neon": False,
                 "has_5h": False,
                 "gemini": {"quota_5h": None, "quota_weekly": 1.0},
             },
-            "blue_free_pro@test.com": {
-                "email": "blue_free_pro@test.com",
+            "pro_46@test.com": {
+                "email": "pro_46@test.com",
                 "refresh_token": "rt_bp",
-                "tier": "FREE_PRO",
+                "tier": "PRO",
                 "has_neon": False,
                 "has_5h": True,
                 "claude_version": "4.6",
                 "gemini": {"quota_5h": 1.0, "quota_weekly": 0.85},
             },
-            "gold_student_pro@test.com": {
-                "email": "gold_student_pro@test.com",
+            "pro_55@test.com": {
+                "email": "pro_55@test.com",
                 "refresh_token": "rt_gp",
-                "tier": "STUDENT_PRO",
+                "tier": "PRO",
                 "has_neon": True,
                 "has_5h": True,
                 "claude_version": "5.5",
@@ -601,27 +595,27 @@ class TestRotatorPrecision(unittest.TestCase):
 
         rotator = AntigravityQuotaRotator(data_dir=self.data_dir)
         rot_mode, _, _ = rotator._load_runtime_settings()
-        self.assertEqual(rot_mode, "all_pro")
+        self.assertEqual(rot_mode, "pro_only")
 
-        # 1. 选号允许选普通免费 PRO 与黄金 PRO，但绝不选纯 FREE
+        # 1. 选号允许选 PRO，但绝不选 FREE
         self.assertEqual(
-            rotator.pick_best_standby_account(accounts, "gold_student_pro@test.com", rot_mode="all_pro"),
-            "blue_free_pro@test.com",
+            rotator.pick_best_standby_account(accounts, "pro_55@test.com", rot_mode="pro_only"),
+            "pro_46@test.com",
         )
         only_free = {
-            "gold_student_pro@test.com": accounts["gold_student_pro@test.com"],
+            "pro_55@test.com": accounts["pro_55@test.com"],
             "pure_free@test.com": accounts["pure_free@test.com"],
         }
         self.assertIsNone(
-            rotator.pick_best_standby_account(only_free, "gold_student_pro@test.com", rot_mode="all_pro")
+            rotator.pick_best_standby_account(only_free, "pro_55@test.com", rot_mode="pro_only")
         )
 
-        # 2. 当处于 all_pro 模式且当前活跃账号为纯 FREE 时，立即主动切离 FREE 回到 PRO 池
+        # 2. 当处于 pro_only 模式且当前活跃账号为纯 FREE 时，立即主动切离 FREE 回到 PRO 池
         rotator.switcher.ensure_fresh_token = MagicMock(return_value=(None, False))
         rotator.switcher.switch_account = MagicMock(return_value=(True, "ok"))
         self.assertTrue(rotator.check_and_rotate_once())
         rotator.switcher.switch_account.assert_called_once_with(
-            "blue_free_pro@test.com", force_hot_switch=True, inject_recovery=True
+            "pro_46@test.com", force_hot_switch=True, inject_recovery=True
         )
 
     def test_opus_55_mode_tracks_claude_bucket_and_prioritizes_weekly_reset_and_quota(self):
@@ -685,14 +679,14 @@ class TestRotatorPrecision(unittest.TestCase):
                 "gemini": {"quota_5h": 1.0, "quota_weekly": 0.0},
                 "claude": {"quota_5h": 1.0, "quota_weekly": 1.0, "reset_time_weekly": iso_in(161)},
             },
-            # 仅 4.6 的 PAID_PRO：哪怕 10h 后重置且 100% 满额，也必须严格排除
-            "paid_46_only@test.com": {
-                "email": "paid_46_only@test.com",
+            # 禁用 Claude 的 FREE 账号：哪怕 10h 后重置且 100% 满额，也必须严格排除
+            "free_disabled@test.com": {
+                "email": "free_disabled@test.com",
                 "refresh_token": "rt4",
-                "tier": "PAID_PRO",
+                "tier": "FREE",
+                "claude_disabled": True,
                 "has_5h": True,
-                "claude_version": "4.6",
-                "claude_models": ["claude-sonnet-4-6", "claude-opus-4-6-thinking"],
+                "claude_models": [],
                 "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0},
                 "claude": {"quota_5h": 1.0, "quota_weekly": 1.0, "reset_time_weekly": iso_in(10)},
             },

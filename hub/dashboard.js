@@ -1,0 +1,2097 @@
+/* Antigravity Hub v5.0.0 Client-Side Dashboard Controller (WKWebView-compatible) */
+(function () {
+    'use strict';
+
+    const PAGE_SIZE = 20;
+    const VALID_THEMES = ['auto', 'dark', 'light'];
+    const VALID_LANGS = ['zh-CN', 'en'];
+    const ROTATION_MODES = ['gemini', 'ultra_only', 'pro_only', 'opus_55', 'free_only', 'off'];
+
+    const I18N = {
+        'zh-CN': {
+            add: '+ 添加',
+            refresh: '刷新',
+            mask: '打码',
+            unmask: '明文',
+            settings: '设置',
+            searchPlaceholder: '搜索账号...',
+            statusAll: '状态: 全部',
+            statusUsable: '状态: 可用',
+            statusPlentiful: '状态: 充足',
+            statusWarning: '状态: 告急',
+            statusExhausted: '状态: 枯竭',
+            statusBlocked: '状态: 受限',
+            tierAll: '类别: 全部',
+            tierUltra: '类别: 20x ULTRA',
+            tierPro: '类别: PRO',
+            tierFree: '类别: FREE',
+            rotGemini: '全局轮转',
+            rotUltra: '仅 Ultra',
+            rotPro: 'PRO 轮转',
+            rotOpus: 'Claude 轮转',
+            rotFree: 'FREE 轮转',
+            rotOff: '关闭轮转',
+            thTier: '类别',
+            thEmail: '账号',
+            thActions: '操作',
+            emptyTitle: '未找到匹配的账号',
+            emptyReset: '重置筛选条件',
+            offlineMsg: '后台服务连接中断，正在重试...',
+            batchSelectedPrefix: '已选',
+            batchSelectedSuffix: '项',
+            batchRefresh: '刷新选中',
+            batchExport: '导出',
+            batchDelete: '删除选中',
+            batchCancel: '取消',
+            inUse: '在用',
+            switchBtn: '切换',
+            unblockBtn: '解封',
+            unlockBtn: '解锁',
+            noClaude: '无 Claude',
+            full: '满额',
+            depleted: '用尽',
+            soon: '0s',
+            copied: '已复制账号: ',
+            copiedMasked: '已复制脱敏保护账号',
+            copyFailed: '复制失败，请手动复制',
+            refreshingAll: '正在并发刷新全池配额...',
+            refreshDone: '全池配额同步成功',
+            refreshRow: '正在刷新单账号配额...',
+            refreshRowDone: '单账号配额已更新',
+            switching: '正在切换账号并重启接力...',
+            switchDone: '切换成功，正在重启接力',
+            unlocking: '正在解除人工锁定...',
+            unlockDone: '已恢复自动轮转',
+            unblocking: '正在拉起解封页面...',
+            unblockDone: '已拉起解封页面，请在窗口完成验证',
+            reordered: '账号顺序已保存',
+            reorderSortWarn: '当前处于排序模式，请先恢复默认排序后再调序',
+            confirmTitle: '操作确认',
+            confirmCancel: '取消',
+            confirmOk: '确定',
+            deleteActiveOnly: '所选账号为当前【在用】账号，受安全保护不可删除。请先切换至其他账号。',
+            deleteConfirmPrefix: '确定要删除选中的 ',
+            deleteConfirmSuffix: ' 个账号吗？数据将自动归档，删除后列表不再展示。',
+            deleteActiveNote: '注意：当前在用账号将受保护自动保留。',
+            deleting: '正在安全删除并归档...',
+            deleteDone: '已安全删除并归档 ',
+            settingsSaved: '设置已保存并即时生效',
+            settingsFailed: '设置保存失败: ',
+            noToken: '此账号缺少授权 Token，无法切换',
+            ctxSwitch: '立即切换',
+            ctxPin: '置顶账号',
+            ctxRefresh: '单独刷新配额',
+            ctxCopy: '复制邮箱',
+            ctxUnblock: '解除限制',
+            ctxToggleTier: '切换类别 (PRO/FREE)',
+            ctxExport: '导出 Token',
+            ctxDelete: '删除账号',
+            maskOnToast: '已开启账号打码保护',
+            maskOffToast: '已切换为明文显示',
+            themeAuto: '主题: 跟随系统',
+            themeDark: '主题: 深色',
+            themeLight: '主题: 浅色'
+        },
+        'en': {
+            add: '+ Add',
+            refresh: 'Refresh',
+            mask: 'Mask',
+            unmask: 'Show',
+            settings: 'Settings',
+            searchPlaceholder: 'Search accounts...',
+            statusAll: 'Status: All',
+            statusUsable: 'Status: Usable',
+            statusPlentiful: 'Status: Plentiful',
+            statusWarning: 'Status: Warning',
+            statusExhausted: 'Status: Exhausted',
+            statusBlocked: 'Status: Blocked',
+            tierAll: 'Tier: All',
+            tierUltra: 'Tier: 20x ULTRA',
+            tierPro: 'Tier: PRO',
+            tierFree: 'Tier: FREE',
+            rotGemini: 'All · Gemini',
+            rotUltra: 'Ultra Only',
+            rotPro: 'PRO Only',
+            rotOpus: 'Claude Only',
+            rotFree: 'FREE Only',
+            rotOff: 'Rotation Off',
+            thTier: 'Tier',
+            thEmail: 'Account',
+            thActions: 'Action',
+            emptyTitle: 'No matching accounts found',
+            emptyReset: 'Reset Filters',
+            offlineMsg: 'Backend connection lost, retrying...',
+            batchSelectedPrefix: 'Selected',
+            batchSelectedSuffix: '',
+            batchRefresh: 'Refresh',
+            batchExport: 'Export',
+            batchDelete: 'Delete',
+            batchCancel: 'Cancel',
+            inUse: 'Active',
+            switchBtn: 'Switch',
+            unblockBtn: 'Unblock',
+            unlockBtn: 'Unlock',
+            noClaude: 'No Claude',
+            full: 'Full',
+            depleted: 'Depleted',
+            soon: '0s',
+            copied: 'Copied: ',
+            copiedMasked: 'Copied masked account',
+            copyFailed: 'Copy failed',
+            refreshingAll: 'Refreshing all pool quotas...',
+            refreshDone: 'Pool quotas synced',
+            refreshRow: 'Refreshing account quota...',
+            refreshRowDone: 'Account quota updated',
+            switching: 'Switching account and restarting...',
+            switchDone: 'Switched successfully',
+            unlocking: 'Clearing manual lock...',
+            unlockDone: 'Auto rotation resumed',
+            unblocking: 'Launching unblock flow...',
+            unblockDone: 'Unblock window launched',
+            reordered: 'Account order saved',
+            reorderSortWarn: 'Reset column sort to default before reordering',
+            confirmTitle: 'Confirm Action',
+            confirmCancel: 'Cancel',
+            confirmOk: 'Confirm',
+            deleteActiveOnly: 'Cannot delete the currently active account. Switch to another account first.',
+            deleteConfirmPrefix: 'Delete ',
+            deleteConfirmSuffix: ' selected account(s)? Data will be archived safely.',
+            deleteActiveNote: 'Note: The active account is protected and will be kept.',
+            deleting: 'Archiving and deleting...',
+            deleteDone: 'Deleted and archived ',
+            settingsSaved: 'Settings saved',
+            settingsFailed: 'Failed to save settings: ',
+            noToken: 'Missing refresh token, cannot switch',
+            ctxSwitch: 'Switch Now',
+            ctxPin: 'Pin to Top',
+            ctxRefresh: 'Refresh Quota',
+            ctxCopy: 'Copy Email',
+            ctxUnblock: 'Unblock Account',
+            ctxToggleTier: 'Toggle Tier (PRO/FREE)',
+            ctxExport: 'Export Token',
+            ctxDelete: 'Delete Account',
+            maskOnToast: 'Privacy mask enabled',
+            maskOffToast: 'Privacy mask disabled',
+            themeAuto: 'Theme: Auto',
+            themeDark: 'Theme: Dark',
+            themeLight: 'Theme: Light'
+        }
+    };
+
+    const state = {
+        theme: 'auto',
+        lang: 'zh-CN',
+        isMasked: false,
+        refreshSec: 5,
+        hideExhausted: false,
+        defaultSort: 'gemini_5h_desc',
+        currentSortMode: 'default',
+        currentPage: 1,
+        selectedEmails: new Set(),
+        focusedEmail: '',
+        isReordering: false,
+        dragSrcRow: null,
+        dragAllow: false,
+        refreshTimerId: null,
+        countdownTimerId: null,
+        oauthPollTimerId: null,
+        currentOAuthUrl: '',
+        currentOAuthState: '',
+        pendingConfirmCb: null,
+        toastTimerId: null,
+        ctxTargetEmail: '',
+        rawEmailMap: new WeakMap(),
+        isOffline: false
+    };
+
+    function lsGet(key, fallback) {
+        try {
+            const v = window.localStorage.getItem(key);
+            return v === null ? fallback : v;
+        } catch (e) {
+            return fallback;
+        }
+    }
+
+    function lsSet(key, val) {
+        try {
+            window.localStorage.setItem(key, String(val));
+        } catch (e) {}
+    }
+
+    function t(key) {
+        const dict = I18N[state.lang] || I18N['zh-CN'];
+        return dict[key] !== undefined ? dict[key] : (I18N['zh-CN'][key] || key);
+    }
+
+    function getTbody() {
+        return document.getElementById('account-table-body') || document.getElementById('account-tbody');
+    }
+
+    function getTableWrap() {
+        return document.querySelector('.table-wrap');
+    }
+
+    function getSearchInput() {
+        return document.getElementById('search-input') || document.getElementById('account-search');
+    }
+
+    function getRows() {
+        const tbody = getTbody();
+        if (!tbody) return [];
+        return Array.from(tbody.querySelectorAll('tr.acc-row, tr.account-row'));
+    }
+
+    function getVisibleRows() {
+        return getRows().filter(r => !r.hidden && r.style.display !== 'none');
+    }
+
+    function pad2(n) {
+        return String(n).padStart(2, '0');
+    }
+
+    /* ------------------------------------------------------------
+     * 1. URL Query Overrides, Theme Bridge & Bilingual i18n
+     * ------------------------------------------------------------ */
+    function initFromQueryAndStorage() {
+        const params = new URLSearchParams(window.location.search || '');
+        const qTheme = params.get('theme');
+        const qMasked = params.get('masked');
+        const qLang = params.get('lang');
+        const qRefresh = params.get('refresh');
+
+        const savedTheme = lsGet('hub_theme', 'auto');
+        state.theme = VALID_THEMES.includes(qTheme) ? qTheme : (VALID_THEMES.includes(savedTheme) ? savedTheme : 'auto');
+
+        if (qMasked === '1' || qMasked === 'true') {
+            state.isMasked = true;
+        } else if (qMasked === '0' || qMasked === 'false') {
+            state.isMasked = false;
+        } else {
+            state.isMasked = lsGet('hub_account_mask', '0') === '1';
+        }
+
+        const savedLang = lsGet('hub_lang', 'zh-CN');
+        state.lang = VALID_LANGS.includes(qLang) ? qLang : (VALID_LANGS.includes(savedLang) ? savedLang : 'zh-CN');
+
+        const savedRefresh = lsGet('hub_refresh_sec', '5');
+        const parsedRefresh = parseInt(qRefresh !== null ? qRefresh : savedRefresh, 10);
+        state.refreshSec = Number.isFinite(parsedRefresh) && parsedRefresh >= 0 ? parsedRefresh : 5;
+
+        state.hideExhausted = lsGet('hub_hide_exhausted', '0') === '1';
+        state.defaultSort = lsGet('hub_default_sort', 'default');
+        if (state.defaultSort && state.defaultSort !== 'default') {
+            state.currentSortMode = state.defaultSort;
+        }
+    }
+
+    function resolveEffectiveTheme(pref) {
+        if (pref === 'dark' || pref === 'light') return pref;
+        if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+            return 'dark';
+        }
+        return 'light';
+    }
+
+    function applyTheme(pref) {
+        state.theme = VALID_THEMES.includes(pref) ? pref : 'auto';
+        lsSet('hub_theme', state.theme);
+        const effective = resolveEffectiveTheme(state.theme);
+        document.documentElement.setAttribute('data-theme', effective);
+        document.documentElement.setAttribute('data-theme-pref', state.theme);
+
+        const btn = document.getElementById('btn-theme-toggle');
+        if (btn) {
+            const titleKey = state.theme === 'dark' ? 'themeDark' : (state.theme === 'light' ? 'themeLight' : 'themeAuto');
+            btn.title = t(titleKey);
+            btn.setAttribute('data-theme-pref', state.theme);
+        }
+
+        const cfgTheme = document.getElementById('cfg-theme');
+        if (cfgTheme) cfgTheme.value = state.theme;
+
+        try {
+            if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.hubTheme) {
+                window.webkit.messageHandlers.hubTheme.postMessage(effective);
+            }
+        } catch (e) {}
+    }
+
+    function cycleTheme() {
+        const idx = VALID_THEMES.indexOf(state.theme);
+        const next = VALID_THEMES[(idx + 1) % VALID_THEMES.length];
+        applyTheme(next);
+    }
+
+    function applyLanguage(lang) {
+        state.lang = VALID_LANGS.includes(lang) ? lang : 'zh-CN';
+        lsSet('hub_lang', state.lang);
+        document.documentElement.setAttribute('lang', state.lang);
+
+        const addBtn = document.getElementById('btn-add-account');
+        if (addBtn) {
+            const sp = addBtn.querySelector('.btn-lbl');
+            if (sp) sp.textContent = t('add');
+            else if (addBtn.childNodes.length === 1 && addBtn.childNodes[0].nodeType === 3) addBtn.textContent = t('add');
+        }
+        const refBtn = document.getElementById('btn-refresh-all');
+        if (refBtn) {
+            const sp = refBtn.querySelector('.btn-lbl');
+            if (sp) sp.textContent = t('refresh');
+        }
+        const setBtn = document.getElementById('btn-settings');
+        if (setBtn) {
+            const sp = setBtn.querySelector('.btn-lbl');
+            if (sp) sp.textContent = t('settings');
+        }
+        const searchIn = getSearchInput();
+        if (searchIn) searchIn.placeholder = t('searchPlaceholder');
+
+        const statusSel = document.getElementById('status-filter-select');
+        if (statusSel) {
+            const map = {
+                all: 'statusAll',
+                usable: 'statusUsable',
+                plentiful: 'statusPlentiful',
+                healthy: 'statusPlentiful',
+                warning: 'statusWarning',
+                exhausted: 'statusExhausted',
+                blocked: 'statusBlocked'
+            };
+            Array.from(statusSel.options).forEach(opt => {
+                if (map[opt.value]) opt.textContent = t(map[opt.value]);
+            });
+        }
+        const tierSel = document.getElementById('tier-filter-select');
+        if (tierSel) {
+            const map = { all: 'tierAll', '': 'tierAll', '20x_ultra': 'tierUltra', PRO: 'tierPro', FREE: 'tierFree' };
+            Array.from(tierSel.options).forEach(opt => {
+                if (map[opt.value]) opt.textContent = t(map[opt.value]);
+            });
+        }
+        const rotSel = document.getElementById('btn-rotation-toggle');
+        if (rotSel) {
+            const map = { gemini: 'rotGemini', ultra_only: 'rotUltra', pro_only: 'rotPro', opus_55: 'rotOpus', free_only: 'rotFree', off: 'rotOff' };
+            Array.from(rotSel.options).forEach(opt => {
+                if (map[opt.value]) opt.textContent = t(map[opt.value]);
+            });
+        }
+
+        const offlineBanner = document.getElementById('offline-banner');
+        if (offlineBanner) {
+            const sp = offlineBanner.querySelector('.offline-text');
+            if (sp) sp.textContent = t('offlineMsg');
+        }
+
+        const cfgLang = document.getElementById('cfg-lang');
+        if (cfgLang) cfgLang.value = state.lang;
+
+        applyMask();
+        tickCountdowns();
+        filterTable();
+    }
+
+    /* ------------------------------------------------------------
+     * 2. Toast & Non-blocking Modals
+     * ------------------------------------------------------------ */
+    function showToast(msg, type) {
+        const kind = type || 'info';
+        const container = document.getElementById('toast-container') || document.getElementById('toast');
+        if (!container) return;
+
+        if (container.id === 'toast-container') {
+            container.innerHTML = '';
+            const item = document.createElement('div');
+            item.className = 'toast-item toast-' + kind;
+            item.textContent = msg;
+            container.appendChild(item);
+            container.classList.add('show');
+            clearTimeout(state.toastTimerId);
+            state.toastTimerId = setTimeout(() => {
+                container.classList.remove('show');
+                container.innerHTML = '';
+            }, 2800);
+        } else {
+            container.textContent = msg;
+            container.className = 'toast font-mono toast-' + kind;
+            container.style.display = 'block';
+            clearTimeout(state.toastTimerId);
+            state.toastTimerId = setTimeout(() => {
+                container.style.display = 'none';
+            }, 2800);
+        }
+    }
+
+    function openConfirmModal(title, bodyText, onConfirm) {
+        const backdrop = document.getElementById('confirm-modal') || document.getElementById('neo-modal-backdrop');
+        const titleEl = document.getElementById('confirm-modal-title') || document.getElementById('modal-title');
+        const bodyEl = document.getElementById('confirm-modal-body') || document.getElementById('modal-body');
+        const okBtn = document.getElementById('confirm-modal-ok') || document.getElementById('modal-btn-confirm');
+        if (!backdrop || !titleEl || !bodyEl) return;
+
+        titleEl.textContent = title || t('confirmTitle');
+        bodyEl.textContent = bodyText || '';
+        state.pendingConfirmCb = typeof onConfirm === 'function' ? onConfirm : null;
+
+        if (okBtn) okBtn.textContent = t('confirmOk');
+        backdrop.classList.add('show');
+        backdrop.hidden = false;
+        setTimeout(() => {
+            if (okBtn) okBtn.focus();
+        }, 30);
+    }
+
+    function closeConfirmModal(confirmed) {
+        const backdrop = document.getElementById('confirm-modal') || document.getElementById('neo-modal-backdrop');
+        if (backdrop) {
+            backdrop.classList.remove('show');
+            backdrop.hidden = true;
+        }
+        const cb = state.pendingConfirmCb;
+        state.pendingConfirmCb = null;
+        if (confirmed && typeof cb === 'function') {
+            cb();
+        }
+    }
+
+    function openHelpModal() {
+        const backdrop = document.getElementById('help-modal');
+        if (!backdrop) {
+            openSettingsModal();
+            switchSettingsTab('shortcuts');
+            return;
+        }
+        backdrop.classList.add('show');
+        backdrop.hidden = false;
+    }
+
+    function closeHelpModal() {
+        const backdrop = document.getElementById('help-modal');
+        if (backdrop) {
+            backdrop.classList.remove('show');
+            backdrop.hidden = true;
+        }
+    }
+
+    function isAnyModalOpen() {
+        const ids = ['confirm-modal', 'neo-modal-backdrop', 'help-modal', 'import-modal', 'import-modal-backdrop', 'settings-modal', 'settings-modal-backdrop'];
+        return ids.some(id => {
+            const el = document.getElementById(id);
+            return el && el.classList.contains('show');
+        });
+    }
+
+    /* ------------------------------------------------------------
+     * 3. Live 1000ms Countdown Ticker
+     * ------------------------------------------------------------ */
+    function formatCountdownDiff(diffSec) {
+        if (diffSec <= 0) return t('soon');
+        if (diffSec < 60) return diffSec + 's';
+        if (diffSec < 3600) {
+            const m = Math.floor(diffSec / 60);
+            const s = diffSec % 60;
+            return pad2(m) + 'm ' + pad2(s) + 's';
+        }
+        if (diffSec < 86400) {
+            const h = Math.floor(diffSec / 3600);
+            const m = Math.floor((diffSec % 3600) / 60);
+            return h + 'h ' + pad2(m) + 'm';
+        }
+        const d = Math.floor(diffSec / 86400);
+        const h = Math.floor((diffSec % 86400) / 3600);
+        return d + 'd ' + pad2(h) + 'h';
+    }
+
+    function tickCountdowns() {
+        const nowSec = Math.floor(Date.now() / 1000);
+        document.querySelectorAll('.q-reset[data-reset-ts]').forEach(el => {
+            const rawTs = parseInt(el.getAttribute('data-reset-ts') || '0', 10);
+            const pct = parseFloat(el.getAttribute('data-quota-pct') || '0');
+            const winType = el.getAttribute('data-window') || 'w';
+            const unwarmed = el.getAttribute('data-unwarmed') === '1';
+
+            if (el.classList.contains('q-reset-exhausted')) {
+                el.textContent = t('depleted');
+                return;
+            }
+            if (unwarmed || !rawTs || rawTs <= 0) {
+                if (pct >= 100 && winType === 'w') {
+                    el.textContent = t('full');
+                } else if (winType === '5h' && unwarmed) {
+                    el.textContent = '4h 59m';
+                }
+                return;
+            }
+            const diff = rawTs - nowSec;
+            el.textContent = formatCountdownDiff(diff);
+        });
+    }
+
+    function startCountdownTicker() {
+        if (state.countdownTimerId) {
+            clearInterval(state.countdownTimerId);
+        }
+        tickCountdowns();
+        state.countdownTimerId = setInterval(tickCountdowns, 1000);
+    }
+
+    /* ------------------------------------------------------------
+     * 4. Smart Anti-Collision Privacy Mask
+     * ------------------------------------------------------------ */
+    function baseMaskLocal(local, prefixLen) {
+        if (!local) return '******';
+        if (local.length <= 3) return '*'.repeat(Math.max(4, local.length));
+        const head = local.slice(0, Math.min(prefixLen, local.length - 2));
+        const tail = local.slice(-2);
+        return head + '***' + tail;
+    }
+
+    function computeMaskMap(rows) {
+        const emails = rows.map(r => r.getAttribute('data-email') || '').filter(Boolean);
+        const result = new Map();
+        const buckets = new Map();
+
+        emails.forEach(em => {
+            const local = em.includes('@') ? em.split('@')[0] : em;
+            const m1 = baseMaskLocal(local, 1);
+            if (!buckets.has(m1)) buckets.set(m1, []);
+            buckets.get(m1).push(em);
+        });
+
+        buckets.forEach((group, m1) => {
+            if (group.length === 1) {
+                result.set(group[0], m1);
+                return;
+            }
+            const sub2 = new Map();
+            group.forEach(em => {
+                const local = em.includes('@') ? em.split('@')[0] : em;
+                const m2 = baseMaskLocal(local, 2);
+                if (!sub2.has(m2)) sub2.set(m2, []);
+                sub2.get(m2).push(em);
+            });
+            sub2.forEach((g2, m2) => {
+                if (g2.length === 1) {
+                    result.set(g2[0], m2);
+                    return;
+                }
+                g2.forEach(em => {
+                    const parts = em.split('@');
+                    const local = parts[0] || em;
+                    const dom = parts[1] ? '@' + parts[1].slice(0, 2) : '';
+                    result.set(em, baseMaskLocal(local, 3) + dom);
+                });
+            });
+        });
+
+        return result;
+    }
+
+    function applyMask() {
+        const maskBtn = document.getElementById('btn-mask-toggle');
+        if (maskBtn) {
+            maskBtn.classList.toggle('active', state.isMasked);
+            const lbl = maskBtn.querySelector('.btn-lbl') || document.getElementById('btn-mask-text');
+            if (lbl) lbl.textContent = state.isMasked ? t('unmask') : t('mask');
+        }
+        const cfgMask = document.getElementById('cfg-mask-default');
+        if (cfgMask) cfgMask.checked = state.isMasked;
+
+        const rows = getRows();
+        const maskMap = computeMaskMap(rows);
+
+        rows.forEach(row => {
+            const email = row.getAttribute('data-email') || '';
+            const shortName = row.getAttribute('data-display-name') || (email.includes('@') ? email.split('@')[0] : email);
+            const maskedName = maskMap.get(email) || row.getAttribute('data-masked-name') || baseMaskLocal(shortName, 1);
+
+            const nameEl = row.querySelector('.acct-name, .email-text');
+            if (nameEl) {
+                nameEl.textContent = state.isMasked ? maskedName : shortName;
+                nameEl.title = state.isMasked ? t('copiedMasked') : email;
+            }
+            const cb = row.querySelector('.row-cb, .row-select-cb');
+            if (cb) {
+                cb.title = state.isMasked ? '' : email;
+            }
+        });
+
+        const pill = document.getElementById('active-account-pill') || document.getElementById('active-email-pill');
+        if (pill) {
+            const activeEmailEl = pill.querySelector('.active-email, .active-email-val');
+            let rawActive = state.rawEmailMap.get(pill)
+                || pill.getAttribute('data-active-email')
+                || (activeEmailEl ? activeEmailEl.getAttribute('data-active-email') : '')
+                || (activeEmailEl ? activeEmailEl.textContent.trim() : '')
+                || '';
+            if (rawActive) {
+                state.rawEmailMap.set(pill, rawActive);
+                const shortActive = rawActive.includes('@') ? rawActive.split('@')[0] : rawActive;
+                const maskedActive = maskMap.get(rawActive) || baseMaskLocal(shortActive, 1);
+                if (activeEmailEl) {
+                    activeEmailEl.textContent = state.isMasked ? maskedActive : shortActive;
+                    if (state.isMasked) activeEmailEl.removeAttribute('data-active-email');
+                }
+                if (state.isMasked) pill.removeAttribute('data-active-email');
+                pill.title = state.isMasked ? t('copiedMasked') : rawActive;
+            }
+        }
+    }
+
+    function toggleMask() {
+        state.isMasked = !state.isMasked;
+        lsSet('hub_account_mask', state.isMasked ? '1' : '0');
+        applyMask();
+        showToast(state.isMasked ? t('maskOnToast') : t('maskOffToast'), 'info');
+    }
+
+    /* ------------------------------------------------------------
+     * 5. Filtering, Sorting & Pagination
+     * ------------------------------------------------------------ */
+    function sortValue(row, mode) {
+        if (mode === 'tier' || mode === 'tier_asc') {
+            const isUltra = row.getAttribute('data-ultra') === '1';
+            const tier = row.getAttribute('data-tier') || 'FREE';
+            if (isUltra) return 0;
+            if (tier === 'PRO') return 1;
+            return 2;
+        }
+        if (mode === 'email' || mode === 'email_asc') {
+            return (row.getAttribute('data-email') || '').toLowerCase();
+        }
+        if (mode.startsWith('gemini_5h')) return parseFloat(row.getAttribute('data-gemini-5h') || '-1');
+        if (mode.startsWith('gemini_w')) return parseFloat(row.getAttribute('data-gemini-w') || '0');
+        if (mode.startsWith('claude_5h')) return parseFloat(row.getAttribute('data-claude-5h') || '-1');
+        if (mode.startsWith('claude_w')) return parseFloat(row.getAttribute('data-claude-w') || '0');
+        return parseInt(row.getAttribute('data-index') || row.getAttribute('data-orig-idx') || '0', 10);
+    }
+
+    function updateSortHeaders() {
+        document.querySelectorAll('th.sortable[data-sort]').forEach(th => {
+            const base = th.getAttribute('data-sort') || '';
+            const ind = th.querySelector('.sort-ind');
+            const m = state.currentSortMode;
+            const active = (m === base) || (base === 'gemini_5h_desc' && m.startsWith('gemini_')) || (base === 'claude_5h_desc' && m.startsWith('claude_'));
+            th.classList.toggle('is-sorted', active && m !== 'default');
+            if (ind) {
+                if (!active || m === 'default') ind.textContent = '';
+                else if (m.endsWith('_asc') || m === 'tier' || m === 'email') ind.textContent = '▲';
+                else ind.textContent = '▼';
+            }
+        });
+    }
+
+    function cycleColumnSort(baseSort) {
+        if (baseSort === 'tier' || baseSort === 'email') {
+            state.currentSortMode = state.currentSortMode === baseSort ? 'default' : baseSort;
+        } else if (baseSort === 'gemini_5h_desc') {
+            const seq = ['gemini_5h_desc', 'gemini_w_desc', 'gemini_w_asc', 'default'];
+            const idx = seq.indexOf(state.currentSortMode);
+            state.currentSortMode = seq[(idx + 1) % seq.length];
+        } else if (baseSort === 'claude_5h_desc') {
+            const seq = ['claude_5h_desc', 'claude_w_desc', 'claude_w_asc', 'default'];
+            const idx = seq.indexOf(state.currentSortMode);
+            state.currentSortMode = seq[(idx + 1) % seq.length];
+        }
+        state.currentPage = 1;
+        updateSortHeaders();
+        filterTable();
+    }
+
+    function filterTable() {
+        const tbody = getTbody();
+        if (!tbody) return;
+        const allRows = getRows();
+
+        if (allRows.length > 0) {
+            allRows.sort((a, b) => {
+                if (state.currentSortMode !== 'default') {
+                    const va = sortValue(a, state.currentSortMode);
+                    const vb = sortValue(b, state.currentSortMode);
+                    if (va !== vb) {
+                        if (typeof va === 'string') return va.localeCompare(vb);
+                        if (state.currentSortMode.endsWith('_asc') || state.currentSortMode === 'tier') return va - vb;
+                        return vb - va;
+                    }
+                }
+                const ia = parseInt(a.getAttribute('data-index') || a.getAttribute('data-orig-idx') || '0', 10);
+                const ib = parseInt(b.getAttribute('data-index') || b.getAttribute('data-orig-idx') || '0', 10);
+                return ia - ib;
+            });
+            allRows.forEach(r => tbody.appendChild(r));
+        }
+
+        const searchIn = getSearchInput();
+        const q = searchIn ? searchIn.value.trim().toLowerCase() : '';
+        const clearBtn = document.getElementById('btn-search-clear') || document.getElementById('clear-search');
+        if (clearBtn) clearBtn.hidden = !q;
+
+        const statusSel = document.getElementById('status-filter-select');
+        const statusVal = statusSel ? statusSel.value : 'all';
+        const tierSel = document.getElementById('tier-filter-select');
+        const tierVal = tierSel ? tierSel.value : 'all';
+
+        let proCount = 0;
+        let ultraCount = 0;
+        let freeCount = 0;
+        let gReady = 0;
+        let cReady = 0;
+        const matched = [];
+
+        allRows.forEach(row => {
+            const email = (row.getAttribute('data-email') || '').toLowerCase();
+            const tier = (row.getAttribute('data-tier') || 'FREE').toUpperCase();
+            const isUltra = row.getAttribute('data-ultra') === '1';
+            const isBlocked = row.getAttribute('data-blocked') === '1';
+            const isCn = row.getAttribute('data-region-cn') === '1' || row.getAttribute('data-region-restricted') === '1';
+            const isUsable = row.getAttribute('data-usable') !== '0' && !isBlocked && !isCn;
+            const g5 = parseFloat(row.getAttribute('data-gemini-5h') || '-1');
+            const gw = parseFloat(row.getAttribute('data-gemini-w') || '1');
+            const c5 = parseFloat(row.getAttribute('data-claude-5h') || '-1');
+            const cw = parseFloat(row.getAttribute('data-claude-w') || '1');
+            const cDisabled = row.getAttribute('data-claude-disabled') === '1';
+
+            if (tier === 'PRO' || isUltra) {
+                proCount++;
+                if (isUltra) ultraCount++;
+            } else {
+                freeCount++;
+            }
+
+            if (isUsable && gw >= 0.01 && (g5 < 0 || g5 > 0.0001)) gReady++;
+            if (isUsable && !cDisabled && cw >= 0.01 && (c5 < 0 || c5 > 0.0001)) cReady++;
+
+            const matchQ = !q || email.includes(q)
+                || (q === 'ultra' && isUltra)
+                || (q === 'pro' && tier === 'PRO')
+                || (q === 'free' && tier === 'FREE')
+                || ((q === 'cn' || q === 'blocked') && (isCn || isBlocked));
+
+            let matchStatus = true;
+            if (statusVal === 'usable') matchStatus = isUsable && gw >= 0.01;
+            else if (statusVal === 'plentiful' || statusVal === 'healthy') matchStatus = isUsable && gw >= 0.5 && (cDisabled || cw >= 0.5);
+            else if (statusVal === 'warning') matchStatus = !isBlocked && gw >= 0.01 && (gw < 0.15 || (!cDisabled && cw < 0.15) || (g5 >= 0 && g5 < 0.15));
+            else if (statusVal === 'exhausted') matchStatus = gw < 0.01;
+            else if (statusVal === 'blocked') matchStatus = isBlocked || isCn;
+
+            let matchTier = true;
+            if (tierVal === '20x_ultra' || tierVal === 'ULTRA') matchTier = isUltra;
+            else if (tierVal === 'PRO') matchTier = (tier === 'PRO' || isUltra);
+            else if (tierVal === 'FREE') matchTier = (tier === 'FREE' && !isUltra);
+
+            const matchHideEx = !state.hideExhausted || gw >= 0.01;
+
+            if (matchQ && matchStatus && matchTier && matchHideEx) {
+                matched.push(row);
+            } else {
+                row.hidden = true;
+                row.style.display = 'none';
+            }
+        });
+
+        const totalMatched = matched.length;
+        const totalPages = Math.max(1, Math.ceil(totalMatched / PAGE_SIZE));
+        if (state.currentPage > totalPages) state.currentPage = totalPages;
+        if (state.currentPage < 1) state.currentPage = 1;
+
+        const startIdx = (state.currentPage - 1) * PAGE_SIZE;
+        const endIdx = startIdx + PAGE_SIZE;
+        matched.forEach((row, idx) => {
+            const visible = idx >= startIdx && idx < endIdx;
+            row.hidden = !visible;
+            row.style.display = visible ? '' : 'none';
+        });
+
+        const emptyRow = document.getElementById('empty-state-row');
+        if (emptyRow) {
+            emptyRow.hidden = totalMatched > 0;
+            emptyRow.style.display = totalMatched > 0 ? 'none' : '';
+        }
+
+        const countPill = document.getElementById('pool-count-pill') || document.getElementById('filter-counter');
+        if (countPill) {
+            countPill.textContent = 'G:' + gReady + ' C:' + cReady + ' · ' + totalMatched + '/' + allRows.length;
+        }
+
+        const tierSummary = document.getElementById('footer-tier-summary');
+        if (tierSummary) {
+            if (state.lang === 'en') {
+                tierSummary.textContent = ultraCount > 0
+                    ? (allRows.length + ' Total · PRO ' + proCount + ' (' + ultraCount + ' ULTRA) · FREE ' + freeCount)
+                    : (allRows.length + ' Total · PRO ' + proCount + ' · FREE ' + freeCount);
+            } else {
+                tierSummary.textContent = ultraCount > 0
+                    ? ('共 ' + allRows.length + ' · PRO ' + proCount + ' (含 ULTRA ' + ultraCount + ') · FREE ' + freeCount)
+                    : ('共 ' + allRows.length + ' · PRO ' + proCount + ' · FREE ' + freeCount);
+            }
+        }
+
+        const pagBar = document.getElementById('pagination-bar');
+        const shortcutsHint = document.getElementById('footer-shortcuts');
+        const needPagination = totalMatched > PAGE_SIZE;
+        if (pagBar) {
+            pagBar.hidden = !needPagination;
+            pagBar.style.display = needPagination ? 'inline-flex' : 'none';
+        }
+        if (shortcutsHint) {
+            shortcutsHint.hidden = needPagination;
+            shortcutsHint.style.display = needPagination ? 'none' : 'inline-flex';
+        }
+
+        const pageInfo = document.getElementById('page-info') || document.getElementById('page-indicator');
+        if (pageInfo) pageInfo.textContent = state.currentPage + ' / ' + totalPages;
+
+        const btnPrev = document.getElementById('btn-prev-page');
+        const btnNext = document.getElementById('btn-next-page');
+        if (btnPrev) btnPrev.disabled = state.currentPage <= 1;
+        if (btnNext) btnNext.disabled = state.currentPage >= totalPages;
+
+        restoreSelectionState();
+        applyFocusHighlight();
+    }
+
+    function clearSearch() {
+        const input = getSearchInput();
+        if (input) {
+            input.value = '';
+            input.focus();
+        }
+        state.currentPage = 1;
+        filterTable();
+    }
+
+    function resetAllFilters() {
+        const input = getSearchInput();
+        if (input) input.value = '';
+        const statusSel = document.getElementById('status-filter-select');
+        if (statusSel) statusSel.value = 'all';
+        const tierSel = document.getElementById('tier-filter-select');
+        if (tierSel) tierSel.value = 'all';
+        state.currentSortMode = 'default';
+        state.currentPage = 1;
+        updateSortHeaders();
+        filterTable();
+    }
+
+    function changePage(delta) {
+        state.currentPage += delta;
+        filterTable();
+    }
+
+    /* ------------------------------------------------------------
+     * 6. Selection & Batch Actions
+     * ------------------------------------------------------------ */
+    function updateBatchBar() {
+        const bar = document.getElementById('batch-action-bar');
+        const countEl = document.getElementById('batch-selected-count');
+        const count = state.selectedEmails.size;
+        if (countEl) countEl.textContent = String(count);
+        if (bar) {
+            bar.hidden = count === 0;
+            bar.style.display = count > 0 ? 'inline-flex' : 'none';
+        }
+    }
+
+    function updateMasterCheckbox() {
+        const masterCb = document.getElementById('select-all-cb') || document.getElementById('master-select-cb');
+        if (!masterCb) return;
+        const vis = getVisibleRows();
+        if (vis.length === 0) {
+            masterCb.checked = false;
+            masterCb.indeterminate = false;
+            return;
+        }
+        let checked = 0;
+        vis.forEach(r => {
+            if (state.selectedEmails.has(r.getAttribute('data-email') || '')) checked++;
+        });
+        masterCb.checked = checked === vis.length;
+        masterCb.indeterminate = checked > 0 && checked < vis.length;
+    }
+
+    function restoreSelectionState() {
+        getRows().forEach(row => {
+            const email = row.getAttribute('data-email') || '';
+            const cb = row.querySelector('.row-cb, .row-select-cb');
+            const selected = state.selectedEmails.has(email);
+            row.classList.toggle('is-selected', selected);
+            row.classList.toggle('is-row-selected', selected);
+            if (cb) cb.checked = selected;
+        });
+        updateBatchBar();
+        updateMasterCheckbox();
+    }
+
+    function onRowSelectChange(cb) {
+        const row = cb.closest('tr.acc-row, tr.account-row');
+        const email = cb.getAttribute('data-email') || (row ? row.getAttribute('data-email') : '') || cb.value;
+        if (!email) return;
+        if (cb.checked) state.selectedEmails.add(email);
+        else state.selectedEmails.delete(email);
+        if (row) {
+            row.classList.toggle('is-selected', cb.checked);
+            row.classList.toggle('is-row-selected', cb.checked);
+        }
+        updateBatchBar();
+        updateMasterCheckbox();
+    }
+
+    function toggleSelectAll(masterCb) {
+        const check = Boolean(masterCb && masterCb.checked);
+        getVisibleRows().forEach(row => {
+            const email = row.getAttribute('data-email') || '';
+            if (!email) return;
+            if (check) state.selectedEmails.add(email);
+            else state.selectedEmails.delete(email);
+        });
+        restoreSelectionState();
+    }
+
+    function clearSelection() {
+        state.selectedEmails.clear();
+        restoreSelectionState();
+    }
+
+    async function doBatchRefresh() {
+        const list = Array.from(state.selectedEmails);
+        if (list.length === 0) return;
+        showToast(t('refreshRow'), 'info');
+        for (let i = 0; i < list.length; i++) {
+            await refreshSingleAccount(list[i], true);
+        }
+        await fetchTableSafely();
+        showToast(t('refreshDone'), 'success');
+    }
+
+    async function doBatchExport() {
+        if (state.selectedEmails.size === 0) return;
+        try {
+            const resp = await fetch('/api/export_selected', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ emails: Array.from(state.selectedEmails) })
+            });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const blob = await resp.blob();
+            const now = new Date();
+            const ts = now.getFullYear() + pad2(now.getMonth() + 1) + pad2(now.getDate()) + '_' + pad2(now.getHours()) + pad2(now.getMinutes());
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'antigravity_selected_' + ts + '.json';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            window.URL.revokeObjectURL(url);
+        } catch (err) {
+            showToast('Export failed: ' + err.message, 'error');
+        }
+    }
+
+    function doBatchDelete() {
+        if (state.selectedEmails.size === 0) return;
+        const activeRow = document.querySelector('tr.is-active, tr[data-is-active="1"]');
+        const activeEmail = activeRow ? (activeRow.getAttribute('data-email') || '') : '';
+        const selected = Array.from(state.selectedEmails);
+        const toDelete = selected.filter(e => e !== activeEmail);
+
+        if (toDelete.length === 0) {
+            openConfirmModal(t('confirmTitle'), t('deleteActiveOnly'), null);
+            return;
+        }
+        let msg = t('deleteConfirmPrefix') + toDelete.length + t('deleteConfirmSuffix');
+        if (activeEmail && state.selectedEmails.has(activeEmail)) {
+            msg += '\n\n' + t('deleteActiveNote');
+        }
+        openConfirmModal(t('confirmTitle'), msg, async () => {
+            showToast(t('deleting'), 'info');
+            try {
+                const resp = await fetch('/api/delete_accounts', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ emails: toDelete })
+                });
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                const html = await resp.text();
+                toDelete.forEach(e => state.selectedEmails.delete(e));
+                applyTbodyAndOOB(html);
+                showToast(t('deleteDone') + toDelete.length, 'success');
+            } catch (err) {
+                showToast('Delete failed: ' + err.message, 'error');
+            }
+        });
+    }
+
+    /* ------------------------------------------------------------
+     * 7. Polling, Offline Banner & OOB Preservation
+     * ------------------------------------------------------------ */
+    function setOfflineState(offline) {
+        state.isOffline = offline;
+        const banner = document.getElementById('offline-banner');
+        const dot = document.getElementById('sync-dot');
+        if (banner) {
+            banner.hidden = !offline;
+            banner.style.display = offline ? 'flex' : 'none';
+        }
+        if (dot) {
+            dot.classList.toggle('is-offline', offline);
+        }
+    }
+
+    function applyTbodyAndOOB(html) {
+        if (!html) return;
+        const parser = new DOMParser();
+        const docAll = parser.parseFromString(html, 'text/html');
+
+        const serverVerMarker = docAll.getElementById('hub-version-marker');
+        if (serverVerMarker) {
+            const clientVer = document.body ? document.body.getAttribute('data-hub-version') : null;
+            const serverVer = serverVerMarker.getAttribute('data-version');
+            if (clientVer && serverVer && clientVer !== serverVer) {
+                window.location.reload();
+                return;
+            }
+        }
+
+        const oobs = docAll.querySelectorAll('[hx-swap-oob]');
+        oobs.forEach(oob => {
+            const attr = oob.getAttribute('hx-swap-oob') || '';
+            let targetEl = null;
+            if (attr.includes(':')) {
+                const sel = attr.split(':').slice(1).join(':').trim();
+                targetEl = document.querySelector(sel);
+            } else if (oob.id) {
+                targetEl = document.getElementById(oob.id);
+            }
+            if (!targetEl) return;
+
+            if (targetEl.id === 'btn-rotation-toggle' && document.activeElement === targetEl) {
+                return;
+            }
+            targetEl.outerHTML = oob.outerHTML;
+        });
+
+        const tableDoc = parser.parseFromString('<table><tbody>' + html + '</tbody></table>', 'text/html');
+        const trs = tableDoc.querySelectorAll('tbody > tr.acc-row, tbody > tr.account-row, tr.acc-row, tr.account-row');
+        const tbody = getTbody();
+        if (tbody && trs.length > 0) {
+            const wrap = getTableWrap();
+            const prevScroll = wrap ? wrap.scrollTop : 0;
+            const emptyRow = document.getElementById('empty-state-row');
+
+            tbody.innerHTML = '';
+            trs.forEach(tr => tbody.appendChild(document.importNode(tr, true)));
+            if (emptyRow) tbody.appendChild(emptyRow);
+
+            filterTable();
+            applyMask();
+            tickCountdowns();
+            initDragSort();
+
+            if (wrap) wrap.scrollTop = prevScroll;
+        }
+    }
+
+    async function fetchTableSafely() {
+        if (state.isReordering) return;
+        try {
+            const resp = await fetch('/api/table', { cache: 'no-store' });
+            if (!resp.ok) {
+                setOfflineState(true);
+                return;
+            }
+            const html = await resp.text();
+            setOfflineState(false);
+            applyTbodyAndOOB(html);
+        } catch (e) {
+            setOfflineState(true);
+        }
+    }
+
+    function setupAutoRefreshTimer() {
+        if (state.refreshTimerId) {
+            clearInterval(state.refreshTimerId);
+            state.refreshTimerId = null;
+        }
+        if (state.refreshSec > 0) {
+            state.refreshTimerId = setInterval(fetchTableSafely, state.refreshSec * 1000);
+        }
+    }
+
+    /* ------------------------------------------------------------
+     * 8. Account Actions, Copy & Context Menu
+     * ------------------------------------------------------------ */
+    function fallbackCopyText(text) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        let ok = false;
+        try {
+            ok = document.execCommand('copy');
+        } catch (e) {
+            ok = false;
+        }
+        document.body.removeChild(ta);
+        return ok;
+    }
+
+    function copyText(text, triggerBtn) {
+        if (!text) return;
+        const done = () => {
+            showToast(state.isMasked ? t('copiedMasked') : (t('copied') + text), 'success');
+            if (triggerBtn) {
+                const orig = triggerBtn.innerHTML;
+                triggerBtn.textContent = '✓';
+                triggerBtn.classList.add('is-copied');
+                setTimeout(() => {
+                    triggerBtn.innerHTML = orig;
+                    triggerBtn.classList.remove('is-copied');
+                }, 900);
+            }
+        };
+
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done).catch(() => {
+                if (fallbackCopyText(text)) done();
+                else showToast(t('copyFailed'), 'error');
+            });
+        } else if (fallbackCopyText(text)) {
+            done();
+        } else {
+            showToast(t('copyFailed'), 'error');
+        }
+    }
+
+    async function triggerFullRefresh(btn) {
+        const targetBtn = btn || document.getElementById('btn-refresh-all');
+        const loadingBar = document.getElementById('loading-bar');
+        if (loadingBar) loadingBar.style.display = 'block';
+        if (targetBtn) {
+            targetBtn.disabled = true;
+            targetBtn.classList.add('is-spinning');
+        }
+        showToast(t('refreshingAll'), 'info');
+        try {
+            const resp = await fetch('/api/refresh', { method: 'POST' });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const html = await resp.text();
+            applyTbodyAndOOB(html);
+            setOfflineState(false);
+            showToast(t('refreshDone'), 'success');
+        } catch (err) {
+            showToast('Refresh failed: ' + err.message, 'error');
+        } finally {
+            if (loadingBar) loadingBar.style.display = 'none';
+            if (targetBtn) {
+                targetBtn.disabled = false;
+                targetBtn.classList.remove('is-spinning');
+            }
+        }
+    }
+
+    async function refreshSingleAccount(email, silent) {
+        if (!email) return;
+        if (!silent) showToast(t('refreshRow'), 'info');
+        try {
+            const resp = await fetch('/api/refresh', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email: email })
+            });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const html = await resp.text();
+            if (!silent) {
+                applyTbodyAndOOB(html);
+                showToast(t('refreshRowDone'), 'success');
+            }
+        } catch (err) {
+            if (!silent) showToast('Refresh failed: ' + err.message, 'error');
+        }
+    }
+
+    async function doSwitchAccount(emailOrBtn) {
+        const email = typeof emailOrBtn === 'string'
+            ? emailOrBtn
+            : (emailOrBtn && emailOrBtn.closest('tr') ? emailOrBtn.closest('tr').getAttribute('data-email') : '');
+        if (!email) return;
+
+        showToast(t('switching'), 'info');
+        const loadingBar = document.getElementById('loading-bar');
+        if (loadingBar) loadingBar.style.display = 'block';
+        try {
+            const resp = await fetch('/api/switch', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: 'email=' + encodeURIComponent(email)
+            });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const html = await resp.text();
+            applyTbodyAndOOB(html);
+            showToast(t('switchDone'), 'success');
+        } catch (err) {
+            showToast('Switch failed: ' + err.message, 'error');
+        } finally {
+            if (loadingBar) loadingBar.style.display = 'none';
+        }
+    }
+
+    async function doUnblockAccount(emailOrBtn) {
+        const email = typeof emailOrBtn === 'string'
+            ? emailOrBtn
+            : (emailOrBtn && emailOrBtn.closest('tr') ? emailOrBtn.closest('tr').getAttribute('data-email') : '');
+        if (!email) return;
+        showToast(t('unblocking'), 'info');
+        try {
+            const resp = await fetch('/api/unblock', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: 'email=' + encodeURIComponent(email)
+            });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const html = await resp.text();
+            applyTbodyAndOOB(html);
+            showToast(t('unblockDone'), 'success');
+        } catch (err) {
+            showToast('Unblock failed: ' + err.message, 'error');
+        }
+    }
+
+    async function clearManualLock() {
+        showToast(t('unlocking'), 'info');
+        try {
+            const resp = await fetch('/api/unlock', { method: 'POST' });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const html = await resp.text();
+            applyTbodyAndOOB(html);
+            showToast(t('unlockDone'), 'success');
+        } catch (err) {
+            showToast('Unlock failed: ' + err.message, 'error');
+        }
+    }
+
+    async function doCycleTier(arg1, arg2) {
+        let email = '';
+        let nextTier = '';
+        if (typeof arg1 === 'string') {
+            email = arg1;
+            nextTier = arg2 || 'PRO';
+        } else {
+            const btn = arg2 || (arg1 && arg1.currentTarget) || null;
+            const row = btn ? btn.closest('tr.acc-row, tr.account-row') : null;
+            if (!row) return;
+            email = row.getAttribute('data-email') || '';
+            const cur = (row.getAttribute('data-tier') || 'FREE').toUpperCase();
+            nextTier = cur === 'PRO' ? 'FREE' : 'PRO';
+        }
+        if (!email) return;
+        try {
+            const resp = await fetch('/api/set_tier', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email: email, tier_override: nextTier })
+            });
+            const data = await resp.json();
+            if (data && data.ok) {
+                showToast(data.message || 'Tier updated', 'success');
+                await fetchTableSafely();
+            }
+        } catch (err) {
+            showToast('Tier update failed: ' + err.message, 'error');
+        }
+    }
+
+    async function onRotationModeChange(el) {
+        if (!el) return;
+        const reqMode = el.tagName === 'SELECT' ? el.value : '';
+        el.disabled = true;
+        try {
+            const opts = reqMode
+                ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: reqMode }) }
+                : { method: 'POST' };
+            const resp = await fetch('/api/toggle-rotation', opts);
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const res = await resp.json();
+            const mode = ROTATION_MODES.includes(res.mode) ? res.mode : 'gemini';
+            el.setAttribute('data-mode', mode);
+            if (el.tagName === 'SELECT') el.value = mode;
+            el.className = 'hdr-select rot-' + mode;
+        } catch (err) {
+            showToast('Rotation update failed: ' + err.message, 'error');
+        } finally {
+            el.disabled = false;
+        }
+    }
+
+    function openContextMenu(e, row) {
+        const menu = document.getElementById('row-context-menu');
+        if (!menu || !row) return;
+        e.preventDefault();
+        state.ctxTargetEmail = row.getAttribute('data-email') || '';
+        const isBlocked = row.getAttribute('data-blocked') === '1';
+
+        const unblockItem = menu.querySelector('[data-ctx="unblock"]');
+        if (unblockItem) unblockItem.hidden = !isBlocked;
+
+        menu.style.left = Math.min(e.clientX, window.innerWidth - 190) + 'px';
+        menu.style.top = Math.min(e.clientY, window.innerHeight - 240) + 'px';
+        menu.classList.add('show');
+        menu.hidden = false;
+    }
+
+    function closeContextMenu() {
+        const menu = document.getElementById('row-context-menu');
+        if (menu) {
+            menu.classList.remove('show');
+            menu.hidden = true;
+        }
+    }
+
+    function handleContextAction(act) {
+        const email = state.ctxTargetEmail;
+        closeContextMenu();
+        if (!email) return;
+        if (act === 'switch') doSwitchAccount(email);
+        else if (act === 'pin') pinAccountToTop(email);
+        else if (act === 'refresh') refreshSingleAccount(email, false);
+        else if (act === 'copy') copyText(email, null);
+        else if (act === 'unblock') doUnblockAccount(email);
+        else if (act === 'tier') {
+            const row = getRows().find(r => r.getAttribute('data-email') === email);
+            const cur = row ? (row.getAttribute('data-tier') || 'FREE').toUpperCase() : 'FREE';
+            doCycleTier(email, cur === 'PRO' ? 'FREE' : 'PRO');
+        } else if (act === 'export') {
+            state.selectedEmails.clear();
+            state.selectedEmails.add(email);
+            doBatchExport();
+        } else if (act === 'delete') {
+            state.selectedEmails.clear();
+            state.selectedEmails.add(email);
+            doBatchDelete();
+        }
+    }
+
+    /* ------------------------------------------------------------
+     * 9. Reorder (Boundary-Safe) & Grip-Only Drag Sort
+     * ------------------------------------------------------------ */
+    async function saveCurrentAccountOrder() {
+        state.isReordering = true;
+        const tbody = getTbody();
+        if (!tbody) {
+            state.isReordering = false;
+            return;
+        }
+        const rows = getRows();
+        rows.forEach((r, idx) => {
+            r.setAttribute('data-index', String(idx + 1));
+            r.setAttribute('data-orig-idx', String(idx + 1));
+            const numEl = r.querySelector('.row-num');
+            if (numEl) numEl.textContent = String(idx + 1);
+        });
+        const body = rows.map(r => 'order[]=' + encodeURIComponent(r.getAttribute('data-email') || '')).join('&');
+        try {
+            const resp = await fetch('/api/reorder', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: body
+            });
+            if (resp.ok) showToast(t('reordered'), 'success');
+        } catch (err) {
+            showToast('Reorder failed: ' + err.message, 'error');
+        } finally {
+            setTimeout(() => { state.isReordering = false; }, 1200);
+        }
+    }
+
+    function moveAccountRow(email, direction) {
+        if (state.currentSortMode !== 'default') {
+            showToast(t('reorderSortWarn'), 'warning');
+            return;
+        }
+        const tbody = getTbody();
+        if (!tbody) return;
+        const rows = getRows();
+        const idx = rows.findIndex(r => r.getAttribute('data-email') === email);
+        if (idx === -1) return;
+        const targetIdx = idx + direction;
+        if (targetIdx < 0 || targetIdx >= rows.length) return;
+
+        state.isReordering = true;
+        if (direction < 0) tbody.insertBefore(rows[idx], rows[targetIdx]);
+        else tbody.insertBefore(rows[targetIdx], rows[idx]);
+        saveCurrentAccountOrder();
+    }
+
+    function pinAccountToTop(email) {
+        if (state.currentSortMode !== 'default') {
+            showToast(t('reorderSortWarn'), 'warning');
+            return;
+        }
+        const tbody = getTbody();
+        if (!tbody) return;
+        const rows = getRows();
+        const idx = rows.findIndex(r => r.getAttribute('data-email') === email);
+        if (idx <= 0) return;
+        state.isReordering = true;
+        tbody.insertBefore(rows[idx], rows[0]);
+        saveCurrentAccountOrder();
+    }
+
+    function initDragSort() {
+        const tbody = getTbody();
+        if (!tbody) return;
+        getRows().forEach(row => {
+            const grip = row.querySelector('.drag-grip, .drag-handle');
+            if (grip) {
+                grip.onmousedown = () => { state.dragAllow = true; };
+                grip.onmouseup = () => { state.dragAllow = false; };
+            }
+            row.setAttribute('draggable', 'true');
+            row.ondragstart = function (e) {
+                if (grip && !state.dragAllow && e.target !== grip) {
+                    e.preventDefault();
+                    return;
+                }
+                if (state.currentSortMode !== 'default') {
+                    e.preventDefault();
+                    showToast(t('reorderSortWarn'), 'warning');
+                    return;
+                }
+                state.isReordering = true;
+                state.dragSrcRow = row;
+                row.style.opacity = '0.4';
+                if (e.dataTransfer) {
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', row.getAttribute('data-email') || '');
+                }
+            };
+            row.ondragend = function () {
+                state.dragAllow = false;
+                row.style.opacity = '';
+                getRows().forEach(r => r.classList.remove('drag-over-top', 'drag-over-bottom'));
+                setTimeout(() => { state.isReordering = false; }, 1200);
+            };
+            row.ondragover = function (e) {
+                e.preventDefault();
+                if (!state.dragSrcRow || state.dragSrcRow === row) return;
+                const rect = row.getBoundingClientRect();
+                const mid = rect.top + rect.height / 2;
+                getRows().forEach(r => r.classList.remove('drag-over-top', 'drag-over-bottom'));
+                row.classList.add(e.clientY < mid ? 'drag-over-top' : 'drag-over-bottom');
+            };
+            row.ondragleave = function () {
+                row.classList.remove('drag-over-top', 'drag-over-bottom');
+            };
+            row.ondrop = function (e) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!state.dragSrcRow || state.dragSrcRow === row) return;
+                const rect = row.getBoundingClientRect();
+                const before = e.clientY < rect.top + rect.height / 2;
+                if (before) tbody.insertBefore(state.dragSrcRow, row);
+                else tbody.insertBefore(state.dragSrcRow, row.nextSibling);
+                row.classList.remove('drag-over-top', 'drag-over-bottom');
+                saveCurrentAccountOrder();
+            };
+        });
+    }
+
+    /* ------------------------------------------------------------
+     * 10. Settings & Import Modals
+     * ------------------------------------------------------------ */
+    function openSettingsModal() {
+        const el = document.getElementById('settings-modal') || document.getElementById('settings-modal-backdrop');
+        if (!el) return;
+        el.classList.add('show');
+        el.hidden = false;
+        loadSettingsToUI();
+    }
+
+    function closeSettingsModal() {
+        const el = document.getElementById('settings-modal') || document.getElementById('settings-modal-backdrop');
+        if (el) {
+            el.classList.remove('show');
+            el.hidden = true;
+        }
+    }
+
+    function toggleSettingsModal() {
+        const el = document.getElementById('settings-modal') || document.getElementById('settings-modal-backdrop');
+        if (el && el.classList.contains('show')) closeSettingsModal();
+        else openSettingsModal();
+    }
+
+    function switchSettingsTab(tabName) {
+        ['gemini', 'warmup', 'display', 'shortcuts'].forEach(tName => {
+            const btn = document.getElementById('tab-btn-cfg-' + tName);
+            const pane = document.getElementById('settings-pane-' + tName);
+            if (btn) btn.classList.toggle('active', tName === tabName);
+            if (pane) pane.style.display = tName === tabName ? 'block' : 'none';
+        });
+    }
+
+    function loadSettingsToUI() {
+        const rotSel = document.getElementById('btn-rotation-toggle');
+        const cfgRot = document.getElementById('cfg-rot-mode');
+        if (cfgRot && rotSel) cfgRot.value = rotSel.getAttribute('data-mode') || 'gemini';
+
+        const cfgMask = document.getElementById('cfg-mask-default');
+        if (cfgMask) cfgMask.checked = state.isMasked;
+        const cfgRefresh = document.getElementById('cfg-refresh-sec');
+        if (cfgRefresh) cfgRefresh.value = String(state.refreshSec);
+        const cfgHide = document.getElementById('cfg-hide-exhausted');
+        if (cfgHide) cfgHide.checked = state.hideExhausted;
+        const cfgTheme = document.getElementById('cfg-theme');
+        if (cfgTheme) cfgTheme.value = state.theme;
+        const cfgLang = document.getElementById('cfg-lang');
+        if (cfgLang) cfgLang.value = state.lang;
+
+        fetch('/api/settings').then(r => r.ok ? r.json() : null).then(cfg => {
+            if (!cfg) return;
+            if (cfgRot && cfg.rotation_mode) cfgRot.value = cfg.rotation_mode;
+            const thrSel = document.getElementById('cfg-gemini-threshold');
+            if (thrSel && cfg.gemini_threshold !== undefined) {
+                const rawVal = Number(cfg.gemini_threshold);
+                if (thrSel.tagName === 'INPUT') {
+                    thrSel.value = String(rawVal);
+                } else {
+                    const matchOpt = Array.from(thrSel.options).find(o => Number(o.value) === rawVal);
+                    if (matchOpt) thrSel.value = matchOpt.value;
+                }
+            }
+            const cThrSel = document.getElementById('cfg-claude-threshold');
+            if (cThrSel && cfg.claude_threshold !== undefined) {
+                const rawC = Number(cfg.claude_threshold);
+                if (cThrSel.tagName === 'INPUT') {
+                    cThrSel.value = String(rawC);
+                } else {
+                    const matchOpt = Array.from(cThrSel.options).find(o => Number(o.value) === rawC);
+                    if (matchOpt) cThrSel.value = matchOpt.value;
+                }
+            }
+            const sortSel = document.getElementById('cfg-default-sort');
+            if (sortSel && cfg.default_sort) sortSel.value = cfg.default_sort;
+            const warmupCb = document.getElementById('cfg-hourly-warmup');
+            if (warmupCb && cfg.hourly_warmup !== undefined) warmupCb.checked = Boolean(cfg.hourly_warmup);
+            const warmupModel = document.getElementById('cfg-warmup-model');
+            if (warmupModel && cfg.warmup_model) warmupModel.value = cfg.warmup_model === 'gemini_first' ? 'dual' : cfg.warmup_model;
+            const warmupStagger = document.getElementById('cfg-warmup-stagger');
+            if (warmupStagger && cfg.warmup_stagger_sec !== undefined) warmupStagger.value = String(cfg.warmup_stagger_sec);
+            const bgUsage = document.getElementById('cfg-background-usage');
+            if (bgUsage) bgUsage.checked = Boolean(cfg.background_usage_polling);
+        }).catch(() => {});
+    }
+
+    async function saveSettings() {
+        const rotMode = document.getElementById('cfg-rot-mode') ? document.getElementById('cfg-rot-mode').value : 'gemini';
+        const gRaw = parseFloat(document.getElementById('cfg-gemini-threshold') ? document.getElementById('cfg-gemini-threshold').value : '0');
+        const gThreshold = Number.isFinite(gRaw) && gRaw >= 0 ? gRaw : 0;
+        const cRaw = parseFloat(document.getElementById('cfg-claude-threshold') ? document.getElementById('cfg-claude-threshold').value : '0');
+        const cThreshold = Number.isFinite(cRaw) && cRaw >= 0 ? cRaw : 0;
+        const defaultSort = document.getElementById('cfg-default-sort') ? document.getElementById('cfg-default-sort').value : 'default';
+        const hourlyWarmup = document.getElementById('cfg-hourly-warmup') ? document.getElementById('cfg-hourly-warmup').checked : true;
+        const warmupModel = document.getElementById('cfg-warmup-model') ? document.getElementById('cfg-warmup-model').value : 'dual';
+        const warmupStagger = parseInt(document.getElementById('cfg-warmup-stagger') ? document.getElementById('cfg-warmup-stagger').value : '60', 10);
+        const bgUsage = document.getElementById('cfg-background-usage') ? document.getElementById('cfg-background-usage').checked : false;
+        const refreshVal = parseInt(document.getElementById('cfg-refresh-sec') ? document.getElementById('cfg-refresh-sec').value : String(state.refreshSec), 10);
+        const hideEx = document.getElementById('cfg-hide-exhausted') ? document.getElementById('cfg-hide-exhausted').checked : state.hideExhausted;
+        const themeVal = document.getElementById('cfg-theme') ? document.getElementById('cfg-theme').value : state.theme;
+        const langVal = document.getElementById('cfg-lang') ? document.getElementById('cfg-lang').value : state.lang;
+
+        state.defaultSort = defaultSort;
+        lsSet('hub_default_sort', defaultSort);
+        state.refreshSec = Number.isFinite(refreshVal) && refreshVal >= 0 ? refreshVal : 5;
+        lsSet('hub_refresh_sec', String(state.refreshSec));
+        setupAutoRefreshTimer();
+        state.hideExhausted = hideEx;
+        lsSet('hub_hide_exhausted', hideEx ? '1' : '0');
+        applyTheme(themeVal);
+        applyLanguage(langVal);
+
+        try {
+            await fetch('/api/settings', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    mode: rotMode,
+                    gemini_threshold: gThreshold,
+                    claude_threshold: cThreshold,
+                    default_sort: defaultSort,
+                    hourly_warmup: hourlyWarmup,
+                    warmup_model: warmupModel,
+                    warmup_stagger_sec: warmupStagger,
+                    background_usage_polling: bgUsage,
+                    account_mask: state.isMasked,
+                    auto_refresh_sec: state.refreshSec,
+                    hide_exhausted: state.hideExhausted
+                })
+            });
+            const rotBtn = document.getElementById('btn-rotation-toggle');
+            if (rotBtn && rotBtn.getAttribute('data-mode') !== rotMode) {
+                await fetch('/api/toggle-rotation', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ mode: rotMode })
+                });
+                fetchTableSafely();
+            }
+            closeSettingsModal();
+            showToast(t('settingsSaved'), 'success');
+        } catch (err) {
+            showToast(t('settingsFailed') + err.message, 'error');
+        }
+    }
+
+    function openImportModal() {
+        const el = document.getElementById('import-modal') || document.getElementById('import-modal-backdrop');
+        if (el) {
+            el.classList.add('show');
+            el.hidden = false;
+        }
+    }
+
+    function closeImportModal() {
+        const el = document.getElementById('import-modal') || document.getElementById('import-modal-backdrop');
+        if (el) {
+            el.classList.remove('show');
+            el.hidden = true;
+        }
+        if (state.oauthPollTimerId) {
+            clearInterval(state.oauthPollTimerId);
+            state.oauthPollTimerId = null;
+        }
+    }
+
+    function switchImportTab(tabName) {
+        ['oauth', 'sync', 'file'].forEach(tName => {
+            const btn = document.getElementById('tab-btn-' + tName);
+            const pane = document.getElementById('import-pane-' + tName);
+            if (btn) btn.classList.toggle('active', tName === tabName);
+            if (pane) pane.style.display = tName === tabName ? 'block' : 'none';
+        });
+    }
+
+    async function doStartGoogleOAuth(isolated, btn) {
+        const orig = btn ? btn.textContent : '';
+        if (btn) btn.disabled = true;
+        try {
+            const resp = await fetch('/api/oauth/start', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ isolated: Boolean(isolated), open_browser: true })
+            });
+            const data = await resp.json();
+            if (!resp.ok || data.status !== 'ok') {
+                showToast('OAuth error: ' + (data.message || resp.status), 'error');
+                return;
+            }
+            state.currentOAuthUrl = data.auth_url;
+            state.currentOAuthState = data.state;
+            const statusBox = document.getElementById('oauth-status-box');
+            const statusText = document.getElementById('oauth-status-text');
+            if (statusBox) statusBox.style.display = 'block';
+            if (statusText) statusText.textContent = 'Waiting for OAuth callback...';
+
+            if (state.oauthPollTimerId) clearInterval(state.oauthPollTimerId);
+            state.oauthPollTimerId = setInterval(async () => {
+                try {
+                    const pResp = await fetch('/api/oauth/poll?state=' + encodeURIComponent(state.currentOAuthState));
+                    if (!pResp.ok) return;
+                    const pData = await pResp.json();
+                    if (pData.status === 'success') {
+                        clearInterval(state.oauthPollTimerId);
+                        state.oauthPollTimerId = null;
+                        closeImportModal();
+                        fetchTableSafely();
+                        showToast(pData.message || ('Added ' + pData.email), 'success');
+                    } else if (pData.status === 'error') {
+                        clearInterval(state.oauthPollTimerId);
+                        state.oauthPollTimerId = null;
+                        if (statusText) statusText.textContent = pData.message;
+                        showToast(pData.message, 'error');
+                    }
+                } catch (e) {}
+            }, 1500);
+        } catch (err) {
+            showToast('OAuth failed: ' + err.message, 'error');
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                if (orig) btn.textContent = orig;
+            }
+        }
+    }
+
+    function copyCurrentOAuthUrl() {
+        if (!state.currentOAuthUrl) return;
+        copyText(state.currentOAuthUrl, null);
+    }
+
+    async function doSubmitManualOAuthCode(btn) {
+        const input = document.getElementById('oauth-manual-code');
+        const val = input ? input.value.trim() : '';
+        if (!val) return;
+        if (btn) btn.disabled = true;
+        try {
+            const resp = await fetch('/api/oauth/manual_code', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ code_or_url: val })
+            });
+            const data = await resp.json();
+            if (resp.ok && data.status === 'ok') {
+                if (input) input.value = '';
+                closeImportModal();
+                fetchTableSafely();
+                showToast(data.message || 'Imported', 'success');
+            } else {
+                showToast(data.message || 'Failed', 'error');
+            }
+        } catch (err) {
+            showToast('Error: ' + err.message, 'error');
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    async function doSyncActiveAccount(btn) {
+        if (btn) btn.disabled = true;
+        try {
+            const resp = await fetch('/api/ingest_active', { method: 'POST' });
+            const data = await resp.json();
+            if (resp.ok && data.status === 'ok') {
+                closeImportModal();
+                fetchTableSafely();
+                showToast(data.message || 'Synced', 'success');
+            } else {
+                showToast(data.message || 'Sync failed', 'error');
+            }
+        } catch (err) {
+            showToast('Error: ' + err.message, 'error');
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    function handleFileUpload(event) {
+        const file = event.target && event.target.files ? event.target.files[0] : null;
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = function (e) {
+            const ta = document.getElementById('import-text-input');
+            if (ta && e.target) ta.value = String(e.target.result || '');
+        };
+        reader.readAsText(file);
+    }
+
+    async function doSubmitJsonImport(btn) {
+        const ta = document.getElementById('import-text-input');
+        const content = ta ? ta.value.trim() : '';
+        if (!content) {
+            showToast('JSON content is empty', 'error');
+            return;
+        }
+        try {
+            JSON.parse(content);
+        } catch (parseErr) {
+            showToast('Invalid JSON: ' + parseErr.message, 'error');
+            return;
+        }
+        if (btn) btn.disabled = true;
+        try {
+            const resp = await fetch('/api/import', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ json_data: content })
+            });
+            const data = await resp.json();
+            if (resp.ok && data.status === 'ok') {
+                if (ta) ta.value = '';
+                closeImportModal();
+                fetchTableSafely();
+                showToast(data.message || 'Imported', 'success');
+            } else {
+                showToast(data.message || 'Import failed', 'error');
+            }
+        } catch (err) {
+            showToast('Import failed: ' + err.message, 'error');
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    function doExportAccounts() {
+        window.location.href = '/api/export';
+    }
+
+    /* ------------------------------------------------------------
+     * 11. Keyboard Navigation (J/K/Enter///?/F1/Esc)
+     * ------------------------------------------------------------ */
+    function applyFocusHighlight() {
+        const rows = getVisibleRows();
+        rows.forEach(r => {
+            const em = r.getAttribute('data-email') || '';
+            r.classList.toggle('is-focused', Boolean(state.focusedEmail && em === state.focusedEmail));
+        });
+    }
+
+    function moveKeyboardFocus(delta) {
+        const vis = getVisibleRows();
+        if (vis.length === 0) return;
+        let idx = vis.findIndex(r => (r.getAttribute('data-email') || '') === state.focusedEmail);
+        if (idx === -1) idx = delta > 0 ? 0 : vis.length - 1;
+        else idx = Math.max(0, Math.min(vis.length - 1, idx + delta));
+        const target = vis[idx];
+        state.focusedEmail = target.getAttribute('data-email') || '';
+        applyFocusHighlight();
+        target.scrollIntoView({ block: 'nearest' });
+    }
+
+    function onGlobalKeyDown(e) {
+        const tag = e.target && e.target.tagName ? e.target.tagName.toUpperCase() : '';
+        const inField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable);
+
+        if (e.key === 'Escape') {
+            const menu = document.getElementById('row-context-menu');
+            if (menu && menu.classList.contains('show')) { closeContextMenu(); return; }
+            const helpEl = document.getElementById('help-modal');
+            if (helpEl && helpEl.classList.contains('show')) { closeHelpModal(); return; }
+            const confEl = document.getElementById('confirm-modal') || document.getElementById('neo-modal-backdrop');
+            if (confEl && confEl.classList.contains('show')) { closeConfirmModal(false); return; }
+            const impEl = document.getElementById('import-modal') || document.getElementById('import-modal-backdrop');
+            if (impEl && impEl.classList.contains('show')) { closeImportModal(); return; }
+            const setEl = document.getElementById('settings-modal') || document.getElementById('settings-modal-backdrop');
+            if (setEl && setEl.classList.contains('show')) { closeSettingsModal(); return; }
+            if (inField && e.target.blur) e.target.blur();
+            return;
+        }
+
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+            e.preventDefault();
+            const si = getSearchInput();
+            if (si) { si.focus(); si.select(); }
+            return;
+        }
+        if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+            e.preventDefault();
+            toggleSettingsModal();
+            return;
+        }
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'r') {
+            e.preventDefault();
+            triggerFullRefresh();
+            return;
+        }
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd') {
+            e.preventDefault();
+            toggleMask();
+            return;
+        }
+
+        if (inField) return;
+
+        const confOpen = document.getElementById('confirm-modal') || document.getElementById('neo-modal-backdrop');
+        if (confOpen && confOpen.classList.contains('show') && e.key === 'Enter') {
+            e.preventDefault();
+            closeConfirmModal(true);
+            return;
+        }
+
+        if (e.key === '?' || e.key === 'F1') {
+            e.preventDefault();
+            const helpEl = document.getElementById('help-modal');
+            if (helpEl && helpEl.classList.contains('show')) closeHelpModal();
+            else if (!isAnyModalOpen()) openHelpModal();
+            return;
+        }
+
+        if (isAnyModalOpen()) return;
+
+        if (e.key === '/') {
+            e.preventDefault();
+            const si = getSearchInput();
+            if (si) { si.focus(); si.select(); }
+        } else if (e.key === 'j' || e.key === 'J' || e.key === 'ArrowDown') {
+            e.preventDefault();
+            moveKeyboardFocus(1);
+        } else if (e.key === 'k' || e.key === 'K' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            moveKeyboardFocus(-1);
+        } else if (e.key === 'Enter' && state.focusedEmail) {
+            e.preventDefault();
+            doSwitchAccount(state.focusedEmail);
+        } else if (e.key === 'r' || e.key === 'R') {
+            e.preventDefault();
+            triggerFullRefresh();
+        } else if (e.key === 'm' || e.key === 'M') {
+            e.preventDefault();
+            toggleMask();
+        } else if (e.key === 's' || e.key === 'S') {
+            e.preventDefault();
+            toggleSettingsModal();
+        }
+    }
+
+    /* ------------------------------------------------------------
+     * 12. DOM Event Delegation & Bootstrap
+     * ------------------------------------------------------------ */
+    function bindDelegatedEvents() {
+        document.addEventListener('click', (e) => {
+            const menu = document.getElementById('row-context-menu');
+            if (menu && menu.classList.contains('show') && !menu.contains(e.target)) {
+                closeContextMenu();
+            }
+
+            const ctxBtn = e.target.closest('#row-context-menu [data-ctx]');
+            if (ctxBtn) {
+                handleContextAction(ctxBtn.getAttribute('data-ctx'));
+                return;
+            }
+
+            const sortTh = e.target.closest('th.sortable[data-sort]');
+            if (sortTh) {
+                cycleColumnSort(sortTh.getAttribute('data-sort'));
+                return;
+            }
+
+            const qact = e.target.closest('.qact-btn[data-act]');
+            if (qact) {
+                e.preventDefault();
+                e.stopPropagation();
+                const row = qact.closest('tr.acc-row, tr.account-row');
+                const email = row ? row.getAttribute('data-email') : '';
+                if (!email) return;
+                const act = qact.getAttribute('data-act');
+                if (act === 'pin') pinAccountToTop(email);
+                else if (act === 'copy') copyText(email, qact);
+                return;
+            }
+
+            const acctName = e.target.closest('.acct-name, .email-text');
+            if (acctName) {
+                const row = acctName.closest('tr.acc-row, tr.account-row');
+                const email = row ? row.getAttribute('data-email') : acctName.getAttribute('data-raw-email');
+                if (email) copyText(email, null);
+            }
+        });
+
+        document.addEventListener('change', (e) => {
+            if (e.target && e.target.matches('.row-cb, .row-select-cb')) {
+                onRowSelectChange(e.target);
+            }
+        });
+
+        document.addEventListener('contextmenu', (e) => {
+            const row = e.target.closest('tr.acc-row, tr.account-row');
+            if (row) openContextMenu(e, row);
+        });
+
+        const wrap = getTableWrap();
+        if (wrap) {
+            wrap.addEventListener('scroll', closeContextMenu, { passive: true });
+        }
+
+        window.addEventListener('keydown', onGlobalKeyDown);
+        window.addEventListener('focus', fetchTableSafely);
+
+        if (window.matchMedia) {
+            const mq = window.matchMedia('(prefers-color-scheme: dark)');
+            const onSysChange = () => { if (state.theme === 'auto') applyTheme('auto'); };
+            if (mq.addEventListener) mq.addEventListener('change', onSysChange);
+            else if (mq.addListener) mq.addListener(onSysChange);
+        }
+    }
+
+    function bootstrap() {
+        initFromQueryAndStorage();
+        applyTheme(state.theme);
+        applyLanguage(state.lang);
+        bindDelegatedEvents();
+        updateSortHeaders();
+        filterTable();
+        applyMask();
+        initDragSort();
+        startCountdownTicker();
+        setupAutoRefreshTimer();
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', bootstrap);
+    } else {
+        bootstrap();
+    }
+
+    /* ------------------------------------------------------------
+     * 13. Public Hooks for Swift Wrapper & Inline HTML Handlers
+     * ------------------------------------------------------------ */
+    window.hubApp = {
+        refresh: () => triggerFullRefresh(),
+        focusSearch: () => { const si = getSearchInput(); if (si) { si.focus(); si.select(); } },
+        openSettings: openSettingsModal,
+        toggleMask: toggleMask,
+        toggleHelp: () => {
+            const el = document.getElementById('help-modal');
+            if (el && el.classList.contains('show')) closeHelpModal();
+            else openHelpModal();
+        },
+        setTheme: applyTheme,
+        cycleTheme: cycleTheme,
+        setLang: applyLanguage,
+        resetFilters: resetAllFilters
+    };
+
+    window.toggleMask = toggleMask;
+    window.toggleAccountMask = toggleMask;
+    window.cycleTheme = cycleTheme;
+    window.triggerFullRefresh = triggerFullRefresh;
+    window.doRefreshQuota = triggerFullRefresh;
+    window.openSettingsModal = openSettingsModal;
+    window.closeSettingsModal = closeSettingsModal;
+    window.toggleSettingsModal = toggleSettingsModal;
+    window.switchSettingsTab = switchSettingsTab;
+    window.saveSettings = saveSettings;
+    window.openImportModal = openImportModal;
+    window.closeImportModal = closeImportModal;
+    window.switchImportTab = switchImportTab;
+    window.doStartGoogleOAuth = doStartGoogleOAuth;
+    window.copyCurrentOAuthUrl = copyCurrentOAuthUrl;
+    window.doSubmitManualOAuthCode = doSubmitManualOAuthCode;
+    window.doSyncActiveAccount = doSyncActiveAccount;
+    window.handleFileUpload = handleFileUpload;
+    window.doSubmitJsonImport = doSubmitJsonImport;
+    window.doExportAccounts = doExportAccounts;
+    window.onRotationModeChange = onRotationModeChange;
+    window.selectAutoRotation = onRotationModeChange;
+    window.filterTable = filterTable;
+    window.clearSearch = clearSearch;
+    window.resetAllFilters = resetAllFilters;
+    window.changePage = changePage;
+    window.toggleSelectAll = toggleSelectAll;
+    window.toggleMasterSelect = toggleSelectAll;
+    window.clearSelection = clearSelection;
+    window.clearAllSelections = clearSelection;
+    window.onRowSelectChange = onRowSelectChange;
+    window.doBatchRefresh = doBatchRefresh;
+    window.doBatchExport = doBatchExport;
+    window.doBatchDelete = doBatchDelete;
+    window.doSwitch = doSwitchAccount;
+    window.doSwitchAccount = doSwitchAccount;
+    window.doUnblock = doUnblockAccount;
+    window.doUnblockAccount = doUnblockAccount;
+    window.doCycleTier = doCycleTier;
+    window.clearManualLock = clearManualLock;
+    window.doUnlockProtection = clearManualLock;
+    window.copyText = copyText;
+    window.moveAccountRow = moveAccountRow;
+    window.pinAccountToTop = pinAccountToTop;
+    window.openHelpModal = openHelpModal;
+    window.closeHelpModal = closeHelpModal;
+    window.openConfirmModal = openConfirmModal;
+    window.closeConfirmModal = closeConfirmModal;
+    window.openNeoModal = openConfirmModal;
+    window.closeNeoModal = closeConfirmModal;
+    window.confirmNeoModal = () => closeConfirmModal(true);
+})();

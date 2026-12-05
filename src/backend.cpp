@@ -11,6 +11,21 @@
 #include <QUrl>
 #include <QUrlQuery>
 
+static QString normalizeRotationMode(const QString &raw)
+{
+    const QString m = raw.trimmed();
+    if (m == QStringLiteral("paid_pro") || m == QStringLiteral("paid_pro_only") ||
+        m == QStringLiteral("all_pro") || m == QStringLiteral("all_pro_only") ||
+        m == QStringLiteral("pro")) {
+        return QStringLiteral("pro_only");
+    }
+    if (m == QStringLiteral("claude") || m == QStringLiteral("claude_only") ||
+        m == QStringLiteral("opus_55_only")) {
+        return QStringLiteral("opus_55");
+    }
+    return m.isEmpty() ? QStringLiteral("gemini") : m;
+}
+
 BackendController::BackendController(QObject *parent)
     : QObject(parent)
     , m_nam(new QNetworkAccessManager(this))
@@ -93,6 +108,9 @@ void BackendController::setMasked(bool masked)
 {
     if (m_isMasked != masked) {
         m_isMasked = masked;
+        if (m_accountModel) {
+            m_accountModel->setIsMasked(masked);
+        }
         emit maskedChanged();
     }
 }
@@ -203,8 +221,9 @@ void BackendController::switchAccount(const QString &email)
                 tr("Switch Account"), [this, trimmed](const QByteArray &, int) {
         m_activeEmail = trimmed;
         emit activeEmailChanged();
+        const QString disp = m_isMasked ? AccountModel::computeMaskedUsername(trimmed) : trimmed;
         emit notificationRequested(tr("Account Switched"),
-                                  tr("Switched to %1").arg(trimmed), false);
+                                  tr("Switched to %1").arg(disp), false);
         checkManualLockState();
     });
 }
@@ -232,21 +251,19 @@ void BackendController::setRotationMode(const QString &mode)
         QJsonDocument doc = QJsonDocument::fromJson(body, &parseErr);
         if (parseErr.error == QJsonParseError::NoError && doc.isObject()) {
             QJsonObject obj = doc.object();
-            m_rotationMode = obj.value(QStringLiteral("mode")).toString(QStringLiteral("gemini"));
+            m_rotationMode = normalizeRotationMode(obj.value(QStringLiteral("mode")).toString(QStringLiteral("gemini")));
             emit rotationModeChanged();
             QString modeLabel = tr("Off");
             if (m_rotationMode == QStringLiteral("gemini")) {
                 modeLabel = tr("Global Gemini");
             } else if (m_rotationMode == QStringLiteral("ultra_only")) {
                 modeLabel = tr("Ultra Only");
-            } else if (m_rotationMode == QStringLiteral("paid_pro")) {
-                modeLabel = tr("Paid Pro Only");
+            } else if (m_rotationMode == QStringLiteral("pro_only")) {
+                modeLabel = tr("PRO Only");
             } else if (m_rotationMode == QStringLiteral("opus_55")) {
-                modeLabel = tr("Opus 5.5");
-            } else if (m_rotationMode == QStringLiteral("all_pro")) {
-                modeLabel = tr("All Pro");
+                modeLabel = tr("Claude Only");
             } else if (m_rotationMode == QStringLiteral("free_only")) {
-                modeLabel = tr("Free Only");
+                modeLabel = tr("FREE Only");
             }
             emit notificationRequested(tr("Rotation Mode"),
                                       tr("Mode changed to: %1").arg(modeLabel), false);
@@ -286,8 +303,9 @@ void BackendController::unblockAccount(const QString &email)
     QByteArray body = "email=" + QUrl::toPercentEncoding(trimmed);
     executePost(QStringLiteral("/api/unblock"), body, QStringLiteral("application/x-www-form-urlencoded"),
                 tr("Unblock Account"), [this, trimmed](const QByteArray &, int) {
+        const QString disp = m_isMasked ? AccountModel::computeMaskedUsername(trimmed) : trimmed;
         emit notificationRequested(tr("Unblock Wizard"),
-                                  tr("Unblock initiated for %1. Browser opened if puzzle required.").arg(trimmed), false);
+                                  tr("Unblock initiated for %1. Browser opened if puzzle required.").arg(disp), false);
     });
 }
 
@@ -315,9 +333,11 @@ void BackendController::openRegionChange(const QString &email, const QString &cu
                     tr("Region Unlock"),
                     [](const QByteArray &, int) {});
     }
+    const QString disp = trimmed.isEmpty() ? QStringLiteral("account")
+                                           : (m_isMasked ? AccountModel::computeMaskedUsername(trimmed) : trimmed);
     emit notificationRequested(
         tr("Region Unlock"),
-        tr("Opened Google country association change form for %1").arg(trimmed.isEmpty() ? QStringLiteral("account") : trimmed),
+        tr("Opened Google country association change form for %1").arg(disp),
         false);
 }
 
@@ -354,7 +374,7 @@ void BackendController::saveSettings(const QJsonObject &settings)
         }
 
         if (m_settings.contains(QStringLiteral("rotation_mode"))) {
-            m_rotationMode = m_settings.value(QStringLiteral("rotation_mode")).toString();
+            m_rotationMode = normalizeRotationMode(m_settings.value(QStringLiteral("rotation_mode")).toString());
             emit rotationModeChanged();
         }
         if (m_settings.contains(QStringLiteral("theme_mode"))) {
@@ -777,7 +797,7 @@ void BackendController::fetchSettings()
                 emit languageChanged(m_settings.value(QStringLiteral("language")).toString());
             }
             if (m_settings.contains(QStringLiteral("rotation_mode"))) {
-                m_rotationMode = m_settings.value(QStringLiteral("rotation_mode")).toString();
+                m_rotationMode = normalizeRotationMode(m_settings.value(QStringLiteral("rotation_mode")).toString());
                 emit rotationModeChanged();
             }
             emit settingsChanged();
@@ -793,7 +813,7 @@ void BackendController::fetchRotationStatus()
         QJsonDocument doc = QJsonDocument::fromJson(body, &parseErr);
         if (parseErr.error == QJsonParseError::NoError && doc.isObject()) {
             QJsonObject obj = doc.object();
-            m_rotationMode = obj.value(QStringLiteral("mode")).toString(QStringLiteral("gemini"));
+            m_rotationMode = normalizeRotationMode(obj.value(QStringLiteral("mode")).toString(QStringLiteral("gemini")));
             emit rotationModeChanged();
         }
     });
@@ -803,6 +823,9 @@ void BackendController::setAccountModel(AccountModel *model)
 {
     if (m_accountModel != model) {
         m_accountModel = model;
+        if (m_accountModel) {
+            m_accountModel->setIsMasked(m_isMasked);
+        }
         emit accountModelChanged();
     }
 }

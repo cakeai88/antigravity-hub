@@ -296,16 +296,16 @@ void Theme::reload() {
             window = "#FFFFFF";
             sidebar = "#F8FAFC";
             deep = "#F1F5F9";
-            raised = "#E2E8F0";
+            raised = "#F1F5F9";
             foreground = "#0F172A";
             text1 = "#0F172A";
             text2 = "#1E293B";
             text3 = "#475569";
             text4 = "#64748B";
-            selection = "#E2E8F0";
+            selection = "#E6F4FE";
             muted = "#94A3B8";
-            accent = rawColors.value("accent", m_accent);
-            if (accent.isEmpty() || accent == "#798186" || accent == "#cacccc") {
+            accent = rawColors.value("accent", QStringLiteral("#0284C7"));
+            if (accent.isEmpty() || accent == "#798186" || accent == "#cacccc" || contrast(accent, "#FFFFFF") < 4.5) {
                 accent = "#0284C7";
             }
             good = rawColors.value("green", rawColors.value("bright_green", "#16A34A"));
@@ -327,31 +327,31 @@ void Theme::reload() {
             selection = rawColors.value("selection", "#2b5147");
             muted = rawColors.value("muted", "#64887b");
             accent = rawColors.value("accent", "#8bcbb1");
-            text1 = "#FFFFFF";
-            text2 = "#F3F4F6";
-            text3 = "#CBD5E1";
+            text1 = "#ECF2EE";
+            text2 = "#DCE7E1";
+            text3 = "#A8BEB4";
             text4 = "#94A3B8";
-            good = rawColors.value("green", rawColors.value("bright_green", "#8bcbb1"));
-            warning = rawColors.value("yellow", rawColors.value("bright_yellow", rawColors.value("orange", "#c5cc91")));
-            danger = rawColors.value("red", rawColors.value("bright_red", "#d88d91"));
+            good = rawColors.value("green", rawColors.value("bright_green", "#34D399"));
+            warning = rawColors.value("yellow", rawColors.value("bright_yellow", rawColors.value("orange", "#FBBF24")));
+            danger = rawColors.value("red", rawColors.value("bright_red", "#F87171"));
         } else {
-            // Forced dark mode when system theme is light, or fallback
+            // Forced dark mode when system theme is light, or fallback (Omarchy Forest Charcoal)
             forcedDark = true;
-            window = "#0e0e14";
-            sidebar = "#101016";
-            deep = "#0a0a0f";
-            raised = "#24283b";
-            foreground = "#f5f5f7";
-            selection = rawColors.value("selection", "#292e42");
-            muted = rawColors.value("muted", "#64887b");
-            accent = rawColors.value("accent", "#FFD60A");
-            text1 = "#FFFFFF";
-            text2 = "#a9b1d6";
-            text3 = "#CBD5E1";
+            window = "#0D1714";
+            sidebar = "#13221D";
+            deep = "#0A120F";
+            raised = "#1C2E27";
+            foreground = "#ECF2EE";
+            selection = "#1A332B";
+            muted = "#64887b";
+            accent = isUnderlyingLight ? QStringLiteral("#34D399") : rawColors.value("accent", QStringLiteral("#34D399"));
+            text1 = "#ECF2EE";
+            text2 = "#DCE7E1";
+            text3 = "#A8BEB4";
             text4 = "#94A3B8";
-            good = rawColors.value("green", rawColors.value("bright_green", "#5fc97f"));
-            warning = rawColors.value("yellow", rawColors.value("bright_yellow", rawColors.value("orange", "#ffc27a")));
-            danger = rawColors.value("red", rawColors.value("bright_red", "#ff5f4a"));
+            good = "#34D399";
+            warning = "#FBBF24";
+            danger = "#F87171";
         }
     }
 
@@ -368,9 +368,9 @@ void Theme::reload() {
     QString surfaceTop;
     QString surfaceBottom;
     if (forcedDark) {
-        canvas = QStringLiteral("#08080c");
-        surfaceTop = QStringLiteral("#13141c");
-        surfaceBottom = QStringLiteral("#1a1b26");
+        canvas = QStringLiteral("#0D1714");
+        surfaceTop = QStringLiteral("#13221D");
+        surfaceBottom = QStringLiteral("#162620");
     } else if (!isDark) {
         canvas = QStringLiteral("#F8FAFC");
         surfaceTop = QStringLiteral("#FFFFFF");
@@ -380,21 +380,42 @@ void Theme::reload() {
         surfaceTop = mix(canvas, foreground, 0.055);
         surfaceBottom = mix(canvas, foreground, 0.025);
     }
-    QString hairline = withAlpha(text1, isDark ? 0.12 : 0.14);
-    QString controlBorder = withAlpha(text1, isDark ? 0.24 : 0.28);
-    QString border = withAlpha(text1, isDark ? 0.08 : 0.12);
+    QString hairline = withAlpha(text1, isDark ? 0.10 : 0.10);
+    QString controlBorder = withAlpha(text1, isDark ? 0.22 : 0.22);
+    QString border = withAlpha(text1, isDark ? 0.08 : 0.10);
 
-    // Dynamic WCAG 4.5:1 Contrast Adaptation for Semantic Status Colors
-    const QStringList surfaces = { canvas, surfaceTop, window, sidebar };
+    // v5.0.0 Row State, Ultra & Badge Tokens (WCAG AA+)
+    QString ultraRowBg = isDark ? QStringLiteral("#231E14") : QStringLiteral("#FFFBEB");
+    QString ultraActiveRowBg = isDark ? QStringLiteral("#2B2415") : QStringLiteral("#FEF3C7");
+    QString ultraText = isDark ? QStringLiteral("#F8F3E6") : QStringLiteral("#1C1917");
+    QString ultraSubText = isDark ? QStringLiteral("#D6C7A9") : QStringLiteral("#57534E");
+    QString ultraActiveText = isDark ? QStringLiteral("#FCD34D") : QStringLiteral("#065F46");
+    QString activeRowBg = isDark ? QStringLiteral("#18382D") : QStringLiteral("#ECFDF5");
+    QString selectedRowBg = isDark ? QStringLiteral("#1A332B") : QStringLiteral("#E6F4FE");
+    QString blockedRowBg = isDark ? QStringLiteral("#261417") : QStringLiteral("#FFF1F2");
+    QString focusRing = isDark ? QStringLiteral("#34D399") : QStringLiteral("#0284C7");
+
+    QString badgeUltraBg = isDark ? QStringLiteral("#3B2A0E") : QStringLiteral("#FDE68A");
+    QString badgeUltraFg = isDark ? QStringLiteral("#FDE68A") : QStringLiteral("#78350F");
+    QString badgeUltraBorder = QStringLiteral("#D97706");
+    QString badgeProBg = isDark ? QStringLiteral("#2E2312") : QStringLiteral("#FEF3C7");
+    QString badgeProFg = isDark ? QStringLiteral("#FCD34D") : QStringLiteral("#92400E");
+    QString badgeProBorder = isDark ? QStringLiteral("#B45309") : QStringLiteral("#D97706");
+    QString badgeFreeBg = isDark ? QStringLiteral("#1E293B") : QStringLiteral("#F1F5F9");
+    QString badgeFreeFg = isDark ? QStringLiteral("#CBD5E1") : QStringLiteral("#334155");
+    QString badgeFreeBorder = isDark ? QStringLiteral("#475569") : QStringLiteral("#CBD5E1");
+
+    // Dynamic WCAG 4.5:1 Contrast Adaptation for Semantic Status Colors (including Ultra surfaces)
+    const QStringList surfaces = { canvas, surfaceTop, window, sidebar, ultraRowBg, ultraActiveRowBg };
     QString goodText = readable(good, text1, surfaces);
     QString warningText = readable(warning, text1, surfaces);
     QString dangerText = readable(danger, text1, surfaces);
     QString accentText = readable(accent, text1, surfaces);
 
     // Zebra Striping & Component Slots
-    QString rowEven = isDark ? mix(deep, window, 0.35) : window;
-    QString rowOdd = isDark ? mix(window, foreground, 0.085) : mix(sidebar, foreground, 0.085);
-    QString trackBg = withAlpha(foreground, isDark ? 0.16 : 0.12);
+    QString rowEven = forcedDark ? QStringLiteral("#111C18") : (isDark ? mix(deep, window, 0.35) : window);
+    QString rowOdd = forcedDark ? QStringLiteral("#15231E") : (isDark ? mix(window, foreground, 0.085) : mix(sidebar, foreground, 0.035));
+    QString trackBg = withAlpha(foreground, isDark ? 0.14 : 0.11);
     QString pillBg = withAlpha(foreground, isDark ? 0.07 : 0.06);
 
     bool hasChanged = (mode != m_mode || accent != m_accent || selection != m_selection || muted != m_muted ||
@@ -405,7 +426,14 @@ void Theme::reload() {
                        good != m_good || warning != m_warning || danger != m_danger ||
                        dangerText != m_dangerText || goodText != m_goodText ||
                        warningText != m_warningText || accentText != m_accentText ||
-                       rowEven != m_rowEven || rowOdd != m_rowOdd || trackBg != m_trackBg || pillBg != m_pillBg);
+                       rowEven != m_rowEven || rowOdd != m_rowOdd || trackBg != m_trackBg || pillBg != m_pillBg ||
+                       ultraRowBg != m_ultraRowBg || ultraActiveRowBg != m_ultraActiveRowBg ||
+                       ultraText != m_ultraText || ultraSubText != m_ultraSubText || ultraActiveText != m_ultraActiveText ||
+                       activeRowBg != m_activeRowBg || selectedRowBg != m_selectedRowBg ||
+                       blockedRowBg != m_blockedRowBg || focusRing != m_focusRing ||
+                       badgeUltraBg != m_badgeUltraBg || badgeUltraFg != m_badgeUltraFg || badgeUltraBorder != m_badgeUltraBorder ||
+                       badgeProBg != m_badgeProBg || badgeProFg != m_badgeProFg || badgeProBorder != m_badgeProBorder ||
+                       badgeFreeBg != m_badgeFreeBg || badgeFreeFg != m_badgeFreeFg || badgeFreeBorder != m_badgeFreeBorder);
 
     if (hasChanged) {
         m_mode = mode;
@@ -437,6 +465,24 @@ void Theme::reload() {
         m_rowOdd = rowOdd;
         m_trackBg = trackBg;
         m_pillBg = pillBg;
+        m_ultraRowBg = ultraRowBg;
+        m_ultraActiveRowBg = ultraActiveRowBg;
+        m_ultraText = ultraText;
+        m_ultraSubText = ultraSubText;
+        m_ultraActiveText = ultraActiveText;
+        m_activeRowBg = activeRowBg;
+        m_selectedRowBg = selectedRowBg;
+        m_blockedRowBg = blockedRowBg;
+        m_focusRing = focusRing;
+        m_badgeUltraBg = badgeUltraBg;
+        m_badgeUltraFg = badgeUltraFg;
+        m_badgeUltraBorder = badgeUltraBorder;
+        m_badgeProBg = badgeProBg;
+        m_badgeProFg = badgeProFg;
+        m_badgeProBorder = badgeProBorder;
+        m_badgeFreeBg = badgeFreeBg;
+        m_badgeFreeFg = badgeFreeFg;
+        m_badgeFreeBorder = badgeFreeBorder;
         emit changed();
     }
 }

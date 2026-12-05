@@ -55,6 +55,26 @@ class Theme : public QObject {
     Q_PROPERTY(QString trackBg READ trackBg NOTIFY changed)
     Q_PROPERTY(QString pillBg READ pillBg NOTIFY changed)
 
+    // v5.0.0 Row State, Ultra & Badge Tokens (WCAG AA+)
+    Q_PROPERTY(QString ultraRowBg READ ultraRowBg NOTIFY changed)
+    Q_PROPERTY(QString ultraActiveRowBg READ ultraActiveRowBg NOTIFY changed)
+    Q_PROPERTY(QString ultraText READ ultraText NOTIFY changed)
+    Q_PROPERTY(QString ultraSubText READ ultraSubText NOTIFY changed)
+    Q_PROPERTY(QString ultraActiveText READ ultraActiveText NOTIFY changed)
+    Q_PROPERTY(QString activeRowBg READ activeRowBg NOTIFY changed)
+    Q_PROPERTY(QString selectedRowBg READ selectedRowBg NOTIFY changed)
+    Q_PROPERTY(QString blockedRowBg READ blockedRowBg NOTIFY changed)
+    Q_PROPERTY(QString focusRing READ focusRing NOTIFY changed)
+    Q_PROPERTY(QString badgeUltraBg READ badgeUltraBg NOTIFY changed)
+    Q_PROPERTY(QString badgeUltraFg READ badgeUltraFg NOTIFY changed)
+    Q_PROPERTY(QString badgeUltraBorder READ badgeUltraBorder NOTIFY changed)
+    Q_PROPERTY(QString badgeProBg READ badgeProBg NOTIFY changed)
+    Q_PROPERTY(QString badgeProFg READ badgeProFg NOTIFY changed)
+    Q_PROPERTY(QString badgeProBorder READ badgeProBorder NOTIFY changed)
+    Q_PROPERTY(QString badgeFreeBg READ badgeFreeBg NOTIFY changed)
+    Q_PROPERTY(QString badgeFreeFg READ badgeFreeFg NOTIFY changed)
+    Q_PROPERTY(QString badgeFreeBorder READ badgeFreeBorder NOTIFY changed)
+
 public:
     explicit Theme(const QString &currentDirectory = {}, QObject *parent = nullptr, const QString &hyprctl = {});
     ~Theme() override;
@@ -103,6 +123,26 @@ public:
     QString rowOdd() const { return m_rowOdd; }
     QString trackBg() const { return m_trackBg; }
     QString pillBg() const { return m_pillBg; }
+
+    // v5.0.0 Row State, Ultra & Badge Getters
+    QString ultraRowBg() const { return m_ultraRowBg; }
+    QString ultraActiveRowBg() const { return m_ultraActiveRowBg; }
+    QString ultraText() const { return m_ultraText; }
+    QString ultraSubText() const { return m_ultraSubText; }
+    QString ultraActiveText() const { return m_ultraActiveText; }
+    QString activeRowBg() const { return m_activeRowBg; }
+    QString selectedRowBg() const { return m_selectedRowBg; }
+    QString blockedRowBg() const { return m_blockedRowBg; }
+    QString focusRing() const { return m_focusRing; }
+    QString badgeUltraBg() const { return m_badgeUltraBg; }
+    QString badgeUltraFg() const { return m_badgeUltraFg; }
+    QString badgeUltraBorder() const { return m_badgeUltraBorder; }
+    QString badgeProBg() const { return m_badgeProBg; }
+    QString badgeProFg() const { return m_badgeProFg; }
+    QString badgeProBorder() const { return m_badgeProBorder; }
+    QString badgeFreeBg() const { return m_badgeFreeBg; }
+    QString badgeFreeFg() const { return m_badgeFreeFg; }
+    QString badgeFreeBorder() const { return m_badgeFreeBorder; }
 
     // Canonical Omarchy Color Algorithms
     Q_INVOKABLE static QHash<QString, QString> readColors(const QString &path);
@@ -157,15 +197,32 @@ private:
     QString m_warningText = "#ffc27a";
     QString m_accentText = "#8bcbb1";
 
-    QString m_rowEven = "#0a0a0f";
-    QString m_rowOdd = "#1a1b26";
-    QString m_trackBg = "#29ffffff";
-    QString m_pillBg = "#12ffffff";
+    QString m_rowEven = "#111C18";
+    QString m_rowOdd = "#15231E";
+    QString m_trackBg = "#24ECF2EE";
+    QString m_pillBg = "#12ECF2EE";
+
+    QString m_ultraRowBg = "#231E14";
+    QString m_ultraActiveRowBg = "#2B2415";
+    QString m_ultraText = "#F8F3E6";
+    QString m_ultraSubText = "#D6C7A9";
+    QString m_ultraActiveText = "#FCD34D";
+    QString m_activeRowBg = "#18382D";
+    QString m_selectedRowBg = "#1A332B";
+    QString m_blockedRowBg = "#261417";
+    QString m_focusRing = "#34D399";
+    QString m_badgeUltraBg = "#3B2A0E";
+    QString m_badgeUltraFg = "#FDE68A";
+    QString m_badgeUltraBorder = "#D97706";
+    QString m_badgeProBg = "#2E2312";
+    QString m_badgeProFg = "#FCD34D";
+    QString m_badgeProBorder = "#B45309";
+    QString m_badgeFreeBg = "#1E293B";
+    QString m_badgeFreeFg = "#CBD5E1";
+    QString m_badgeFreeBorder = "#475569";
 
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;
     QString m_hyprctl;
-    QProcess m_roundingProcess;
-    QTimer m_roundingPoll, m_roundingTimeout;
 };
 

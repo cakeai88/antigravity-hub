@@ -10,7 +10,8 @@ Dialog {
     dim: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     anchors.centerIn: Overlay.overlay
-    width: 480
+    width: Math.min(Overlay.overlay ? Overlay.overlay.width - 40 : 480, 480)
+    height: Math.min(implicitHeight, Overlay.overlay ? Overlay.overlay.height - 48 : 540)
     header: null
     footer: null
     padding: 20
@@ -20,313 +21,458 @@ Dialog {
     rightPadding: 20
 
     property bool isJsonInputExpanded: false
+    property string jsonError: ""
+
+    readonly property color focusColor: (theme && theme.focusRing) ? theme.focusRing :
+                                        ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399")
+    readonly property color dangerColor: (theme && theme.dangerText && theme.dangerText.charAt(0) === '#') ? theme.dangerText : "#F87171"
+
+    onAboutToShow: {
+        isJsonInputExpanded = false;
+        jsonArea.text = "";
+        jsonError = "";
+    }
+
+    onClosed: {
+        isJsonInputExpanded = false;
+        jsonArea.text = "";
+        jsonError = "";
+    }
+
+    function validateJsonText(raw) {
+        var trimmed = raw.trim();
+        if (trimmed.length === 0) {
+            jsonError = "";
+            return false;
+        }
+        try {
+            var parsed = JSON.parse(trimmed);
+            if (parsed === null || typeof parsed !== "object") {
+                jsonError = qsTr("JSON must be an object or array of accounts");
+                return false;
+            }
+            if (Array.isArray(parsed) && parsed.length === 0) {
+                jsonError = qsTr("JSON array cannot be empty");
+                return false;
+            }
+            if (!Array.isArray(parsed) && Object.keys(parsed).length === 0) {
+                jsonError = qsTr("JSON object cannot be empty");
+                return false;
+            }
+            jsonError = "";
+            return true;
+        } catch (e) {
+            jsonError = qsTr("Invalid JSON format");
+            return false;
+        }
+    }
+
+    function submitImport() {
+        var trimmed = jsonArea.text.trim();
+        if (!validateJsonText(trimmed)) {
+            return;
+        }
+        if (backend && typeof backend.importAccounts === "function") {
+            backend.importAccounts(trimmed);
+            root.close();
+        }
+    }
 
     background: Rectangle {
-        color: (theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#142620"
-        border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1fffffff"
+        color: (theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#162620"
+        border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AECF2EE"
         border.width: 1
         radius: 0
     }
 
     Overlay.modal: Rectangle {
-        color: "#a6000000"
+        color: "#94060C0A"
+        Behavior on opacity { NumberAnimation { duration: 150 } }
     }
 
     contentItem: ColumnLayout {
-        spacing: 14
+        spacing: 12
 
-        // 1. 弹窗顶栏
+        // 1. Dialog Header
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
 
             Text {
-                text: qsTr("添加新账户")
+                text: qsTr("Add New Account")
                 font.pixelSize: 15
                 font.weight: Font.DemiBold
-                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
+                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
                 Layout.fillWidth: true
+                elide: Text.ElideRight
             }
 
-            Rectangle {
-                width: 24
-                height: 24
-                radius: 0
-                color: closeMouse.containsMouse ?
-                       ((theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#243c34") : "transparent"
-
-                AppIcon {
-                    anchors.centerIn: parent
+            Button {
+                Layout.preferredWidth: 26
+                Layout.preferredHeight: 26
+                flat: true
+                focusPolicy: Qt.StrongFocus
+                background: Rectangle {
+                    color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") : "transparent"
+                    radius: 0
+                    border.width: 1
+                    border.color: parent.visualFocus ? root.focusColor : "transparent"
+                }
+                contentItem: AppIcon {
                     name: "close"
                     size: 12
-                    tint: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#CBD5E1"
+                    tint: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
                 }
-
-                MouseArea {
-                    id: closeMouse
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    hoverEnabled: true
-                    onClicked: root.close()
-                }
+                onClicked: root.close()
             }
         }
 
         Rectangle {
             Layout.fillWidth: true
             height: 1
-            color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1fffffff"
+            color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AECF2EE"
             radius: 0
         }
 
-        // 2. 选项 1: 一键吸纳当前系统凭据
-        Rectangle {
+        // Scrollable body (prevents clipping at 780x508 minimum window height)
+        ScrollView {
+            id: bodyScroll
             Layout.fillWidth: true
-            implicitHeight: Math.max(56, opt1Row.implicitHeight + 20)
-            radius: 0
-            color: opt1Mouse.containsMouse ?
-                   ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a2c26") :
-                   ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#142620")
-            border.width: 1
-            border.color: opt1Mouse.containsMouse ?
-                          ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8bcbb1") :
-                          ((theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1fffffff")
+            Layout.fillHeight: true
+            Layout.preferredHeight: bodyCol.implicitHeight
+            contentWidth: availableWidth
+            clip: true
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            ScrollBar.vertical: ScrollBar {
+                id: addAccountScrollBar
+                policy: ScrollBar.AsNeeded
+                visible: size < 0.999
+                width: 5
+                contentItem: Rectangle {
+                    implicitWidth: 5
+                    radius: 0
+                    visible: addAccountScrollBar.size < 0.999
+                    color: (theme && theme.trackBg && theme.trackBg.charAt(0) === '#') ? theme.trackBg : "#24ECF2EE"
+                }
+                background: Item {}
+            }
 
-            RowLayout {
-                id: opt1Row
-                anchors.fill: parent
-                anchors.margins: 10
+            ColumnLayout {
+                id: bodyCol
+                width: bodyScroll.availableWidth
                 spacing: 12
 
-                AppIcon {
-                    name: "shield"
-                    size: 18
-                    tint: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8bcbb1"
-                }
-
-                ColumnLayout {
+                // 2. Option 1: Ingest Active Credentials
+                AbstractButton {
+                    id: opt1Btn
                     Layout.fillWidth: true
-                    spacing: 2
-                    Text {
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        text: qsTr("一键吸纳当前系统凭据")
-                        font.pixelSize: 12
-                        font.weight: Font.DemiBold
-                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
+                    implicitHeight: Math.max(56, opt1Row.implicitHeight + 20)
+                    focusPolicy: Qt.StrongFocus
+                    Accessible.name: qsTr("Ingest Active Credentials")
+                    Keys.onReturnPressed: clicked()
+                    Keys.onSpacePressed: clicked()
+
+                    background: Rectangle {
+                        radius: 0
+                        color: (opt1Btn.hovered || opt1Btn.visualFocus) ?
+                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#15231E") :
+                               ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#111C18")
+                        border.width: 1
+                        border.color: opt1Btn.visualFocus ? root.focusColor :
+                                      (opt1Btn.hovered ? ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399") :
+                                                         ((theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AECF2EE"))
                     }
-                    Text {
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        text: qsTr("从系统钥匙串/IDE 现存登录缓存中直接导入活跃 Google 凭据")
-                        font.pixelSize: 11
-                        color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#CBD5E1"
+
+                    contentItem: RowLayout {
+                        id: opt1Row
+                        spacing: 12
+
+                        AppIcon {
+                            name: "shield"
+                            size: 18
+                            tint: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399"
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Text {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                text: qsTr("Ingest Active Credentials")
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                text: qsTr("Import active Google credentials directly from system keychain / IDE login cache")
+                                font.pixelSize: 11
+                                color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
+                            }
+                        }
+                    }
+
+                    onClicked: {
+                        if (backend && typeof backend.ingestActiveAccount === "function") {
+                            backend.ingestActiveAccount();
+                        }
+                        root.close();
                     }
                 }
-            }
 
-            MouseArea {
-                id: opt1Mouse
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                hoverEnabled: true
-                onClicked: {
-                    if (backend && typeof backend.ingestActiveAccount === "function") {
-                        backend.ingestActiveAccount();
-                    }
-                    root.close();
-                }
-            }
-        }
-
-        // 3. 选项 2: 浏览器授权登录添加
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: Math.max(56, opt2Row.implicitHeight + 20)
-            radius: 0
-            color: opt2Mouse.containsMouse ?
-                   ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a2c26") :
-                   ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#142620")
-            border.width: 1
-            border.color: opt2Mouse.containsMouse ?
-                          ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8bcbb1") :
-                          ((theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1fffffff")
-
-            RowLayout {
-                id: opt2Row
-                anchors.fill: parent
-                anchors.margins: 10
-                spacing: 12
-
-                AppIcon {
-                    name: "bolt"
-                    size: 18
-                    tint: (theme && theme.goodText && theme.goodText.charAt(0) === '#') ? theme.goodText : "#5fc97f"
-                }
-
-                ColumnLayout {
+                // 3. Option 2: Browser OAuth Login
+                AbstractButton {
+                    id: opt2Btn
                     Layout.fillWidth: true
-                    spacing: 2
-                    Text {
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        text: qsTr("浏览器授权登录添加")
-                        font.pixelSize: 12
-                        font.weight: Font.DemiBold
-                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
+                    implicitHeight: Math.max(56, opt2Row.implicitHeight + 20)
+                    focusPolicy: Qt.StrongFocus
+                    Accessible.name: qsTr("Browser OAuth Login")
+                    Keys.onReturnPressed: clicked()
+                    Keys.onSpacePressed: clicked()
+
+                    background: Rectangle {
+                        radius: 0
+                        color: (opt2Btn.hovered || opt2Btn.visualFocus) ?
+                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#15231E") :
+                               ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#111C18")
+                        border.width: 1
+                        border.color: opt2Btn.visualFocus ? root.focusColor :
+                                      (opt2Btn.hovered ? ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399") :
+                                                         ((theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AECF2EE"))
                     }
-                    Text {
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        text: qsTr("启动系统默认浏览器完成 Google OAuth 授权接管")
-                        font.pixelSize: 11
-                        color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#CBD5E1"
+
+                    contentItem: RowLayout {
+                        id: opt2Row
+                        spacing: 12
+
+                        AppIcon {
+                            name: "bolt"
+                            size: 18
+                            tint: (theme && theme.goodText && theme.goodText.charAt(0) === '#') ? theme.goodText : "#6EE7B7"
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Text {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                text: qsTr("Browser OAuth Login")
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                text: qsTr("Launch default browser for Google OAuth onboarding")
+                                font.pixelSize: 11
+                                color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
+                            }
+                        }
+                    }
+
+                    onClicked: {
+                        if (backend && typeof backend.startOAuthLogin === "function") {
+                            backend.startOAuthLogin();
+                        }
+                        root.close();
                     }
                 }
-            }
 
-            MouseArea {
-                id: opt2Mouse
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                hoverEnabled: true
-                onClicked: {
-                    if (backend && typeof backend.startOAuthLogin === "function") {
-                        backend.startOAuthLogin();
-                    }
-                    root.close();
-                }
-            }
-        }
-
-        // 4. 选项 3: 导入 JSON 凭据备份
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: Math.max(56, opt3Row.implicitHeight + 20)
-            radius: 0
-            color: opt3Mouse.containsMouse ?
-                   ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a2c26") :
-                   ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#142620")
-            border.width: 1
-            border.color: (root.isJsonInputExpanded || opt3Mouse.containsMouse) ?
-                          ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8bcbb1") :
-                          ((theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1fffffff")
-
-            RowLayout {
-                id: opt3Row
-                anchors.fill: parent
-                anchors.margins: 10
-                spacing: 12
-
-                AppIcon {
-                    name: "clipboard"
-                    size: 18
-                    tint: (theme && theme.warningText && theme.warningText.charAt(0) === '#') ? theme.warningText : "#ffc27a"
-                }
-
-                ColumnLayout {
+                // 4. Option 3: Import JSON Credentials Backup
+                AbstractButton {
+                    id: opt3Btn
                     Layout.fillWidth: true
-                    spacing: 2
-                    Text {
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        text: qsTr("导入 JSON 凭据备份")
-                        font.pixelSize: 12
-                        font.weight: Font.DemiBold
-                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
+                    implicitHeight: Math.max(56, opt3Row.implicitHeight + 20)
+                    focusPolicy: Qt.StrongFocus
+                    Accessible.name: qsTr("Import JSON Credentials Backup")
+                    Keys.onReturnPressed: clicked()
+                    Keys.onSpacePressed: clicked()
+
+                    background: Rectangle {
+                        radius: 0
+                        color: (opt3Btn.hovered || opt3Btn.visualFocus) ?
+                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#15231E") :
+                               ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#111C18")
+                        border.width: 1
+                        border.color: opt3Btn.visualFocus ? root.focusColor :
+                                      ((root.isJsonInputExpanded || opt3Btn.hovered) ?
+                                       ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399") :
+                                       ((theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AECF2EE"))
                     }
-                    Text {
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        text: qsTr("粘贴来自其他 Hub 实例或备份文件的 JSON 凭据文本")
-                        font.pixelSize: 11
-                        color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#CBD5E1"
+
+                    contentItem: RowLayout {
+                        id: opt3Row
+                        spacing: 12
+
+                        AppIcon {
+                            name: "clipboard"
+                            size: 18
+                            tint: (theme && theme.warningText && theme.warningText.charAt(0) === '#') ? theme.warningText : "#FCD34D"
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Text {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                text: qsTr("Import JSON Credentials Backup")
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                text: qsTr("Paste JSON credential text from other Hub instances or backup files")
+                                font.pixelSize: 11
+                                color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
+                            }
+                        }
+
+                        Text {
+                            text: root.isJsonInputExpanded ? "▲" : "▼"
+                            font.pixelSize: 10
+                            color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
+                        }
                     }
-                }
 
-                Text {
-                    text: root.isJsonInputExpanded ? "▲" : "▼"
-                    font.pixelSize: 11
-                    color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#CBD5E1"
-                }
-            }
-
-            MouseArea {
-                id: opt3Mouse
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                hoverEnabled: true
-                onClicked: root.isJsonInputExpanded = !root.isJsonInputExpanded
-            }
-        }
-
-        // 5. 展开的 JSON 粘贴与导入面板
-        ColumnLayout {
-            visible: root.isJsonInputExpanded
-            Layout.fillWidth: true
-            spacing: 8
-
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 110
-                radius: 0
-                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#1a2c26"
-                border.width: 1
-                border.color: jsonArea.activeFocus ?
-                              ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8bcbb1") :
-                              ((theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1fffffff")
-
-                ScrollView {
-                    anchors.fill: parent
-                    anchors.margins: 6
-                    clip: true
-
-                    TextArea {
-                        id: jsonArea
-                        font.family: (theme && theme.monoFont) ? theme.monoFont : "monospace"
-                        font.pixelSize: 11
-                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#FFFFFF"
-                        placeholderText: qsTr("在此粘贴导出的 accounts_hub.json 或账号字典...")
-                        wrapMode: TextEdit.WrapAnywhere
-                        selectByMouse: true
-                        background: Rectangle {
-                            color: "transparent"
-                            radius: 0
+                    onClicked: {
+                        root.isJsonInputExpanded = !root.isJsonInputExpanded;
+                        if (root.isJsonInputExpanded) {
+                            jsonArea.forceActiveFocus();
                         }
                     }
                 }
-            }
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
+                // 5. Expanded JSON Paste & Validation Panel
+                ColumnLayout {
+                    visible: root.isJsonInputExpanded
+                    Layout.fillWidth: true
+                    spacing: 8
 
-                Item { Layout.fillWidth: true }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 112
+                        radius: 0
+                        color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
+                        border.width: 1
+                        border.color: root.jsonError.length > 0 ? root.dangerColor :
+                                      (jsonArea.activeFocus ? root.focusColor :
+                                       ((theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AECF2EE"))
 
-                Rectangle {
-                    height: 28
-                    implicitWidth: 80
-                    radius: 0
-                    color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8bcbb1"
-                    opacity: jsonArea.text.trim().length > 0 ? 1.0 : 0.5
-                    enabled: jsonArea.text.trim().length > 0
+                        ScrollView {
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            clip: true
 
-                    Text {
-                        anchors.centerIn: parent
-                        text: qsTr("确认导入")
-                        font.pixelSize: 11
-                        font.weight: Font.DemiBold
-                        color: (theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#FFFFFF"
+                            TextArea {
+                                id: jsonArea
+                                font.family: (theme && theme.monoFont) ? theme.monoFont : "monospace"
+                                font.pixelSize: 11
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                selectionColor: (theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#1A332B"
+                                selectedTextColor: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                placeholderText: qsTr("Paste exported accounts_hub.json or accounts dictionary here...")
+                                wrapMode: TextEdit.WrapAnywhere
+                                selectByMouse: true
+                                background: Rectangle {
+                                    color: "transparent"
+                                    radius: 0
+                                }
+                                onTextChanged: {
+                                    if (text.trim().length === 0) {
+                                        root.jsonError = "";
+                                    } else if (root.jsonError.length > 0) {
+                                        root.validateJsonText(text);
+                                    }
+                                }
+                                Keys.onReturnPressed: function(event) {
+                                    if (event.modifiers & Qt.ControlModifier) {
+                                        event.accepted = true;
+                                        root.submitImport();
+                                    }
+                                }
+                            }
+                        }
                     }
 
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: parent.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: {
-                            if (backend && typeof backend.importAccounts === "function" && jsonArea.text.trim().length > 0) {
-                                backend.importAccounts(jsonArea.text.trim());
-                                root.close();
+                    Text {
+                        visible: root.jsonError.length > 0
+                        Layout.fillWidth: true
+                        text: root.jsonError
+                        font.pixelSize: 11
+                        color: root.dangerColor
+                        wrapMode: Text.WordWrap
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        Button {
+                            text: qsTr("Clear")
+                            visible: jsonArea.text.length > 0
+                            Layout.preferredHeight: 28
+                            Layout.minimumWidth: 64
+                            flat: true
+                            focusPolicy: Qt.StrongFocus
+                            background: Rectangle {
+                                color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") : "transparent"
+                                radius: 0
+                                border.width: 1
+                                border.color: parent.visualFocus ? root.focusColor :
+                                              ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38ECF2EE")
                             }
+                            contentItem: Text {
+                                text: parent.text
+                                font.pixelSize: 11
+                                color: (theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : "#DCE7E1"
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            onClicked: {
+                                jsonArea.text = "";
+                                root.jsonError = "";
+                                jsonArea.forceActiveFocus();
+                            }
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        Button {
+                            id: confirmImportBtn
+                            text: qsTr("Confirm Import")
+                            Layout.preferredHeight: 28
+                            Layout.minimumWidth: 92
+                            enabled: jsonArea.text.trim().length > 0
+                            focusPolicy: Qt.StrongFocus
+                            Keys.onReturnPressed: root.submitImport()
+
+                            background: Rectangle {
+                                radius: 0
+                                color: confirmImportBtn.enabled ?
+                                       ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399") :
+                                       ((theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#1C2E27")
+                                border.width: confirmImportBtn.visualFocus ? 1 : 0
+                                border.color: root.focusColor
+                                opacity: confirmImportBtn.pressed ? 0.85 : (confirmImportBtn.hovered ? 0.92 : 1.0)
+                            }
+                            contentItem: Text {
+                                text: confirmImportBtn.text
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                                color: confirmImportBtn.enabled ?
+                                       ((theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#0B1F17") :
+                                       ((theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4")
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            onClicked: root.submitImport()
                         }
                     }
                 }
