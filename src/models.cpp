@@ -20,6 +20,7 @@
 // ============================================================================
 
 QString AccountModel::maskPrefix(const QString &raw, int leadChars) {
+    Q_UNUSED(leadChars);
     if (raw.isEmpty()) return QString();
 
     QString target = raw;
@@ -27,17 +28,10 @@ QString AccountModel::maskPrefix(const QString &raw, int leadChars) {
     if (atIdx != -1) {
         target = target.left(atIdx);
     }
-
-    const int len = target.length();
-    if (len == 0) {
+    if (target.isEmpty()) {
         return QString();
-    } else if (len == 1) {
-        return target + QStringLiteral("***");
-    } else if (len == 2) {
-        return target.left(1) + QStringLiteral("***") + target.right(1);
     }
-    const int safeLead = qBound(1, leadChars, qMax(1, len - 2));
-    return target.left(safeLead) + QStringLiteral("***") + target.right(2);
+    return QStringLiteral("******");
 }
 
 QString AccountModel::computeMaskedName(const QString &rawName) {
@@ -583,41 +577,9 @@ void AccountModel::loadFromDisk() {
         newItems = std::move(orderedItems);
     }
 
-    // 智能防碰撞隐私打码: 先用 c***88；仅在出现碰撞时才扩位为 ca***88 或附域首字母 @g
-    {
-        QHash<QString, int> maskCounts;
-        for (const auto &itItem : newItems) {
-            maskCounts[itItem.maskedDisplayName]++;
-        }
-        for (auto &itItem : newItems) {
-            if (maskCounts.value(itItem.maskedDisplayName) > 1) {
-                itItem.maskedDisplayName = maskPrefix(itItem.username, 2);
-            }
-        }
-        QHash<QString, int> wideCounts;
-        for (const auto &itItem : newItems) {
-            wideCounts[itItem.maskedDisplayName]++;
-        }
-        for (auto &itItem : newItems) {
-            if (wideCounts.value(itItem.maskedDisplayName) > 1 && itItem.email.contains('@')) {
-                const QString dom = itItem.email.section('@', 1, 1);
-                if (!dom.isEmpty()) {
-                    itItem.maskedDisplayName += QStringLiteral("@") + dom.left(1).toLower();
-                }
-            }
-        }
-        QHash<QString, int> domCounts;
-        for (const auto &itItem : newItems) {
-            domCounts[itItem.maskedDisplayName]++;
-        }
-        for (auto &itItem : newItems) {
-            if (domCounts.value(itItem.maskedDisplayName) > 1 && itItem.email.contains('@')) {
-                const QString dom = itItem.email.section('@', 1, 1);
-                if (dom.length() > 1) {
-                    itItem.maskedDisplayName = maskPrefix(itItem.username, 2) + QStringLiteral("@") + dom.left(3).toLower();
-                }
-            }
-        }
+    // 严格全脱敏打码: 统一显示为 6 位星号 ******，绝不泄露任何前缀/后缀/域名字符
+    for (auto &itItem : newItems) {
+        itItem.maskedDisplayName = itItem.username.isEmpty() ? QString() : QStringLiteral("******");
     }
 
     beginResetModel();

@@ -797,7 +797,7 @@ void AntigravityHubTests::accountModelJsonParsingAndRoles() {
 
     QCOMPARE(model.data(idxCake, AccountModel::EmailRole).toString(), QString("cakeai66@gmail.com"));
     QCOMPARE(model.data(idxCake, AccountModel::ShortNameRole).toString(), QString("cakeai66"));
-    QCOMPARE(model.data(idxCake, AccountModel::MaskedNameRole).toString(), QString("c***66"));
+    QCOMPARE(model.data(idxCake, AccountModel::MaskedNameRole).toString(), QString("******"));
     QCOMPARE(model.data(idxCake, AccountModel::IsActiveRole).toBool(), true);
     QCOMPARE(model.data(idxCake, AccountModel::Gemini4QuotaRole).toDouble(), 0.85);
     QCOMPARE(model.data(idxCake, AccountModel::Gemini4ValidRole).toBool(), true);
@@ -830,14 +830,16 @@ void AntigravityHubTests::accountModelJsonParsingAndRoles() {
 void AntigravityHubTests::accountModelMaskingAndStatus() {
     AccountModel model;
 
-    // Verify masking algorithm
-    QCOMPARE(model.maskName("cakeai66"), QString("c***66"));
-    QCOMPARE(model.maskName("novadu99"), QString("n***99"));
-    QCOMPARE(model.maskName("admin"), QString("a***in"));
-    QCOMPARE(model.maskName("user"), QString("u***er"));
-    QCOMPARE(model.maskName("bob"), QString("b***ob"));
-    QCOMPARE(model.maskName("ab"), QString("a***b"));
-    QCOMPARE(model.maskName("a"), QString("a***"));
+    // Verify strict 6-asterisk full privacy masking
+    QCOMPARE(model.maskName("cakeai66"), QString("******"));
+    QCOMPARE(model.maskName("novadu99"), QString("******"));
+    QCOMPARE(model.maskName("duxilian88@gmail.com"), QString("******"));
+    QCOMPARE(model.maskName("admin"), QString("******"));
+    QCOMPARE(model.maskName("user"), QString("******"));
+    QCOMPARE(model.maskName("bob"), QString("******"));
+    QCOMPARE(model.maskName("ab"), QString("******"));
+    QCOMPARE(model.maskName("a"), QString("******"));
+    QCOMPARE(model.maskName("@gmail.com"), QString(""));
     QCOMPARE(model.maskName(""), QString(""));
 
     // Verify dynamic isMasked property

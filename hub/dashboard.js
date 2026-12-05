@@ -575,54 +575,20 @@
     }
 
     /* ------------------------------------------------------------
-     * 4. Smart Anti-Collision Privacy Mask
+     * 4. Strict Full Privacy Mask (Always 6 Asterisks: ******)
      * ------------------------------------------------------------ */
-    function baseMaskLocal(local, prefixLen) {
-        if (!local) return '******';
-        if (local.length <= 3) return '*'.repeat(Math.max(4, local.length));
-        const head = local.slice(0, Math.min(prefixLen, local.length - 2));
-        const tail = local.slice(-2);
-        return head + '***' + tail;
+    const MASKED_ACCOUNT_TEXT = '******';
+
+    function baseMaskLocal(local) {
+        return local ? MASKED_ACCOUNT_TEXT : MASKED_ACCOUNT_TEXT;
     }
 
     function computeMaskMap(rows) {
-        const emails = rows.map(r => r.getAttribute('data-email') || '').filter(Boolean);
         const result = new Map();
-        const buckets = new Map();
-
-        emails.forEach(em => {
-            const local = em.includes('@') ? em.split('@')[0] : em;
-            const m1 = baseMaskLocal(local, 1);
-            if (!buckets.has(m1)) buckets.set(m1, []);
-            buckets.get(m1).push(em);
+        rows.forEach(r => {
+            const em = r.getAttribute('data-email') || '';
+            if (em) result.set(em, MASKED_ACCOUNT_TEXT);
         });
-
-        buckets.forEach((group, m1) => {
-            if (group.length === 1) {
-                result.set(group[0], m1);
-                return;
-            }
-            const sub2 = new Map();
-            group.forEach(em => {
-                const local = em.includes('@') ? em.split('@')[0] : em;
-                const m2 = baseMaskLocal(local, 2);
-                if (!sub2.has(m2)) sub2.set(m2, []);
-                sub2.get(m2).push(em);
-            });
-            sub2.forEach((g2, m2) => {
-                if (g2.length === 1) {
-                    result.set(g2[0], m2);
-                    return;
-                }
-                g2.forEach(em => {
-                    const parts = em.split('@');
-                    const local = parts[0] || em;
-                    const dom = parts[1] ? '@' + parts[1].slice(0, 2) : '';
-                    result.set(em, baseMaskLocal(local, 3) + dom);
-                });
-            });
-        });
-
         return result;
     }
 
@@ -637,16 +603,13 @@
         if (cfgMask) cfgMask.checked = state.isMasked;
 
         const rows = getRows();
-        const maskMap = computeMaskMap(rows);
-
         rows.forEach(row => {
             const email = row.getAttribute('data-email') || '';
             const shortName = row.getAttribute('data-display-name') || (email.includes('@') ? email.split('@')[0] : email);
-            const maskedName = maskMap.get(email) || row.getAttribute('data-masked-name') || baseMaskLocal(shortName, 1);
 
             const nameEl = row.querySelector('.acct-name, .email-text');
             if (nameEl) {
-                nameEl.textContent = state.isMasked ? maskedName : shortName;
+                nameEl.textContent = state.isMasked ? MASKED_ACCOUNT_TEXT : shortName;
                 nameEl.title = state.isMasked ? t('copiedMasked') : email;
             }
             const cb = row.querySelector('.row-cb, .row-select-cb');
