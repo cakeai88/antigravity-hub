@@ -36,7 +36,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "4.7.1"
+__version__ = "4.7.2"
 __canonical_version_tag__ = "20261203-v4.6.1-MACOS_KEYCHAIN_AND_UNBLOCK_FIX"
 __last_updated__ = "2026-12-03 11:10:00"
 __canonical_doctrine__ = "Antigravity Hub v4.6.1：对齐 Antigravity 2.37+ macOS Keychain 全字段结构体、修复一键解封 Token 续签/401 死循环与跨平台风控状态融合"
@@ -3141,12 +3141,18 @@ class HubEngine:
         now_ep_pre = int(time.time())
         rst_s = max(0, int(reset_sec or 0))
         cooldown_until = now_ep_pre + max(1800, rst_s)
+        pre_bkt_5h = 1.0
+        pre_bkt_wk = 1.0
+        pre_bkt_cd = 0.0
         if isinstance(cur_acc, dict):
             has_5h = bool(cur_acc.get("has_5h", True))
             b_dict = cur_acc.setdefault(bkt, {})
             if isinstance(b_dict, dict):
-                prev_5h = float(b_dict.get("quota_5h", 1.0) or 0.0)
-                prev_wk = float(b_dict.get("quota_weekly", 1.0) or 0.0)
+                prev_5h = float(b_dict.get("quota_5h", 1.0) if b_dict.get("quota_5h") is not None else 1.0)
+                prev_wk = float(b_dict.get("quota_weekly", 1.0) if b_dict.get("quota_weekly") is not None else 1.0)
+                pre_bkt_5h = prev_5h
+                pre_bkt_wk = prev_wk
+                pre_bkt_cd = float(b_dict.get("cooldown_until") or 0.0)
                 b_dict["cooldown_until"] = cooldown_until
                 if has_5h:
                     b_dict["quota_5h"] = 0.0
@@ -3163,19 +3169,73 @@ class HubEngine:
             logger.info(f"🛡️ [429 被动轮换跳过] 当前轮换模式为 off，不自动切离 {cur_email}")
             return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": "rotation_off"}
 
+        if rot_mode == "free_only" and bkt == "claude":
+            logger.info(f"🛡️ [429 免费池保护] 当前模式为 free_only，忽略 Claude 429 避免越池切入付费账号 ({cur_email})")
+            return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": "free_only_ignore_claude_429"}
+
         now_mono = time.time()
         if (now_mono - float(getattr(self, "_last_429_rotate_ts", 0.0) or 0.0)) < 60.0:
             logger.warning(f"🛡️ [429 防疯切门禁] 60s 内已触发过自动 429 切号，拒绝频繁切换 ({cur_email}, {bkt})")
             return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": "anti_thrash_cooldown"}
 
+        # 严格主桶隔离与双桶防乒乓约束：
+        # 1) gemini / ultra_only / paid_pro / all_pro / free_only 均按 Gemini 桶触发，opus_55 专盯 Claude 桶。
+        # 2) 当触发 429 的是非监控桶 (如 Gemini 模式下遇 Claude 429，或 opus_55 模式下遇 Gemini 429)，
+        #    只要主监控桶仍健康可用 (含重置点已自然过期恢复)，仅记录该非监控桶耗尽状态，绝不中断当前会话切号。
+        # 3) 仅当主监控桶也已耗尽时才允许进入跨桶切号，且目标必须双桶均健康且不在冷却期，杜绝乒乓回切。
+        primary_bkt = "claude" if rot_mode == "opus_55" else "gemini"
+        is_cross_bucket = (bkt != primary_bkt)
+        if is_cross_bucket and isinstance(cur_acc, dict):
+            from core.rotator import _parse_reset_ts
+            primary_dict = cur_acc.get(primary_bkt) if isinstance(cur_acc.get(primary_bkt), dict) else {}
+            p_has_5h = bool(cur_acc.get("has_5h", True))
+            p_raw_5h = primary_dict.get("quota_5h")
+            p_cd = float(primary_dict.get("cooldown_until") or 0.0)
+            if not p_has_5h or p_raw_5h is None:
+                p_5h = 1.0
+            else:
+                p_5h = float(p_raw_5h)
+                if p_cd <= now_ep_pre:
+                    p_r5 = _parse_reset_ts(primary_dict.get("reset_time_5h"), now_ts=0.0)
+                    if p_r5 < float("inf") and p_r5 <= now_ep_pre:
+                        p_5h = 1.0
+            p_wk = float(primary_dict.get("quota_weekly") if primary_dict.get("quota_weekly") is not None else 1.0)
+            if p_cd <= now_ep_pre:
+                p_rwk = _parse_reset_ts(primary_dict.get("reset_time_weekly") or primary_dict.get("reset_time"), now_ts=0.0)
+                if p_rwk < float("inf") and p_rwk <= now_ep_pre:
+                    p_wk = max(p_wk, 1.0)
+            primary_healthy = (p_5h > 0.0001) and (p_wk >= 0.01) and (p_cd <= now_ep_pre)
+
+            if primary_healthy:
+                logger.warning(
+                    f"🛡️ [429 严格主桶隔离拦截] 模式 {rot_mode} 主监控桶为 {primary_bkt} "
+                    f"(5h={round(p_5h * 100, 1)}%, wk={round(p_wk * 100, 1)}%)，仍健康可用；"
+                    f"已记录非监控桶 {bkt} 耗尽 (原 wk={round(pre_bkt_wk * 100, 1)}%, 原 5h={round(pre_bkt_5h * 100, 1)}%, 原 cd={int(pre_bkt_cd)})，拒绝误切 {cur_email}"
+                )
+                return {
+                    "ok": False,
+                    "rotated": False,
+                    "from": cur_email,
+                    "to": cur_email,
+                    "reason": "cross_bucket_primary_healthy",
+                }
+            lock = rotator.get_manual_lock()
+            locked_email = (lock.get("locked_email") or lock.get("manual_account") or "") if lock else ""
+            if lock and (not locked_email or locked_email.lower() == cur_email.lower()) and (p_5h > 0.0001 and p_wk > 0.0001):
+                logger.info(
+                    f"🔒 [429 跨桶人工锁拦截] 账号 {cur_email} 处于人工保护锁内，暂缓跨桶切换 ({bkt})"
+                )
+                return {
+                    "ok": False,
+                    "rotated": False,
+                    "from": cur_email,
+                    "to": cur_email,
+                    "reason": "manual_override_locked",
+                }
+
         if cur_email:
             rotator.exhausted_cooldown_map[cur_email] = float(cooldown_until)
 
-        # 严格按触发 429 的实际桶与当前轮换模式做双桶防乒乓约束：
-        # 1) paid_pro/gemini 模式下遇 Claude 429，目标必须同时满足 Claude 可用且 Gemini 可用，
-        #    绝不切去 Claude 0% 空号，也绝不切去 Gemini 0% 号（否则 20 秒后又被 Gemini 看门狗踢回造成死循环）。
-        # 2) opus_55 模式下遇 Gemini 429 同理要求双桶均可用。
-        is_cross_bucket = (bkt == "claude" and rot_mode != "opus_55") or (bkt == "gemini" and rot_mode == "opus_55")
         if is_cross_bucket:
             dual_pool: Dict[str, Any] = {}
             for em, a in accounts.items():
@@ -3187,9 +3247,18 @@ class HubEngine:
                 c_bkt = a.get("claude") if isinstance(a.get("claude"), dict) else {}
                 g_5h = float(g_bkt.get("quota_5h") if g_bkt.get("quota_5h") is not None else 1.0)
                 g_wk = float(g_bkt.get("quota_weekly") if g_bkt.get("quota_weekly") is not None else 1.0)
+                g_cd = float(g_bkt.get("cooldown_until") or 0.0)
                 c_5h = float(c_bkt.get("quota_5h") if c_bkt.get("quota_5h") is not None else 1.0)
                 c_wk = float(c_bkt.get("quota_weekly") if c_bkt.get("quota_weekly") is not None else 1.0)
-                if g_5h > 0.0001 and g_wk >= 0.01 and c_5h > 0.0001 and c_wk >= 0.01:
+                c_cd = float(c_bkt.get("cooldown_until") or 0.0)
+                if (
+                    g_5h > 0.0001
+                    and g_wk >= 0.01
+                    and g_cd <= now_ep_pre
+                    and c_5h > 0.0001
+                    and c_wk >= 0.01
+                    and c_cd <= now_ep_pre
+                ):
                     dual_pool[em] = a
             effective_rot_mode = "ultra_only" if rot_mode == "ultra_only" else ("opus_55" if bkt == "claude" else rot_mode)
             next_email = rotator.pick_best_standby_account(

@@ -63,6 +63,12 @@ _LOG_429_NOISE_RE = re.compile(
 )
 
 
+_CLAUDE_429_HINT_RE = re.compile(
+    r"(?:third[-_\s]party\s+quota|\bclaude\b|\bopus\b|\bsonnet\b|\banthropic\b)",
+    re.I,
+)
+
+
 def get_language_server_log_path() -> str:
     """返回跨平台 Antigravity IDE language_server.log 路径"""
     if sys.platform == "darwin":
@@ -135,7 +141,7 @@ class PassiveLog429Watcher:
             return None
 
         self._last_trigger_ts = now
-        bucket = "claude" if "third-party quota" in matched_line.lower() else "gemini"
+        bucket = "claude" if _CLAUDE_429_HINT_RE.search(matched_line) else "gemini"
         reset_sec = parse_reset_duration_sec(matched_line)
         return {"bucket": bucket, "reset_sec": reset_sec, "line": matched_line[:240]}
 
@@ -697,14 +703,16 @@ class AntigravityQuotaRotator:
                     if res429.get("rotated"):
                         return True
                 else:
-                    # 独立运行模式：标记本地耗尽与持久化冷却后直接进入选号流
+                    # 独立运行模式：仅记录触发 429 桶的耗尽与冷却，非主监控桶绝不污染全账号冷却表
                     bkt_obj = accounts[active_email].setdefault(ev_bkt, {})
                     bkt_obj["quota_5h"] = 0.0
                     until_ts = time.time() + max(1800, ev_rst)
                     bkt_obj["cooldown_until"] = until_ts
                     if ev_rst > 18000:
                         bkt_obj["quota_weekly"] = 0.0
-                    self.exhausted_cooldown_map[active_email] = until_ts
+                    primary_bkt = "claude" if rot_mode == "opus_55" else "gemini"
+                    if ev_bkt == primary_bkt:
+                        self.exhausted_cooldown_map[active_email] = until_ts
                     self.switcher.save_hub_accounts(hub_data)
 
         # 1. 优先从运行中的本地 language_server 实时同步当前活跃账号配额 (0 外部 HTTP 开销)

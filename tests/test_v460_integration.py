@@ -228,7 +228,7 @@ class TestV460IntegrationAuditFixes(unittest.TestCase):
         self.assertEqual(ev["bucket"], "gemini")
 
     def test_claude_429_never_picks_claude_empty_account_in_paid_pro_mode(self):
-        """防乒乓切空号回归：paid_pro 模式下触发 Claude 429 必须同时跳过 Claude=0% 与 Gemini=0% 账号，只切双健康号"""
+        """防乒乓切空号回归：opus_55 模式遇 Claude 429 跳过 Claude=0% 账号；Gemini 监控模式主桶耗尽后跨桶 429 只切双健康号"""
         init_data = {
             "active_email": "cur@gmail.com",
             "accounts": {
@@ -239,7 +239,7 @@ class TestV460IntegrationAuditFixes(unittest.TestCase):
                     "has_neon": True,
                     "claude_version": "5.5",
                     "refresh_token": "rt0",
-                    "gemini": {"quota_5h": 0.9, "quota_weekly": 0.9},
+                    "gemini": {"quota_5h": 0.0, "quota_weekly": 0.9},
                     "claude": {"quota_5h": 0.0, "quota_weekly": 0.5},
                 },
                 "claude_empty@gmail.com": {
@@ -286,6 +286,7 @@ class TestV460IntegrationAuditFixes(unittest.TestCase):
             patch("core.switcher.AntigravityPhysicalManager.switch_account", return_value=(True, "ok")) as mock_sw,
         ):
             eng = hub_server.HubEngine()
+            # 主桶 Gemini 已耗尽 (0%) 时，Claude 429 允许切号且必须命中双健康号 claude_ok
             res = eng.rotate_on_429(exhausted_email="cur@gmail.com", bucket="claude", reset_sec=3600)
             self.assertTrue(res.get("rotated"))
             self.assertEqual(res.get("to"), "claude_ok@gmail.com")
@@ -296,6 +297,102 @@ class TestV460IntegrationAuditFixes(unittest.TestCase):
             res_thrash = eng.rotate_on_429(exhausted_email="claude_ok@gmail.com", bucket="claude", reset_sec=3600)
             self.assertFalse(res_thrash.get("rotated"))
             self.assertEqual(res_thrash.get("reason"), "anti_thrash_cooldown")
+
+    def test_cross_bucket_429_blocked_strict_primary_bucket_isolation(self):
+        """严格主桶隔离回归：所有 Gemini 监控模式遇 Claude 429 (无论 Claude 为 0% 还是缓存陈旧值) 绝不切走健康账号；opus_55 同理隔离 Gemini 429"""
+        from core.rotator import PassiveLog429Watcher
+        now_ts = int(time.time())
+        base_accounts = {
+            "cur@gmail.com": {
+                "email": "cur@gmail.com",
+                "tier": "PAID_PRO",
+                "is_ultra": True,
+                "has_5h": True,
+                "has_neon": True,
+                "claude_version": "5.5",
+                "refresh_token": "rt0",
+                "gemini": {"quota_5h": 0.96, "quota_weekly": 0.11},
+                "claude": {"quota_5h": 0.0, "quota_weekly": 0.0},
+            },
+            "standby@gmail.com": {
+                "email": "standby@gmail.com",
+                "tier": "PAID_PRO",
+                "is_ultra": True,
+                "has_5h": True,
+                "has_neon": True,
+                "claude_version": "5.5",
+                "refresh_token": "rt1",
+                "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0},
+                "claude": {"quota_5h": 1.0, "quota_weekly": 1.0},
+            },
+        }
+        with (
+            patch.object(hub_server, "BASE_DATA_DIR", self.data_dir),
+            patch.object(hub_server, "ACCOUNTS_HUB_FILE", self.acc_file),
+            patch.object(hub_server, "ANTIGRAVITY_TOOLS_ACCOUNTS_DIR", self.tools_dir),
+            patch("core.switcher.AntigravityPhysicalManager.switch_account", return_value=(True, "ok")) as mock_sw,
+        ):
+            eng = hub_server.HubEngine()
+            # 1) 所有 Gemini 监控模式 (含 ultra_only / paid_pro / gemini / all_pro) 即使本地 Claude 缓存仍为 0.5/1.0，遇 Claude 429 均绝不切走健康 Gemini 账号
+            for mode in ("ultra_only", "paid_pro", "gemini", "all_pro"):
+                for claude_state in (
+                    {"quota_5h": 0.0, "quota_weekly": 0.0},
+                    {"quota_5h": 1.0, "quota_weekly": 0.0},
+                    {"quota_5h": 0.0, "quota_weekly": 0.5},
+                    {"quota_5h": 1.0, "quota_weekly": 1.0},
+                ):
+                    snap = json.loads(json.dumps(base_accounts))
+                    snap["cur@gmail.com"]["claude"] = dict(claude_state)
+                    with open(self.acc_file, "w", encoding="utf-8") as f:
+                        json.dump({"active_email": "cur@gmail.com", "accounts": snap}, f)
+                    with open(os.path.join(self.data_dir, "auto_rotation_config.json"), "w", encoding="utf-8") as f:
+                        json.dump({"mode": mode, "enabled": True}, f)
+                    res = eng.rotate_on_429(exhausted_email="cur@gmail.com", bucket="claude", reset_sec=450000)
+                    self.assertFalse(res.get("rotated"), f"mode={mode} state={claude_state} should not rotate")
+                    self.assertEqual(res.get("reason"), "cross_bucket_primary_healthy")
+            mock_sw.assert_not_called()
+
+            # 校验虽然未切号，但 Claude 耗尽事实已如实持久化到账本
+            persisted = json.load(open(self.acc_file, "r", encoding="utf-8"))
+            self.assertEqual(persisted["accounts"]["cur@gmail.com"]["claude"]["quota_5h"], 0.0)
+            self.assertEqual(persisted["accounts"]["cur@gmail.com"]["claude"]["quota_weekly"], 0.0)
+            self.assertGreater(persisted["accounts"]["cur@gmail.com"]["claude"]["cooldown_until"], now_ts)
+
+            # 2) free_only 遇 Claude 429 直接忽略，绝不越池切入付费号
+            with open(os.path.join(self.data_dir, "auto_rotation_config.json"), "w", encoding="utf-8") as f:
+                json.dump({"mode": "free_only", "enabled": True}, f)
+            res_free = eng.rotate_on_429(exhausted_email="cur@gmail.com", bucket="claude", reset_sec=3600)
+            self.assertFalse(res_free.get("rotated"))
+            self.assertEqual(res_free.get("reason"), "free_only_ignore_claude_429")
+            mock_sw.assert_not_called()
+
+            # 3) opus_55 模式主监控 Claude：Claude 健康时遇 Gemini 429 不切号；Claude 遇 429 正常切往 standby
+            snap_opus = json.loads(json.dumps(base_accounts))
+            snap_opus["cur@gmail.com"]["claude"] = {"quota_5h": 0.8, "quota_weekly": 0.8}
+            with open(self.acc_file, "w", encoding="utf-8") as f:
+                json.dump({"active_email": "cur@gmail.com", "accounts": snap_opus}, f)
+            with open(os.path.join(self.data_dir, "auto_rotation_config.json"), "w", encoding="utf-8") as f:
+                json.dump({"mode": "opus_55", "enabled": True}, f)
+            res_gem = eng.rotate_on_429(exhausted_email="cur@gmail.com", bucket="gemini", reset_sec=3600)
+            self.assertFalse(res_gem.get("rotated"))
+            self.assertEqual(res_gem.get("reason"), "cross_bucket_primary_healthy")
+            mock_sw.assert_not_called()
+
+            res_cla = eng.rotate_on_429(exhausted_email="cur@gmail.com", bucket="claude", reset_sec=3600)
+            self.assertTrue(res_cla.get("rotated"))
+            self.assertEqual(res_cla.get("to"), "standby@gmail.com")
+            mock_sw.assert_called_once()
+
+            # 4) PassiveLog429Watcher 准确识别不含 "third-party quota" 的 Claude/Opus/Sonnet 429 日志，不误判为 gemini
+            log_f = os.path.join(self.data_dir, "ls_claude.log")
+            with open(log_f, "w", encoding="utf-8") as f:
+                f.write("init\n")
+            w = PassiveLog429Watcher(log_path=log_f, debounce_sec=0.0)
+            with open(log_f, "a", encoding="utf-8") as f:
+                f.write("E1205 20:16:29.100 99 client.go:42] RESOURCE_EXHAUSTED: exhausted your capacity for claude-opus-5-5-high\n")
+            ev = w.poll()
+            self.assertIsNotNone(ev)
+            self.assertEqual(ev["bucket"], "claude")
 
 
 if __name__ == "__main__":
