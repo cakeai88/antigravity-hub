@@ -31,7 +31,7 @@ Dialog {
     property bool savedApplied: false
 
     readonly property color focusColor: (theme && theme.focusRing) ? theme.focusRing :
-                                        ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399")
+                                        ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1")
 
     function normalizeRotationMode(rawMode) {
         var m = (rawMode || "gemini").toLowerCase();
@@ -66,9 +66,9 @@ Dialog {
     }
 
     background: Rectangle {
-        color: (theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#162620"
+        color: (theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#162922"
         radius: 0
-        border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AECF2EE"
+        border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AE6F0EA"
         border.width: 1
 
         Rectangle {
@@ -279,7 +279,7 @@ Dialog {
                     text: qsTr("Preferences")
                     font.pixelSize: 15
                     font.weight: Font.DemiBold
-                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                     Layout.fillWidth: true
                 }
 
@@ -289,7 +289,7 @@ Dialog {
                     flat: true
                     focusPolicy: Qt.StrongFocus
                     background: Rectangle {
-                        color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") : "transparent"
+                        color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1A3129") : "transparent"
                         radius: 0
                         border.width: 1
                         border.color: parent.visualFocus ? root.focusColor : "transparent"
@@ -307,7 +307,7 @@ Dialog {
                 anchors.bottom: parent.bottom
                 width: parent.width
                 height: 1
-                color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE"
+                color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
                 radius: 0
             }
         }
@@ -330,7 +330,7 @@ Dialog {
                     implicitWidth: 5
                     radius: 0
                     visible: settingsScrollBar.size < 0.999
-                    color: (theme && theme.trackBg && theme.trackBg.charAt(0) === '#') ? theme.trackBg : "#24ECF2EE"
+                    color: (theme && theme.trackBg && theme.trackBg.charAt(0) === '#') ? theme.trackBg : "#24E6F0EA"
                 }
                 background: Item {}
             }
@@ -358,7 +358,7 @@ Dialog {
                             text: qsTr("Rotation Mode")
                             font.pixelSize: 12
                             font.weight: Font.Medium
-                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                         }
 
                         ComboBox {
@@ -385,10 +385,10 @@ Dialog {
                             }
 
                             background: Rectangle {
-                                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
+                                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
                                 radius: 0
                                 border.color: (parent.activeFocus || parent.visualFocus) ? root.focusColor :
-                                              ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE")
+                                              ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA")
                                 border.width: 1
                             }
 
@@ -397,7 +397,7 @@ Dialog {
                                 rightPadding: 24
                                 text: rotationModeCombo.displayText
                                 font.pixelSize: 12
-                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                                 verticalAlignment: Text.AlignVCenter
                                 elide: Text.ElideRight
                             }
@@ -408,7 +408,7 @@ Dialog {
                                 highlighted: rotationModeCombo.highlightedIndex === index
                                 contentItem: Text {
                                     text: modelData.text
-                                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                                     font.pixelSize: 12
                                     verticalAlignment: Text.AlignVCenter
                                     leftPadding: 8
@@ -416,7 +416,7 @@ Dialog {
                                 }
                                 background: Rectangle {
                                     color: highlighted ? ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#1A332B") :
-                                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18")
+                                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18")
                                     radius: 0
                                 }
                                 onClicked: {
@@ -440,8 +440,8 @@ Dialog {
                                     boundsBehavior: Flickable.StopAtBounds
                                 }
                                 background: Rectangle {
-                                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
-                                    border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE"
+                                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
+                                    border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
                                     border.width: 1
                                     radius: 0
                                 }
@@ -458,7 +458,7 @@ Dialog {
                             text: qsTr("Auto-Rotation Strategy")
                             font.pixelSize: 12
                             font.weight: Font.Medium
-                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                         }
 
                         ComboBox {
@@ -483,10 +483,10 @@ Dialog {
                             }
 
                             background: Rectangle {
-                                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
+                                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
                                 radius: 0
                                 border.color: (parent.activeFocus || parent.visualFocus) ? root.focusColor :
-                                              ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE")
+                                              ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA")
                                 border.width: 1
                             }
 
@@ -495,7 +495,7 @@ Dialog {
                                 rightPadding: 24
                                 text: strategyCombo.displayText
                                 font.pixelSize: 12
-                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                                 verticalAlignment: Text.AlignVCenter
                                 elide: Text.ElideRight
                             }
@@ -506,7 +506,7 @@ Dialog {
                                 highlighted: strategyCombo.highlightedIndex === index
                                 contentItem: Text {
                                     text: modelData.text
-                                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                                     font.pixelSize: 12
                                     verticalAlignment: Text.AlignVCenter
                                     leftPadding: 8
@@ -514,7 +514,7 @@ Dialog {
                                 }
                                 background: Rectangle {
                                     color: highlighted ? ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#1A332B") :
-                                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18")
+                                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18")
                                     radius: 0
                                 }
                                 onClicked: {
@@ -538,8 +538,8 @@ Dialog {
                                     boundsBehavior: Flickable.StopAtBounds
                                 }
                                 background: Rectangle {
-                                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
-                                    border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE"
+                                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
+                                    border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
                                     border.width: 1
                                     radius: 0
                                 }
@@ -558,15 +558,15 @@ Dialog {
                                 text: qsTr("Gemini Depletion Threshold")
                                 font.pixelSize: 12
                                 font.weight: Font.Medium
-                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                                 Layout.fillWidth: true
                             }
                             Rectangle {
                                 Layout.preferredWidth: 46
                                 Layout.preferredHeight: 22
                                 radius: 0
-                                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
-                                border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE"
+                                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
+                                border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
                                 border.width: 1
                                 Text {
                                     anchors.centerIn: parent
@@ -574,7 +574,7 @@ Dialog {
                                     font.pixelSize: 11
                                     font.family: (theme && theme.monoFont) ? theme.monoFont : "monospace"
                                     font.weight: Font.DemiBold
-                                    color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399"
+                                    color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1"
                                 }
                             }
                         }
@@ -594,13 +594,13 @@ Dialog {
                                 width: geminiSlider.availableWidth
                                 height: 4
                                 radius: 0
-                                color: (theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#1C2E27"
+                                color: (theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#1A3129"
 
                                 Rectangle {
                                     width: geminiSlider.visualPosition * parent.width
                                     height: parent.height
                                     radius: 0
-                                    color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399"
+                                    color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1"
                                 }
                             }
 
@@ -610,9 +610,9 @@ Dialog {
                                 width: 14
                                 height: 14
                                 radius: 0
-                                color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399"
+                                color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1"
                                 border.color: (geminiSlider.activeFocus || geminiSlider.visualFocus) ? root.focusColor :
-                                              ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#162620")
+                                              ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#162922")
                                 border.width: (geminiSlider.activeFocus || geminiSlider.visualFocus) ? 2 : 1
                             }
                         }
@@ -629,15 +629,15 @@ Dialog {
                                 text: qsTr("Claude Depletion Threshold")
                                 font.pixelSize: 12
                                 font.weight: Font.Medium
-                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                                 Layout.fillWidth: true
                             }
                             Rectangle {
                                 Layout.preferredWidth: 46
                                 Layout.preferredHeight: 22
                                 radius: 0
-                                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
-                                border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE"
+                                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
+                                border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
                                 border.width: 1
                                 Text {
                                     anchors.centerIn: parent
@@ -645,7 +645,7 @@ Dialog {
                                     font.pixelSize: 11
                                     font.family: (theme && theme.monoFont) ? theme.monoFont : "monospace"
                                     font.weight: Font.DemiBold
-                                    color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399"
+                                    color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1"
                                 }
                             }
                         }
@@ -665,13 +665,13 @@ Dialog {
                                 width: claudeSlider.availableWidth
                                 height: 4
                                 radius: 0
-                                color: (theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#1C2E27"
+                                color: (theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#1A3129"
 
                                 Rectangle {
                                     width: claudeSlider.visualPosition * parent.width
                                     height: parent.height
                                     radius: 0
-                                    color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399"
+                                    color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1"
                                 }
                             }
 
@@ -681,9 +681,9 @@ Dialog {
                                 width: 14
                                 height: 14
                                 radius: 0
-                                color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399"
+                                color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1"
                                 border.color: (claudeSlider.activeFocus || claudeSlider.visualFocus) ? root.focusColor :
-                                              ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#162620")
+                                              ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#162922")
                                 border.width: (claudeSlider.activeFocus || claudeSlider.visualFocus) ? 2 : 1
                             }
                         }
@@ -701,7 +701,7 @@ Dialog {
                                 text: qsTr("Auto Random Prewarm")
                                 font.pixelSize: 12
                                 font.weight: Font.Medium
-                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                             }
                             Text {
                                 text: qsTr("Automatically send 1-token staggered warmup to idle PRO accounts to lock 5H countdowns")
@@ -723,10 +723,10 @@ Dialog {
                                 implicitHeight: 22
                                 radius: 0
                                 color: prewarmSwitch.checked ?
-                                       ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399") :
-                                       ((theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#1C2E27")
+                                       ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1") :
+                                       ((theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#1A3129")
                                 border.color: (prewarmSwitch.activeFocus || prewarmSwitch.visualFocus) ? root.focusColor :
-                                              ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE")
+                                              ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA")
                                 border.width: 1
 
                                 Rectangle {
@@ -736,7 +736,7 @@ Dialog {
                                     height: 14
                                     radius: 0
                                     color: prewarmSwitch.checked ?
-                                           ((theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#0B1F17") :
+                                           ((theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#0A1410") :
                                            ((theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4")
                                     Behavior on x { NumberAnimation { duration: 120 } }
                                 }
@@ -756,7 +756,7 @@ Dialog {
                                 text: qsTr("Desktop Notifications")
                                 font.pixelSize: 12
                                 font.weight: Font.Medium
-                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                             }
                             Text {
                                 text: qsTr("Show system toast on account switch and quota depletion")
@@ -777,10 +777,10 @@ Dialog {
                                 implicitHeight: 22
                                 radius: 0
                                 color: notificationSwitch.checked ?
-                                       ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399") :
-                                       ((theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#1C2E27")
+                                       ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1") :
+                                       ((theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#1A3129")
                                 border.color: (notificationSwitch.activeFocus || notificationSwitch.visualFocus) ? root.focusColor :
-                                              ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE")
+                                              ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA")
                                 border.width: 1
 
                                 Rectangle {
@@ -790,7 +790,7 @@ Dialog {
                                     height: 14
                                     radius: 0
                                     color: notificationSwitch.checked ?
-                                           ((theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#0B1F17") :
+                                           ((theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#0A1410") :
                                            ((theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4")
                                     Behavior on x { NumberAnimation { duration: 120 } }
                                 }
@@ -810,7 +810,7 @@ Dialog {
                                 text: qsTr("Mask Account Identifiers")
                                 font.pixelSize: 12
                                 font.weight: Font.Medium
-                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                             }
                             Text {
                                 text: qsTr("Mask account usernames into c***8 format in table view")
@@ -834,10 +834,10 @@ Dialog {
                                 implicitHeight: 22
                                 radius: 0
                                 color: maskSwitch.checked ?
-                                       ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399") :
-                                       ((theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#1C2E27")
+                                       ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1") :
+                                       ((theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#1A3129")
                                 border.color: (maskSwitch.activeFocus || maskSwitch.visualFocus) ? root.focusColor :
-                                              ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE")
+                                              ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA")
                                 border.width: 1
 
                                 Rectangle {
@@ -847,7 +847,7 @@ Dialog {
                                     height: 14
                                     radius: 0
                                     color: maskSwitch.checked ?
-                                           ((theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#0B1F17") :
+                                           ((theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#0A1410") :
                                            ((theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4")
                                     Behavior on x { NumberAnimation { duration: 120 } }
                                 }
@@ -864,7 +864,7 @@ Dialog {
                             text: qsTr("Theme")
                             font.pixelSize: 12
                             font.weight: Font.Medium
-                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                         }
 
                         ComboBox {
@@ -894,10 +894,10 @@ Dialog {
                             }
 
                             background: Rectangle {
-                                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
+                                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
                                 radius: 0
                                 border.color: (parent.activeFocus || parent.visualFocus) ? root.focusColor :
-                                              ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE")
+                                              ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA")
                                 border.width: 1
                             }
 
@@ -906,7 +906,7 @@ Dialog {
                                 rightPadding: 24
                                 text: themeModeCombo.displayText
                                 font.pixelSize: 12
-                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                                 verticalAlignment: Text.AlignVCenter
                                 elide: Text.ElideRight
                             }
@@ -917,7 +917,7 @@ Dialog {
                                 highlighted: themeModeCombo.highlightedIndex === index
                                 contentItem: Text {
                                     text: modelData.text
-                                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                                     font.pixelSize: 12
                                     verticalAlignment: Text.AlignVCenter
                                     leftPadding: 8
@@ -925,7 +925,7 @@ Dialog {
                                 }
                                 background: Rectangle {
                                     color: highlighted ? ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#1A332B") :
-                                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18")
+                                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18")
                                     radius: 0
                                 }
                                 onClicked: {
@@ -949,8 +949,8 @@ Dialog {
                                     boundsBehavior: Flickable.StopAtBounds
                                 }
                                 background: Rectangle {
-                                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
-                                    border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE"
+                                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
+                                    border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
                                     border.width: 1
                                     radius: 0
                                 }
@@ -967,7 +967,7 @@ Dialog {
                             text: qsTr("Language")
                             font.pixelSize: 12
                             font.weight: Font.Medium
-                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                         }
 
                         ComboBox {
@@ -996,10 +996,10 @@ Dialog {
                             }
 
                             background: Rectangle {
-                                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
+                                color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
                                 radius: 0
                                 border.color: (parent.activeFocus || parent.visualFocus) ? root.focusColor :
-                                              ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE")
+                                              ((theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA")
                                 border.width: 1
                             }
 
@@ -1008,7 +1008,7 @@ Dialog {
                                 rightPadding: 24
                                 text: languageCombo.displayText
                                 font.pixelSize: 12
-                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                                 verticalAlignment: Text.AlignVCenter
                                 elide: Text.ElideRight
                             }
@@ -1019,7 +1019,7 @@ Dialog {
                                 highlighted: languageCombo.highlightedIndex === index
                                 contentItem: Text {
                                     text: modelData.text
-                                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                                     font.pixelSize: 12
                                     verticalAlignment: Text.AlignVCenter
                                     leftPadding: 8
@@ -1027,7 +1027,7 @@ Dialog {
                                 }
                                 background: Rectangle {
                                     color: highlighted ? ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#1A332B") :
-                                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18")
+                                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18")
                                     radius: 0
                                 }
                                 onClicked: {
@@ -1051,8 +1051,8 @@ Dialog {
                                     boundsBehavior: Flickable.StopAtBounds
                                 }
                                 background: Rectangle {
-                                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
-                                    border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE"
+                                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
+                                    border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
                                     border.width: 1
                                     radius: 0
                                 }
@@ -1074,7 +1074,7 @@ Dialog {
                 anchors.top: parent.top
                 width: parent.width
                 height: 1
-                color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE"
+                color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
                 radius: 0
             }
 
@@ -1091,15 +1091,15 @@ Dialog {
                     flat: true
                     focusPolicy: Qt.StrongFocus
                     background: Rectangle {
-                        color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
-                               Qt.alpha((theme && theme.accent) ? theme.accent : "#34D399", 0.14)
+                        color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1A3129") :
+                               Qt.alpha((theme && theme.accent) ? theme.accent : "#8BCBB1", 0.14)
                         radius: 0
-                        border.color: parent.visualFocus ? root.focusColor : ((theme && theme.accent) ? theme.accent : "#34D399")
+                        border.color: parent.visualFocus ? root.focusColor : ((theme && theme.accent) ? theme.accent : "#8BCBB1")
                         border.width: 1
                     }
                     contentItem: Text {
                         text: parent.text
-                        color: (theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#ECF2EE")
+                        color: (theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#E6F0EA")
                         font.pixelSize: 12
                         font.weight: Font.DemiBold
                         horizontalAlignment: Text.AlignHCenter
@@ -1117,10 +1117,10 @@ Dialog {
                     flat: true
                     focusPolicy: Qt.StrongFocus
                     background: Rectangle {
-                        color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") : "transparent"
+                        color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1A3129") : "transparent"
                         radius: 0
                         border.color: parent.visualFocus ? root.focusColor :
-                                      ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38ECF2EE")
+                                      ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38E6F0EA")
                         border.width: 1
                     }
                     contentItem: Text {
@@ -1139,7 +1139,7 @@ Dialog {
                     Layout.minimumWidth: 100
                     focusPolicy: Qt.StrongFocus
                     background: Rectangle {
-                        color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399"
+                        color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1"
                         radius: 0
                         border.width: parent.visualFocus ? 1 : 0
                         border.color: root.focusColor
@@ -1147,7 +1147,7 @@ Dialog {
                     }
                     contentItem: Text {
                         text: parent.text
-                        color: (theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#0B1F17"
+                        color: (theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#0A1410"
                         font.pixelSize: 12
                         font.weight: Font.Medium
                         horizontalAlignment: Text.AlignHCenter

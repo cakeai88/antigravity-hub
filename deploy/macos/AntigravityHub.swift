@@ -12,10 +12,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private let defaultContentSize = NSSize(width: 640, height: 724)
     private let minContentSize = NSSize(width: 640, height: 496)
     private var fixedFrameWidth: CGFloat = 640.0
-    private let darkBgColor = NSColor(srgbRed: 0x09 / 255.0, green: 0x0B / 255.0, blue: 0x0E / 255.0, alpha: 1.0)
-    private let lightBgColor = NSColor(srgbRed: 0xF3 / 255.0, green: 0xF4 / 255.0, blue: 0xF6 / 255.0, alpha: 1.0)
+    private let darkTitlebarColor = NSColor(srgbRed: 0x12 / 255.0, green: 0x22 / 255.0, blue: 0x1D / 255.0, alpha: 1.0)
+    private let lightTitlebarColor = NSColor(srgbRed: 0xFF / 255.0, green: 0xFF / 255.0, blue: 0xFF / 255.0, alpha: 1.0)
+    private var screenshotPath: String?
+    private var forcedTheme: String?
+
+    private func parseCLIArgs() {
+        let args = CommandLine.arguments
+        var i = 1
+        while i < args.count {
+            let arg = args[i]
+            if arg == "--screenshot", i + 1 < args.count {
+                screenshotPath = args[i + 1]
+                i += 2
+                continue
+            } else if arg == "--theme", i + 1 < args.count {
+                let t = args[i + 1].lowercased()
+                if t == "dark" || t == "light" {
+                    forcedTheme = t
+                }
+                i += 2
+                continue
+            }
+            i += 1
+        }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        parseCLIArgs()
         setupMenu()
         setupWindow()
         startBackendAndLoad()
@@ -90,7 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     private func applyWindowBackground(isDark: Bool) {
-        window.backgroundColor = isDark ? darkBgColor : lightBgColor
+        window.backgroundColor = isDark ? darkTitlebarColor : lightTitlebarColor
     }
 
     private func setupWindow() {
@@ -105,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         window.title = "Antigravity Hub"
         window.delegate = self
         window.isReleasedWhenClosed = false
+        window.titlebarAppearsTransparent = true
         window.collectionBehavior = [.fullScreenNone]
         window.standardWindowButton(.zoomButton)?.isEnabled = false
         window.contentMinSize = minContentSize
@@ -112,8 +137,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         window.setContentSize(initialSize)
         fixedFrameWidth = window.frameRect(forContentRect: NSRect(origin: .zero, size: defaultContentSize)).width
 
-        let darkNow = isEffectiveDark(NSApp.effectiveAppearance)
-        applyWindowBackground(isDark: darkNow)
+        if forcedTheme == "dark" {
+            window.appearance = NSAppearance(named: .darkAqua)
+            applyWindowBackground(isDark: true)
+        } else if forcedTheme == "light" {
+            window.appearance = NSAppearance(named: .aqua)
+            applyWindowBackground(isDark: false)
+        } else {
+            let darkNow = isEffectiveDark(NSApp.effectiveAppearance)
+            applyWindowBackground(isDark: darkNow)
+        }
         centerWindowWithinVisibleFrame()
 
         let config = WKWebViewConfiguration()
@@ -345,6 +378,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         download.delegate = self
     }
 
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let outPath = screenshotPath else { return }
+        screenshotPath = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            let snapConfig = WKSnapshotConfiguration()
+            snapConfig.rect = self.webView.bounds
+            self.webView.takeSnapshot(with: snapConfig) { image, error in
+                if let image = image,
+                   let tiff = image.tiffRepresentation,
+                   let rep = NSBitmapImageRep(data: tiff),
+                   let png = rep.representation(using: .png, properties: [:]) {
+                    try? png.write(to: URL(fileURLWithPath: outPath))
+                } else if let error = error {
+                    NSLog("WKWebView snapshot failed: \(error)")
+                }
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
     // MARK: - Backend Lifecycle
 
     private func resolvePythonBinary(home: String) -> String {
@@ -461,8 +514,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                     let targetH = CGFloat(154 + rows * 38)
                     self.applyAdaptiveContentHeight(targetH, centerIfInitial: true)
                 }
+                var loadURL = self.hubURL
+                if let theme = self.forcedTheme,
+                   var comps = URLComponents(url: self.hubURL, resolvingAgainstBaseURL: false) {
+                    comps.queryItems = [URLQueryItem(name: "theme", value: theme)]
+                    if let u = comps.url {
+                        loadURL = u
+                    }
+                }
                 let req = URLRequest(
-                    url: self.hubURL,
+                    url: loadURL,
                     cachePolicy: .reloadIgnoringLocalCacheData,
                     timeoutInterval: 15.0
                 )

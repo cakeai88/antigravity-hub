@@ -9,10 +9,10 @@ Rectangle {
     id: headerBarRoot
     height: 40
     radius: 0
-    border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1aECF2EE"
+    border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1aE6F0EA"
     border.width: 1
     color: (theme && theme.surfaceTop && theme.surfaceTop.charAt(0) === '#') ? theme.surfaceTop :
-           ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#13221D")
+           ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#0F1D18")
 
     // Subtle top-edge machined hairline highlight
     Rectangle {
@@ -121,8 +121,8 @@ Rectangle {
             height: 20
             implicitWidth: verRow.implicitWidth + 10
             radius: 0
-            color: (theme && theme.pillBg && theme.pillBg.charAt(0) === '#') ? theme.pillBg : ((theme && theme.surface2) ? theme.surface2 : "#162620")
-            border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1aECF2EE"
+            color: (theme && theme.pillBg && theme.pillBg.charAt(0) === '#') ? theme.pillBg : ((theme && theme.surface2) ? theme.surface2 : "#162922")
+            border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1aE6F0EA"
             border.width: 1
             Layout.alignment: Qt.AlignVCenter
 
@@ -138,8 +138,8 @@ Rectangle {
                     radius: 0
                     Layout.alignment: Qt.AlignVCenter
                     color: (backend && !backend.isDaemonActive) ?
-                           ((theme && theme.danger) ? theme.danger : "#F87171") :
-                           ((theme && theme.good) ? theme.good : "#34D399")
+                           ((theme && theme.danger) ? theme.danger : "#D88D91") :
+                           ((theme && theme.good) ? theme.good : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1"))
 
                     SequentialAnimation on opacity {
                         running: Boolean(backend && backend.busy)
@@ -154,7 +154,7 @@ Rectangle {
 
                 Text {
                     id: verText
-                    text: qsTr("v%1").arg(Qt.application.version || "5.1.0")
+                    text: qsTr("v%1").arg(Qt.application.version || "5.4.0")
                     font.family: theme.monoFont
                     font.pixelSize: 10
                     renderType: Text.NativeRendering
@@ -182,10 +182,10 @@ Rectangle {
             radius: 0
             Layout.alignment: Qt.AlignVCenter
             activeFocusOnTab: true
-            color: Qt.alpha((theme && theme.mode === "light") ? "#D97706" : "#F59E0B", 0.16)
+            color: Qt.alpha((theme && theme.mode === "light") ? "#B45309" : "#DBBC7F", 0.16)
             border.color: manualLockPill.activeFocus ?
-                          ((theme && theme.focusRing) ? theme.focusRing : "#34D399") :
-                          ((theme && theme.mode === "light") ? "#D97706" : "#F59E0B")
+                          ((theme && theme.focusRing) ? theme.focusRing : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")) :
+                          ((theme && theme.mode === "light") ? "#B45309" : "#DBBC7F")
             border.width: 1
 
             Keys.onReturnPressed: if (backend) backend.unlockManualOverride()
@@ -227,12 +227,12 @@ Rectangle {
             Layout.alignment: Qt.AlignVCenter
             activeFocusOnTab: true
 
-            color: addAccountMouse.containsMouse ?
-                   ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
-                   Qt.alpha((theme && theme.accent) ? theme.accent : "#34D399", 0.16)
+            color: (theme && theme.mode === "light") ?
+                   (addAccountMouse.containsMouse ? "#DCE8E2" : "#E9F1ED") :
+                   (addAccountMouse.containsMouse ? "#1F3F33" : "#173027")
             border.color: addAccountCapsule.activeFocus ?
-                          ((theme && theme.focusRing) ? theme.focusRing : "#34D399") :
-                          ((theme && theme.accent) ? theme.accent : "#34D399")
+                          ((theme && theme.focusRing) ? theme.focusRing : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")) :
+                          ((theme && theme.mode === "light") ? "#4D7C6B" : "#4E8B74")
             border.width: 1
 
             Keys.onReturnPressed: headerBarRoot.openAddAccountDialog()
@@ -250,7 +250,7 @@ Rectangle {
                 font.pixelSize: 11
                 font.weight: Font.DemiBold
                 renderType: Text.NativeRendering
-                color: (theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#ECF2EE")
+                color: (theme && theme.mode === "light") ? "#164436" : "#A7DFC5"
             }
 
             MouseArea {
@@ -285,13 +285,13 @@ Rectangle {
             }
 
             color: refreshMouse.containsMouse ?
-                   ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
-                   ((theme && theme.surface2) ? theme.surface2 : "#162620")
+                   ((theme && theme.surface3) ? theme.surface3 : "#162922") :
+                   ((theme && theme.surface2) ? theme.surface2 : "#0F1D18")
             border.color: refreshCapsule.activeFocus ?
-                          ((theme && theme.focusRing) ? theme.focusRing : "#34D399") :
+                          ((theme && theme.focusRing) ? theme.focusRing : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")) :
                           (refreshMouse.containsMouse ?
-                              ((theme && theme.accent) ? theme.accent : "#34D399") :
-                              ((theme && theme.controlBorder) ? theme.controlBorder : "#38ECF2EE"))
+                              ((theme && theme.accent) ? theme.accent : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")) :
+                              ((theme && theme.controlBorder) ? theme.controlBorder : "#38E6F0EA"))
             border.width: 1
             opacity: (backend && backend.busy) ? 0.78 : 1.0
 
@@ -317,7 +317,7 @@ Rectangle {
                     id: refreshIcon
                     name: "refresh"
                     size: 11
-                    tint: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                    tint: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                     RotationAnimation on rotation {
                         running: refreshCapsule.isRefreshing
                         from: 0; to: 360; duration: 900
@@ -337,7 +337,7 @@ Rectangle {
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
                     renderType: Text.NativeRendering
-                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                 }
             }
 
@@ -369,13 +369,13 @@ Rectangle {
             color: (backend && backend.masked) ?
                    ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#1A332B") :
                    (maskMouse.containsMouse ?
-                       ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
-                       ((theme && theme.surface2) ? theme.surface2 : "#162620"))
+                       ((theme && theme.surface3) ? theme.surface3 : "#162922") :
+                       ((theme && theme.surface2) ? theme.surface2 : "#0F1D18"))
             border.color: maskCapsule.activeFocus ?
-                          ((theme && theme.focusRing) ? theme.focusRing : "#34D399") :
+                          ((theme && theme.focusRing) ? theme.focusRing : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")) :
                           ((backend && backend.masked) ?
-                              ((theme && theme.accent) ? theme.accent : "#34D399") :
-                              ((theme && theme.controlBorder) ? theme.controlBorder : "#38ECF2EE"))
+                              ((theme && theme.accent) ? theme.accent : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")) :
+                              ((theme && theme.controlBorder) ? theme.controlBorder : "#38E6F0EA"))
             border.width: 1
 
             Keys.onReturnPressed: if (backend) backend.masked = !backend.masked
@@ -429,13 +429,13 @@ Rectangle {
             }
 
             color: themeMouse.containsMouse ?
-                   ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
-                   ((theme && theme.surface2) ? theme.surface2 : "#162620")
+                   ((theme && theme.surface3) ? theme.surface3 : "#162922") :
+                   ((theme && theme.surface2) ? theme.surface2 : "#0F1D18")
             border.color: themeCapsule.activeFocus ?
-                          ((theme && theme.focusRing) ? theme.focusRing : "#34D399") :
+                          ((theme && theme.focusRing) ? theme.focusRing : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")) :
                           (themeMouse.containsMouse ?
-                              ((theme && theme.accent) ? theme.accent : "#34D399") :
-                              ((theme && theme.controlBorder) ? theme.controlBorder : "#38ECF2EE"))
+                              ((theme && theme.accent) ? theme.accent : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")) :
+                              ((theme && theme.controlBorder) ? theme.controlBorder : "#38E6F0EA"))
             border.width: 1
 
             Keys.onReturnPressed: themeCapsule.cycleTheme()
@@ -471,13 +471,13 @@ Rectangle {
             activeFocusOnTab: true
 
             color: settMouse.containsMouse ?
-                   ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
-                   ((theme && theme.surface2) ? theme.surface2 : "#162620")
+                   ((theme && theme.surface3) ? theme.surface3 : "#162922") :
+                   ((theme && theme.surface2) ? theme.surface2 : "#0F1D18")
             border.color: settingsCapsule.activeFocus ?
-                          ((theme && theme.focusRing) ? theme.focusRing : "#34D399") :
+                          ((theme && theme.focusRing) ? theme.focusRing : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")) :
                           (settMouse.containsMouse ?
-                              ((theme && theme.accent) ? theme.accent : "#34D399") :
-                              ((theme && theme.controlBorder) ? theme.controlBorder : "#38ECF2EE"))
+                              ((theme && theme.accent) ? theme.accent : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")) :
+                              ((theme && theme.controlBorder) ? theme.controlBorder : "#38E6F0EA"))
             border.width: 1
 
             Keys.onReturnPressed: headerBarRoot.openSettings()
@@ -522,12 +522,12 @@ Rectangle {
             property string currentMode: headerBarRoot.normalizeRotationKey(backend ? backend.rotationMode : "gemini")
 
             model: [
-                { key: "gemini", label: qsTr("All · Gemini"), accentCol: (theme && theme.accent) ? theme.accent : "#34D399" },
-                { key: "ultra_only", label: qsTr("Ultra Only"), accentCol: (theme && theme.mode === "light") ? "#B45309" : "#FDE047" },
-                { key: "pro_only", label: qsTr("PRO Only"), accentCol: (theme && theme.mode === "light") ? "#D97706" : "#F59E0B" },
-                { key: "opus_55", label: qsTr("Claude Only"), accentCol: (theme && theme.mode === "light") ? "#E11D48" : "#FB7185" },
-                { key: "free_only", label: qsTr("FREE Only"), accentCol: (theme && theme.mode === "light") ? "#0284C7" : "#38BDF8" },
-                { key: "off", label: qsTr("Rotation Off"), accentCol: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#9CA3AF" }
+                { key: "gemini", label: qsTr("All · Gemini"), accentCol: (theme && theme.accent) ? theme.accent : "#72B499" },
+                { key: "ultra_only", label: qsTr("Ultra Only"), accentCol: (theme && theme.mode === "light") ? "#714B0C" : "#EED284" },
+                { key: "pro_only", label: qsTr("PRO Only"), accentCol: (theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1" },
+                { key: "opus_55", label: qsTr("Claude Only"), accentCol: (theme && theme.mode === "light") ? "#8C3B2B" : "#E0A38D" },
+                { key: "free_only", label: qsTr("FREE Only"), accentCol: (theme && theme.mode === "light") ? "#565B54" : "#AEB5AA" },
+                { key: "off", label: qsTr("Rotation Off"), accentCol: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#8E9F96" }
             ]
 
             currentIndex: {
@@ -556,12 +556,12 @@ Rectangle {
                 text: "▼"
                 font.pixelSize: 8
                 color: {
-                    if (rotationCombo.currentMode === "ultra_only") return (theme && theme.mode === "light") ? "#78350F" : "#FDE047";
-                    if (rotationCombo.currentMode === "pro_only") return (theme && theme.mode === "light") ? "#B45309" : "#FBBF24";
-                    if (rotationCombo.currentMode === "opus_55") return (theme && theme.mode === "light") ? "#BE123C" : "#FDA4AF";
-                    if (rotationCombo.currentMode === "free_only") return (theme && theme.mode === "light") ? "#0369A1" : "#7DD3FC";
-                    if (rotationCombo.currentMode === "gemini") return (theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#ECF2EE");
-                    return (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#9CA3AF";
+                    if (rotationCombo.currentMode === "ultra_only") return (theme && theme.mode === "light") ? "#714B0C" : "#EED284";
+                    if (rotationCombo.currentMode === "pro_only") return (theme && theme.mode === "light") ? "#1B4D3E" : "#95C4AF";
+                    if (rotationCombo.currentMode === "opus_55") return (theme && theme.mode === "light") ? "#8C3B2B" : "#E0A38D";
+                    if (rotationCombo.currentMode === "free_only") return (theme && theme.mode === "light") ? "#525750" : "#B5BCB1";
+                    if (rotationCombo.currentMode === "gemini") return (theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#E6F0EA");
+                    return (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#8E9F96";
                 }
             }
 
@@ -569,21 +569,21 @@ Rectangle {
                 radius: 0
                 border.width: 1
                 color: {
-                    if (rotationCombo.hovered) return (theme && theme.surface3) ? theme.surface3 : "#1C2E27";
-                    if (rotationCombo.currentMode === "ultra_only") return (theme && theme.mode === "light") ? "#FEF08A" : Qt.alpha("#FACC15", 0.22);
-                    if (rotationCombo.currentMode === "pro_only") return (theme && theme.mode === "light") ? "#FEF3C7" : Qt.alpha("#F59E0B", 0.15);
-                    if (rotationCombo.currentMode === "opus_55") return (theme && theme.mode === "light") ? "#FFE4E6" : Qt.alpha("#FB7185", 0.16);
-                    if (rotationCombo.currentMode === "free_only") return (theme && theme.mode === "light") ? "#E0F2FE" : Qt.alpha("#38BDF8", 0.16);
-                    return (theme && theme.surface2) ? theme.surface2 : "#162620";
+                    if (rotationCombo.hovered) return (theme && theme.surface3) ? theme.surface3 : "#162922";
+                    if (rotationCombo.currentMode === "ultra_only") return (theme && theme.mode === "light") ? "#F7ECC6" : Qt.alpha("#C29534", 0.22);
+                    if (rotationCombo.currentMode === "pro_only") return (theme && theme.mode === "light") ? "#E8F0EC" : Qt.alpha("#4E947A", 0.16);
+                    if (rotationCombo.currentMode === "opus_55") return (theme && theme.mode === "light") ? "#F7EBE6" : Qt.alpha("#C97B63", 0.16);
+                    if (rotationCombo.currentMode === "free_only") return (theme && theme.mode === "light") ? "#EEEEEA" : Qt.alpha("#AEB5AA", 0.14);
+                    return (theme && theme.surface2) ? theme.surface2 : "#0F1D18";
                 }
                 border.color: {
-                    if (rotationCombo.activeFocus) return (theme && theme.focusRing) ? theme.focusRing : "#34D399";
-                    if (rotationCombo.currentMode === "gemini") return (theme && theme.accent) ? theme.accent : "#34D399";
-                    if (rotationCombo.currentMode === "ultra_only") return (theme && theme.mode === "light") ? "#B45309" : "#FDE047";
-                    if (rotationCombo.currentMode === "pro_only") return (theme && theme.mode === "light") ? "#D97706" : "#F59E0B";
-                    if (rotationCombo.currentMode === "opus_55") return (theme && theme.mode === "light") ? "#E11D48" : "#FB7185";
-                    if (rotationCombo.currentMode === "free_only") return (theme && theme.mode === "light") ? "#0284C7" : "#38BDF8";
-                    return (theme && theme.controlBorder) ? theme.controlBorder : "#38ECF2EE";
+                    if (rotationCombo.activeFocus) return (theme && theme.focusRing) ? theme.focusRing : "#72B499";
+                    if (rotationCombo.currentMode === "gemini") return (theme && theme.accent) ? theme.accent : "#72B499";
+                    if (rotationCombo.currentMode === "ultra_only") return (theme && theme.mode === "light") ? "#C29534" : "#9E7826";
+                    if (rotationCombo.currentMode === "pro_only") return (theme && theme.mode === "light") ? "#7FA393" : "#396654";
+                    if (rotationCombo.currentMode === "opus_55") return (theme && theme.mode === "light") ? "#BA7D6A" : "#8F5644";
+                    if (rotationCombo.currentMode === "free_only") return (theme && theme.mode === "light") ? "#A6ABA3" : "#6B7268";
+                    return (theme && theme.controlBorder) ? theme.controlBorder : "#38E6F0EA";
                 }
             }
 
@@ -602,16 +602,16 @@ Rectangle {
                         return (theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#ECF2EE");
                     }
                     if (rotationCombo.currentMode === "ultra_only") {
-                        return (theme && theme.mode === "light") ? "#78350F" : "#FDE047";
+                        return (theme && theme.mode === "light") ? "#714B0C" : "#EED284";
                     }
                     if (rotationCombo.currentMode === "pro_only") {
-                        return (theme && theme.mode === "light") ? "#B45309" : "#FBBF24";
+                        return (theme && theme.mode === "light") ? "#1B4D3E" : "#95C4AF";
                     }
                     if (rotationCombo.currentMode === "opus_55") {
-                        return (theme && theme.mode === "light") ? "#BE123C" : "#FDA4AF";
+                        return (theme && theme.mode === "light") ? "#8C3B2B" : "#E0A38D";
                     }
                     if (rotationCombo.currentMode === "free_only") {
-                        return (theme && theme.mode === "light") ? "#0369A1" : "#7DD3FC";
+                        return (theme && theme.mode === "light") ? "#525750" : "#B5BCB1";
                     }
                     return (theme && theme.text1) ? theme.text1 : "#ECF2EE";
                 }
@@ -637,7 +637,7 @@ Rectangle {
                         font.bold: rotationCombo.currentIndex === index
                         renderType: Text.NativeRendering
                         verticalAlignment: Text.AlignVCenter
-                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                     }
                 }
                 background: Rectangle {
@@ -663,8 +663,8 @@ Rectangle {
                     boundsBehavior: Flickable.StopAtBounds
                 }
                 background: Rectangle {
-                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162620"
-                    border.color: (theme && theme.accent) ? theme.accent : "#34D399"
+                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
+                    border.color: (theme && theme.accent) ? theme.accent : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")
                     border.width: 1
                     radius: 0
                 }

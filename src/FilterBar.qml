@@ -53,11 +53,11 @@ Item {
             Layout.minimumWidth: 160
             Layout.preferredHeight: 28
             radius: 0
-            color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162620"
+            color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
             border.width: 1
             border.color: searchInput.activeFocus ?
-                          ((theme && theme.focusRing) ? theme.focusRing : ((theme && theme.accent) ? theme.accent : "#34D399")) :
-                          ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38ECF2EE")
+                          ((theme && theme.focusRing) ? theme.focusRing : ((theme && theme.accent) ? theme.accent : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1"))) :
+                          ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : ((theme && theme.mode === "light") ? "#D6D3C8" : "#38E6F0EA"))
 
             Behavior on border.color { ColorAnimation { duration: 150 } }
 
@@ -81,7 +81,7 @@ Item {
                     font.family: theme.uiFont
                     font.pixelSize: 12
                     renderType: Text.NativeRendering
-                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                     selectByMouse: true
                     clip: true
 
@@ -109,7 +109,7 @@ Item {
                     height: 16
                     radius: 0
                     color: clearMouse.containsMouse ?
-                           ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") : "transparent"
+                           ((theme && theme.surface3) ? theme.surface3 : "#162922") : "transparent"
 
                     AppIcon {
                         anchors.centerIn: parent
@@ -136,8 +136,8 @@ Item {
                     width: 16
                     height: 16
                     radius: 0
-                    color: (theme && theme.surface3) ? theme.surface3 : "#1C2E27"
-                    border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1aECF2EE"
+                    color: (theme && theme.surface3) ? theme.surface3 : "#162922"
+                    border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1aE6F0EA"
                     border.width: 1
 
                     Text {
@@ -168,12 +168,12 @@ Item {
             property bool isFiltered: activeKey !== "all"
 
             model: [
-                { key: "all", label: qsTr("Status: All"), dot: (theme && theme.accent) ? theme.accent : "#34D399" },
-                { key: "usable", label: qsTr("Status: Usable"), dot: (theme && theme.accent) ? theme.accent : "#34D399" },
-                { key: "plentiful", label: qsTr("Status: Plentiful"), dot: (theme && theme.goodText) ? theme.goodText : "#6EE7B7" },
-                { key: "warning", label: qsTr("Status: Warning"), dot: (theme && theme.warningText) ? theme.warningText : "#FCD34D" },
-                { key: "exhausted", label: qsTr("Status: Exhausted"), dot: (theme && theme.dangerText) ? theme.dangerText : "#FCA5A5" },
-                { key: "blocked", label: qsTr("Status: Blocked"), dot: (theme && theme.danger) ? theme.danger : "#F87171" }
+                { key: "all", label: qsTr("Status: All"), dot: (theme && theme.accent) ? theme.accent : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1") },
+                { key: "usable", label: qsTr("Status: Usable"), dot: (theme && theme.accent) ? theme.accent : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1") },
+                { key: "plentiful", label: qsTr("Status: Plentiful"), dot: (theme && theme.goodText) ? theme.goodText : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1") },
+                { key: "warning", label: qsTr("Status: Warning"), dot: (theme && theme.warningText) ? theme.warningText : "#DBBC7F" },
+                { key: "exhausted", label: qsTr("Status: Exhausted"), dot: (theme && theme.dangerText) ? theme.dangerText : "#D88D91" },
+                { key: "blocked", label: qsTr("Status: Blocked"), dot: (theme && theme.danger) ? theme.danger : "#D88D91" }
             ]
 
             currentIndex: {
@@ -195,23 +195,23 @@ Item {
                 text: "▼"
                 font.pixelSize: 8
                 color: statusCombo.isFiltered ?
-                       ((theme && theme.accentText) ? theme.accentText : "#ECF2EE") :
+                       ((theme && theme.accentText) ? theme.accentText : "#E6F0EA") :
                        ((theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4")
             }
 
             background: Rectangle {
                 color: statusCombo.isFiltered ?
-                       ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
+                       ((theme && theme.surface3) ? theme.surface3 : "#162922") :
                        (statusCombo.hovered ?
-                           ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
-                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162620"))
+                           ((theme && theme.surface3) ? theme.surface3 : "#162922") :
+                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"))
                 radius: 0
                 border.width: 1
                 border.color: statusCombo.activeFocus ?
-                              ((theme && theme.focusRing) ? theme.focusRing : "#34D399") :
+                              ((theme && theme.focusRing) ? theme.focusRing : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")) :
                               ((statusCombo.isFiltered || statusCombo.popup.visible || statusCombo.hovered) ?
-                                  ((theme && theme.accent) ? theme.accent : "#34D399") :
-                                  ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38ECF2EE"))
+                                  ((theme && theme.accent) ? theme.accent : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")) :
+                                  ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : ((theme && theme.mode === "light") ? "#D6D3C8" : "#38E6F0EA")))
             }
 
             contentItem: Text {
@@ -249,7 +249,7 @@ Item {
                         font.bold: statusCombo.currentIndex === index
                         renderType: Text.NativeRendering
                         verticalAlignment: Text.AlignVCenter
-                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                     }
                 }
                 background: Rectangle {
@@ -274,8 +274,8 @@ Item {
                     boundsBehavior: Flickable.StopAtBounds
                 }
                 background: Rectangle {
-                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162620"
-                    border.color: (theme && theme.accent) ? theme.accent : "#34D399"
+                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
+                    border.color: (theme && theme.accent) ? theme.accent : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")
                     border.width: 1
                     radius: 0
                 }
@@ -298,9 +298,9 @@ Item {
 
             model: [
                 { key: "", label: qsTr("Tier: All"), color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4", textCol: (theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : "#DCE7E1" },
-                { key: "20x_ultra", label: qsTr("20x ULTRA"), color: (theme && theme.mode === "light") ? "#B45309" : "#FDE68A", textCol: (theme && theme.mode === "light") ? "#78350F" : "#FDE68A" },
-                { key: "PRO", label: qsTr("PRO"), color: (theme && theme.mode === "light") ? "#D97706" : "#FCD34D", textCol: (theme && theme.mode === "light") ? "#92400E" : "#FCD34D" },
-                { key: "FREE", label: qsTr("FREE"), color: (theme && theme.mode === "light") ? "#64748B" : "#CBD5E1", textCol: (theme && theme.mode === "light") ? "#334155" : "#CBD5E1" }
+                { key: "20x_ultra", label: qsTr("20x ULTRA"), color: (theme && theme.mode === "light") ? "#714B0C" : "#DBBC7F", textCol: (theme && theme.mode === "light") ? "#714B0C" : "#EED284" },
+                { key: "PRO", label: qsTr("PRO"), color: (theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1", textCol: (theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1" },
+                { key: "FREE", label: qsTr("FREE"), color: (theme && theme.mode === "light") ? "#6E7872" : "#B5BCB1", textCol: (theme && theme.mode === "light") ? "#3A433E" : "#B5BCB1" }
             ]
 
             currentIndex: {
@@ -331,17 +331,17 @@ Item {
                 color: tierCombo.isFiltered ?
                        Qt.alpha(tierCombo.curItem.color, 0.20) :
                        (tierCombo.hovered ?
-                           ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
-                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162620"))
+                           ((theme && theme.surface3) ? theme.surface3 : "#162922") :
+                           ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"))
                 radius: 0
                 border.width: 1
                 border.color: tierCombo.activeFocus ?
-                              ((theme && theme.focusRing) ? theme.focusRing : "#34D399") :
+                              ((theme && theme.focusRing) ? theme.focusRing : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")) :
                               (tierCombo.isFiltered ?
                                   tierCombo.curItem.color :
                                   ((tierCombo.popup.visible || tierCombo.hovered) ?
-                                      ((theme && theme.accent) ? theme.accent : "#34D399") :
-                                      ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38ECF2EE")))
+                                      ((theme && theme.accent) ? theme.accent : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")) :
+                                      ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : ((theme && theme.mode === "light") ? "#D6D3C8" : "#38E6F0EA"))))
             }
 
             contentItem: Text {
@@ -378,7 +378,7 @@ Item {
                         font.weight: tierCombo.currentIndex === index ? Font.Bold : Font.DemiBold
                         renderType: Text.NativeRendering
                         verticalAlignment: Text.AlignVCenter
-                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                     }
                 }
                 background: Rectangle {
@@ -403,8 +403,8 @@ Item {
                     boundsBehavior: Flickable.StopAtBounds
                 }
                 background: Rectangle {
-                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162620"
-                    border.color: (theme && theme.accent) ? theme.accent : "#34D399"
+                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
+                    border.color: (theme && theme.accent) ? theme.accent : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")
                     border.width: 1
                     radius: 0
                 }
@@ -421,9 +421,9 @@ Item {
             implicitWidth: Math.max(52, counterText.implicitWidth + 12)
             Layout.preferredHeight: 28
             radius: 0
-            color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162620"
+            color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
             border.width: 1
-            border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1aECF2EE"
+            border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : ((theme && theme.mode === "light") ? "#D6D3C8" : "#1aE6F0EA")
 
             readonly property int shownCount: proxyModel ? proxyModel.filteredCount : 0
             readonly property int allCount: proxyModel ? proxyModel.totalCount : 0
@@ -439,7 +439,7 @@ Item {
                     font.pixelSize: 11
                     font.weight: Font.DemiBold
                     renderType: Text.NativeRendering
-                    color: (theme && theme.accent) ? theme.accent : "#34D399"
+                    color: (theme && theme.accent) ? theme.accent : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")
                 }
                 Text {
                     text: " / " + poolCountPill.allCount

@@ -106,15 +106,15 @@ void AntigravityHubTests::themeFallsBack() {
     QVERIFY(tempDir.isValid());
 
     Theme theme(tempDir.path());
-    QCOMPARE(theme.accent(), QString("#38BDF8"));
+    QCOMPARE(theme.accent(), QString("#8BCBB1"));
     QCOMPARE(theme.accentForeground(), QString("black"));
     QCOMPARE(theme.radius(), 0);
     QCOMPARE(theme.controlRadius(), 0);
     QCOMPARE(theme.panelRadius(), 0);
     QCOMPARE(theme.rounded(), false);
     QCOMPARE(theme.mode(), QString("dark"));
-    QCOMPARE(theme.background(), QString("#0C0F14"));
-    QCOMPARE(theme.border(), Theme::withAlpha("#F1F5F9", 0.08));
+    QCOMPARE(theme.background(), QString("#0F1D18"));
+    QCOMPARE(theme.border(), Theme::withAlpha("#E6F0EA", 0.08));
 }
 
 void AntigravityHubTests::themeReadsAccent() {
@@ -148,15 +148,15 @@ void AntigravityHubTests::themeReadsAccent() {
     QCOMPARE(theme.text1(), QString("#ECF2EE"));
     QCOMPARE(theme.text2(), QString("#DCE7E1"));
     QCOMPARE(theme.text3(), QString("#A8BEB4"));
-    QCOMPARE(theme.text4(), QString("#94A3B8"));
+    QCOMPARE(theme.text4(), QString("#83968C"));
 
     // Verify Light Mode (白色主题) switch
     theme.setThemeMode("light");
     QCOMPARE(theme.mode(), QString("light"));
     QCOMPARE(theme.background(), QString("#FFFFFF"));
-    QCOMPARE(theme.surface1(), QString("#F8FAFC"));
+    QCOMPARE(theme.surface1(), QString("#F7F6F1"));
     QCOMPARE(theme.text1(), QString("#0F172A"));
-    QCOMPARE(theme.text2(), QString("#1E293B"));
+    QCOMPARE(theme.text2(), QString("#262B28"));
 
     // Verify Dark Mode switch
     theme.setThemeMode("dark");
@@ -449,7 +449,7 @@ void AntigravityHubTests::themeTriStateMatrixAndContrastInvariants() {
             if (modeSetting == QLatin1String("dark") && detectedMode == QLatin1String("light")) {
                 QVERIFY2(bg != QLatin1String("#eff1f5") && bg != QLatin1String("#ffffff"),
                          qPrintable(QStringLiteral("[%1 forced dark] Leaked light background: %2").arg(themeName, bg)));
-                QCOMPARE(t1, QStringLiteral("#F1F5F9"));
+                QCOMPARE(t1, QStringLiteral("#E6F0EA"));
                 QVERIFY2(cText1Bg >= 4.5,
                          qPrintable(QStringLiteral("[%1 forced dark] White on light contrast collapse!").arg(themeName)));
             }
@@ -1616,15 +1616,15 @@ void AntigravityHubTests::v250TableColumnsFixedGeometryInvariants() {
     QVERIFY2(!content.contains(QStringLiteral("colStatusWidth")), "v4.2.0 VIOLATION: colStatusWidth must be removed");
     QVERIFY2(!content.contains(QStringLiteral("qsTr(\"Prewarm\")")), "v4.2.0 VIOLATION: Prewarm button must be removed from AccountListView");
     QVERIFY2(!content.contains(QStringLiteral("visible: tierBadge.isProRow")), "v4.7.0 VIOLATION: meaningless square dot inside tierBadge must be removed");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolCheckWidth\s*:\s*24\b)"))), "colCheckWidth != 24");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolCheckWidth\s*:\s*28\b)"))), "colCheckWidth != 28");
     QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolIndexWidth\s*:\s*22\b)"))), "colIndexWidth != 22");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolTierWidth\s*:\s*68\b)"))), "colTierWidth != 68");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolTierWidth\s*:\s*66\b)"))), "colTierWidth != 66");
     QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolActionWidth\s*:\s*52\b)"))), "colActionWidth != 52");
     QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\browHeight\s*:\s*38\b)"))), "rowHeight != 38");
     QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bLayout\.minimumWidth\s*:\s*56\b)"))), "56px countdown slot missing");
 
-    // Exact arithmetic base sum check at 640px (innerTableWidth = 612): 24 + 22 + 68 + 114 + 166 + 166 + 52 == 612
-    const int baseColumnWidth = 24 + 22 + 68 + 114 + 166 + 166 + 52;
+    // Exact arithmetic base sum check at 640px (innerTableWidth = 612): 28 + 22 + 66 + 120 + 162 + 162 + 52 == 612
+    const int baseColumnWidth = 28 + 22 + 66 + 120 + 162 + 162 + 52;
     QCOMPARE(baseColumnWidth, 612);
 
     // Verify v4.3.1 paging (20 per page) and adaptive scrollbar (shows when > 15 accounts)

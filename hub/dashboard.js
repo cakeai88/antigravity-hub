@@ -335,7 +335,7 @@
 
         try {
             if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.hubTheme) {
-                window.webkit.messageHandlers.hubTheme.postMessage(effective);
+                window.webkit.messageHandlers.hubTheme.postMessage(effective === 'dark' ? 'dark' : 'light');
             }
         } catch (e) {}
     }
@@ -921,6 +921,7 @@
             bar.hidden = count === 0;
             bar.style.display = count > 0 ? 'inline-flex' : 'none';
         }
+        notifyNativeWindowHeight(getRows().length);
     }
 
     function updateMasterCheckbox() {
@@ -1153,13 +1154,21 @@
      * 8. Account Actions, Copy & Context Menu
      * ------------------------------------------------------------ */
     function fallbackCopyText(text) {
+        const prevActive = document.activeElement;
         const ta = document.createElement('textarea');
         ta.value = text;
         ta.setAttribute('readonly', '');
         ta.style.position = 'fixed';
-        ta.style.left = '-9999px';
+        ta.style.top = '0';
+        ta.style.left = '0';
+        ta.style.width = '1px';
+        ta.style.height = '1px';
+        ta.style.opacity = '0';
+        ta.style.pointerEvents = 'none';
         document.body.appendChild(ta);
+        ta.focus({ preventScroll: true });
         ta.select();
+        if (ta.setSelectionRange) ta.setSelectionRange(0, ta.value.length);
         let ok = false;
         try {
             ok = document.execCommand('copy');
@@ -1167,6 +1176,9 @@
             ok = false;
         }
         document.body.removeChild(ta);
+        if (prevActive && typeof prevActive.focus === 'function') {
+            try { prevActive.focus({ preventScroll: true }); } catch (e) {}
+        }
         return ok;
     }
 
@@ -1185,7 +1197,7 @@
             }
         };
 
-        if (navigator.clipboard && navigator.clipboard.writeText) {
+        if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(text).then(done).catch(() => {
                 if (fallbackCopyText(text)) done();
                 else showToast(t('copyFailed'), 'error');
@@ -1554,10 +1566,18 @@
             el.hidden = !isBlocked;
         });
 
-        menu.style.left = Math.min(e.clientX, window.innerWidth - 200) + 'px';
-        menu.style.top = Math.min(e.clientY, window.innerHeight - (isBlocked ? 300 : 230)) + 'px';
+        menu.style.left = '0px';
+        menu.style.top = '0px';
         menu.classList.add('show');
         menu.hidden = false;
+
+        const rect = menu.getBoundingClientRect();
+        const menuW = rect.width || 184;
+        const menuH = rect.height || (isBlocked ? 280 : 240);
+        const clampedX = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8));
+        const clampedY = Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8));
+        menu.style.left = clampedX + 'px';
+        menu.style.top = clampedY + 'px';
     }
 
     function closeContextMenu() {

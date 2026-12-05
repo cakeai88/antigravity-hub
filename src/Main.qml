@@ -46,12 +46,12 @@ ApplicationWindow {
     title: qsTr("Antigravity Hub")
 
     // Dynamic Omarchy Design System & Typography
-    color: (theme && theme.canvas) ? theme.canvas : ((theme && theme.background) ? theme.background : "#0D1714")
+    color: (theme && theme.canvas) ? theme.canvas : ((theme && theme.background) ? theme.background : "#0F1D18")
     font.family: (theme && theme.uiFont) ? theme.uiFont : "sans-serif"
     Material.theme: (theme && theme.mode === "light") ? Material.Light : Material.Dark
-    Material.accent: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399"
-    Material.background: (theme && theme.background && theme.background.charAt(0) === '#') ? theme.background : "#0D1714"
-    Material.foreground: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+    Material.accent: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1"
+    Material.background: (theme && theme.background && theme.background.charAt(0) === '#') ? theme.background : "#0F1D18"
+    Material.foreground: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
     Material.roundedScale: theme ? theme.controlRadius : Material.NotRounded
 
     // Focus guard: prevents single-character shortcuts from intercepting text input
@@ -393,10 +393,10 @@ ApplicationWindow {
             radius: 0
             height: 36
             width: Math.min(toastContentRow.implicitWidth + 36, Math.max(240, rootContainer.width - 80))
-            color: (theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : ((theme && theme.surface2) ? theme.surface2 : "#162620")
+            color: (theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : ((theme && theme.surface2) ? theme.surface2 : "#12221D")
             border.color: isErrorToast ?
                           ((theme && theme.dangerText) ? theme.dangerText : "#FCA5A5") :
-                          ((theme && theme.goodText) ? theme.goodText : "#6EE7B7")
+                          ((theme && theme.goodText) ? theme.goodText : "#8BCBB1")
             border.width: 1
 
             property bool isErrorToast: false
@@ -412,7 +412,7 @@ ApplicationWindow {
                 radius: 0
                 color: toastNotification.isErrorToast ?
                        ((theme && theme.dangerText) ? theme.dangerText : "#FCA5A5") :
-                       ((theme && theme.goodText) ? theme.goodText : "#6EE7B7")
+                       ((theme && theme.goodText) ? theme.goodText : "#8BCBB1")
             }
 
             RowLayout {
@@ -427,7 +427,7 @@ ApplicationWindow {
                     size: 14
                     tint: toastNotification.isErrorToast ?
                           ((theme && theme.dangerText) ? theme.dangerText : "#FCA5A5") :
-                          ((theme && theme.goodText) ? theme.goodText : "#6EE7B7")
+                          ((theme && theme.goodText) ? theme.goodText : "#8BCBB1")
                 }
 
                 Text {
@@ -442,7 +442,7 @@ ApplicationWindow {
                     font.pixelSize: 12
                     renderType: Text.NativeRendering
                     elide: Text.ElideRight
-                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                 }
             }
 

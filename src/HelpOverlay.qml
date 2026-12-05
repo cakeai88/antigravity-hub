@@ -27,12 +27,12 @@ Popup {
     }
 
     readonly property color focusColor: (theme && theme.focusRing) ? theme.focusRing :
-                                        ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399")
+                                        ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1")
 
     background: Rectangle {
-        color: (theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#162620"
+        color: (theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#162922"
         radius: 0
-        border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AECF2EE"
+        border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AE6F0EA"
         border.width: 1
 
         Rectangle {
@@ -65,7 +65,7 @@ Popup {
                     text: qsTr("Keyboard Shortcuts")
                     font.pixelSize: 16
                     font.weight: Font.DemiBold
-                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                 }
 
                 Text {
@@ -80,7 +80,7 @@ Popup {
                 Layout.preferredHeight: 28
                 flat: true
                 background: Rectangle {
-                    color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") : "transparent"
+                    color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1A3129") : "transparent"
                     radius: 0
                     border.color: parent.visualFocus ? root.focusColor : "transparent"
                     border.width: 1
@@ -98,7 +98,7 @@ Popup {
         Rectangle {
             Layout.fillWidth: true
             height: 1
-            color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE"
+            color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
             radius: 0
         }
 
@@ -128,7 +128,7 @@ Popup {
                         font.pixelSize: 11
                         font.weight: Font.Bold
                         font.capitalization: Font.AllUppercase
-                        color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399"
+                        color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1"
                         Layout.bottomMargin: 2
                     }
 
@@ -153,8 +153,8 @@ Popup {
                                         width: Math.max(kTxt.implicitWidth + 12, 26)
                                         height: 24
                                         radius: 0
-                                        color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
-                                        border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AECF2EE"
+                                        color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
+                                        border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AE6F0EA"
                                         border.width: 1
 
                                         Text {
@@ -164,7 +164,7 @@ Popup {
                                             font.pixelSize: 11
                                             font.family: (theme && theme.monoFont) ? theme.monoFont : "Monospace"
                                             font.weight: Font.DemiBold
-                                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                                         }
                                     }
                                 }
@@ -186,7 +186,7 @@ Popup {
                     Layout.fillHeight: true
                     Layout.minimumHeight: 180
                     width: 1
-                    color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE"
+                    color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
                     radius: 0
                 }
 
@@ -201,7 +201,7 @@ Popup {
                         font.pixelSize: 11
                         font.weight: Font.Bold
                         font.capitalization: Font.AllUppercase
-                        color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399"
+                        color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1"
                         Layout.bottomMargin: 2
                     }
 
@@ -226,8 +226,8 @@ Popup {
                                         width: Math.max(kTxt2.implicitWidth + 12, 26)
                                         height: 24
                                         radius: 0
-                                        color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
-                                        border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AECF2EE"
+                                        color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
+                                        border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AE6F0EA"
                                         border.width: 1
 
                                         Text {
@@ -237,7 +237,7 @@ Popup {
                                             font.pixelSize: 11
                                             font.family: (theme && theme.monoFont) ? theme.monoFont : "Monospace"
                                             font.weight: Font.DemiBold
-                                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                            color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                                         }
                                     }
                                 }
@@ -260,7 +260,7 @@ Popup {
         Rectangle {
             Layout.fillWidth: true
             height: 1
-            color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AECF2EE"
+            color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
             radius: 0
         }
 

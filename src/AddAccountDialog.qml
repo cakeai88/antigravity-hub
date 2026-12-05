@@ -24,8 +24,8 @@ Dialog {
     property string jsonError: ""
 
     readonly property color focusColor: (theme && theme.focusRing) ? theme.focusRing :
-                                        ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399")
-    readonly property color dangerColor: (theme && theme.dangerText && theme.dangerText.charAt(0) === '#') ? theme.dangerText : "#F87171"
+                                        ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1")
+    readonly property color dangerColor: (theme && theme.dangerText && theme.dangerText.charAt(0) === '#') ? theme.dangerText : "#D88D91"
 
     onAboutToShow: {
         isJsonInputExpanded = false;
@@ -79,8 +79,8 @@ Dialog {
     }
 
     background: Rectangle {
-        color: (theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#162620"
-        border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AECF2EE"
+        color: (theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#162922"
+        border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AE6F0EA"
         border.width: 1
         radius: 0
 
@@ -111,7 +111,7 @@ Dialog {
                 text: qsTr("Add New Account")
                 font.pixelSize: 15
                 font.weight: Font.DemiBold
-                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                 Layout.fillWidth: true
                 elide: Text.ElideRight
             }
@@ -122,7 +122,7 @@ Dialog {
                 flat: true
                 focusPolicy: Qt.StrongFocus
                 background: Rectangle {
-                    color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") : "transparent"
+                    color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1A3129") : "transparent"
                     radius: 0
                     border.width: 1
                     border.color: parent.visualFocus ? root.focusColor : "transparent"
@@ -139,7 +139,7 @@ Dialog {
         Rectangle {
             Layout.fillWidth: true
             height: 1
-            color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AECF2EE"
+            color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AE6F0EA"
             radius: 0
         }
 
@@ -161,7 +161,7 @@ Dialog {
                     implicitWidth: 5
                     radius: 0
                     visible: addAccountScrollBar.size < 0.999
-                    color: (theme && theme.trackBg && theme.trackBg.charAt(0) === '#') ? theme.trackBg : "#24ECF2EE"
+                    color: (theme && theme.trackBg && theme.trackBg.charAt(0) === '#') ? theme.trackBg : "#24E6F0EA"
                 }
                 background: Item {}
             }
@@ -184,12 +184,12 @@ Dialog {
                     background: Rectangle {
                         radius: 0
                         color: (opt1Btn.hovered || opt1Btn.visualFocus) ?
-                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#15231E") :
-                               ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#111C18")
+                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162922") :
+                               ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#0F1D18")
                         border.width: 1
                         border.color: opt1Btn.visualFocus ? root.focusColor :
-                                      (opt1Btn.hovered ? ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399") :
-                                                         ((theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AECF2EE"))
+                                      (opt1Btn.hovered ? ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1") :
+                                                         ((theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AE6F0EA"))
                     }
 
                     contentItem: RowLayout {
@@ -199,7 +199,7 @@ Dialog {
                         AppIcon {
                             name: "shield"
                             size: 18
-                            tint: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399"
+                            tint: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1"
                         }
 
                         ColumnLayout {
@@ -211,7 +211,7 @@ Dialog {
                                 text: qsTr("Ingest Active Credentials")
                                 font.pixelSize: 12
                                 font.weight: Font.DemiBold
-                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                             }
                             Text {
                                 Layout.fillWidth: true
@@ -244,12 +244,12 @@ Dialog {
                     background: Rectangle {
                         radius: 0
                         color: (opt2Btn.hovered || opt2Btn.visualFocus) ?
-                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#15231E") :
-                               ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#111C18")
+                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162922") :
+                               ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#0F1D18")
                         border.width: 1
                         border.color: opt2Btn.visualFocus ? root.focusColor :
-                                      (opt2Btn.hovered ? ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399") :
-                                                         ((theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AECF2EE"))
+                                      (opt2Btn.hovered ? ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1") :
+                                                         ((theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AE6F0EA"))
                     }
 
                     contentItem: RowLayout {
@@ -259,7 +259,7 @@ Dialog {
                         AppIcon {
                             name: "bolt"
                             size: 18
-                            tint: (theme && theme.goodText && theme.goodText.charAt(0) === '#') ? theme.goodText : "#6EE7B7"
+                            tint: (theme && theme.goodText && theme.goodText.charAt(0) === '#') ? theme.goodText : "#8BCBB1"
                         }
 
                         ColumnLayout {
@@ -271,7 +271,7 @@ Dialog {
                                 text: qsTr("Browser OAuth Login")
                                 font.pixelSize: 12
                                 font.weight: Font.DemiBold
-                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                             }
                             Text {
                                 Layout.fillWidth: true
@@ -304,13 +304,13 @@ Dialog {
                     background: Rectangle {
                         radius: 0
                         color: (opt3Btn.hovered || opt3Btn.visualFocus) ?
-                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#15231E") :
-                               ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#111C18")
+                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#162922") :
+                               ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#0F1D18")
                         border.width: 1
                         border.color: opt3Btn.visualFocus ? root.focusColor :
                                       ((root.isJsonInputExpanded || opt3Btn.hovered) ?
-                                       ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399") :
-                                       ((theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AECF2EE"))
+                                       ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1") :
+                                       ((theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AE6F0EA"))
                     }
 
                     contentItem: RowLayout {
@@ -320,7 +320,7 @@ Dialog {
                         AppIcon {
                             name: "clipboard"
                             size: 18
-                            tint: (theme && theme.warningText && theme.warningText.charAt(0) === '#') ? theme.warningText : "#FCD34D"
+                            tint: (theme && theme.warningText && theme.warningText.charAt(0) === '#') ? theme.warningText : "#DBBC7F"
                         }
 
                         ColumnLayout {
@@ -332,7 +332,7 @@ Dialog {
                                 text: qsTr("Import JSON Credentials Backup")
                                 font.pixelSize: 12
                                 font.weight: Font.DemiBold
-                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                             }
                             Text {
                                 Layout.fillWidth: true
@@ -368,11 +368,11 @@ Dialog {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 112
                         radius: 0
-                        color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#111C18"
+                        color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
                         border.width: 1
                         border.color: root.jsonError.length > 0 ? root.dangerColor :
                                       (jsonArea.activeFocus ? root.focusColor :
-                                       ((theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AECF2EE"))
+                                       ((theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AE6F0EA"))
 
                         ScrollView {
                             anchors.fill: parent
@@ -383,9 +383,9 @@ Dialog {
                                 id: jsonArea
                                 font.family: (theme && theme.monoFont) ? theme.monoFont : "monospace"
                                 font.pixelSize: 11
-                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                                 selectionColor: (theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#1A332B"
-                                selectedTextColor: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                                selectedTextColor: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                                 placeholderText: qsTr("Paste exported accounts_hub.json or accounts dictionary here...")
                                 wrapMode: TextEdit.WrapAnywhere
                                 selectByMouse: true
@@ -431,11 +431,11 @@ Dialog {
                             flat: true
                             focusPolicy: Qt.StrongFocus
                             background: Rectangle {
-                                color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") : "transparent"
+                                color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1A3129") : "transparent"
                                 radius: 0
                                 border.width: 1
                                 border.color: parent.visualFocus ? root.focusColor :
-                                              ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38ECF2EE")
+                                              ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38E6F0EA")
                             }
                             contentItem: Text {
                                 text: parent.text
@@ -465,8 +465,8 @@ Dialog {
                             background: Rectangle {
                                 radius: 0
                                 color: confirmImportBtn.enabled ?
-                                       ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#34D399") :
-                                       ((theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#1C2E27")
+                                       ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1") :
+                                       ((theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : "#1A3129")
                                 border.width: confirmImportBtn.visualFocus ? 1 : 0
                                 border.color: root.focusColor
                                 opacity: confirmImportBtn.pressed ? 0.85 : (confirmImportBtn.hovered ? 0.92 : 1.0)
@@ -476,7 +476,7 @@ Dialog {
                                 font.pixelSize: 11
                                 font.weight: Font.DemiBold
                                 color: confirmImportBtn.enabled ?
-                                       ((theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#0B1F17") :
+                                       ((theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#0A1410") :
                                        ((theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4")
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter

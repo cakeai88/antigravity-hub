@@ -19,12 +19,12 @@ Item {
     readonly property int extraGeminiWidth: 0
     readonly property int extraClaudeWidth: 0
 
-    readonly property int colCheckWidth: 24
+    readonly property int colCheckWidth: 28
     readonly property int colIndexWidth: 22
-    readonly property int colTierWidth: 68
-    readonly property int colAccountWidth: 114
-    readonly property int colGeminiWidth: 166
-    readonly property int colClaudeWidth: 166
+    readonly property int colTierWidth: 66
+    readonly property int colAccountWidth: 120
+    readonly property int colGeminiWidth: 162
+    readonly property int colClaudeWidth: 162
     readonly property int colActionWidth: 52
     readonly property int rowHeight: 38
     readonly property int pageSize: 20
@@ -378,18 +378,18 @@ Item {
     // 配额颜色判定阈值逻辑 (WCAG AA+ 语义色)
     function getQuotaColor(ratio) {
         if (ratio === undefined || ratio === null || isNaN(ratio)) return (theme && theme.text3) ? theme.text3 : "#A8BEB4";
-        if (ratio <= 0.0001) return (theme && theme.dangerText) ? theme.dangerText : ((theme && theme.mode === "light") ? "#991B1B" : "#FCA5A5");
-        if (ratio >= 0.50) return (theme && theme.goodText) ? theme.goodText : ((theme && theme.mode === "light") ? "#166534" : "#6EE7B7");
-        if (ratio >= 0.20) return (theme && theme.warningText) ? theme.warningText : ((theme && theme.mode === "light") ? "#92400E" : "#FCD34D");
-        return (theme && theme.mode === "light") ? "#9A3412" : "#FDBA74";
+        if (ratio <= 0.0001) return (theme && theme.dangerText) ? theme.dangerText : ((theme && theme.mode === "light") ? "#9E2133" : "#E08E96");
+        if (ratio >= 0.50) return (theme && theme.goodText) ? theme.goodText : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1");
+        if (ratio >= 0.20) return (theme && theme.warningText) ? theme.warningText : ((theme && theme.mode === "light") ? "#8F5E10" : "#DEC17A");
+        return (theme && theme.mode === "light") ? "#9A3F14" : "#DEA179";
     }
 
     function getQuotaBarColor(ratio) {
         if (ratio === undefined || ratio === null || isNaN(ratio)) return (theme && theme.text3) ? theme.text3 : "#A8BEB4";
-        if (ratio <= 0.0001) return (theme && theme.mode === "light") ? "#DC2626" : "#F87171";
-        if (ratio >= 0.50) return (theme && theme.mode === "light") ? "#16A34A" : "#34D399";
-        if (ratio >= 0.20) return (theme && theme.mode === "light") ? "#D97706" : "#FBBF24";
-        return (theme && theme.mode === "light") ? "#EA580C" : "#FB923C";
+        if (ratio <= 0.0001) return (theme && theme.mode === "light") ? "#AD2B3E" : "#A83A49";
+        if (ratio >= 0.50) return (theme && theme.mode === "light") ? "#235D4B" : "#3F826A";
+        if (ratio >= 0.20) return (theme && theme.mode === "light") ? "#B37A1E" : "#B89339";
+        return (theme && theme.mode === "light") ? "#B45222" : "#BD6B3B";
     }
 
     function formatQuotaPct(ratio) {
@@ -479,7 +479,7 @@ Item {
             border.width: 1
             border.color: (theme && theme.controlBorder) ? theme.controlBorder :
                           ((theme && theme.hairline) ? theme.hairline :
-                          ((theme && theme.mode === "light") ? "#380F172A" : "#38ECF2EE"))
+                          ((theme && theme.mode === "light") ? "#381C1F1D" : "#38ECF2EE"))
             clip: true
 
             Rectangle {
@@ -513,7 +513,7 @@ Item {
                         anchors.left: parent.left
                         anchors.right: parent.right
                         height: 1
-                        color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
+                        color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE")
                     }
 
                     RowLayout {
@@ -529,13 +529,36 @@ Item {
                             Layout.maximumWidth: colCheckWidth
                             Layout.fillHeight: true
                             CheckBox {
+                                id: headerCheckBox
                                 anchors.centerIn: parent
-                                anchors.horizontalCenterOffset: 1
+                                anchors.horizontalCenterOffset: 2
                                 implicitWidth: 16
                                 implicitHeight: 16
                                 padding: 0
                                 checked: accountListView.selectedCount > 0 &&
                                          proxyModel && (accountListView.selectedCount === proxyModel.rowCount())
+                                indicator: Rectangle {
+                                    anchors.centerIn: parent
+                                    width: 13
+                                    height: 13
+                                    radius: 0
+                                    color: headerCheckBox.checked ?
+                                           ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1") :
+                                           "transparent"
+                                    border.width: 1
+                                    border.color: headerCheckBox.checked ?
+                                                  ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1") :
+                                                  ((theme && theme.controlBorder) ? theme.controlBorder : ((theme && theme.mode === "light") ? "#381C1F1D" : "#38ECF2EE"))
+                                    Text {
+                                        anchors.centerIn: parent
+                                        visible: headerCheckBox.checked
+                                        text: "✓"
+                                        font.family: theme.monoFont
+                                        font.pixelSize: 10
+                                        font.weight: Font.Bold
+                                        color: (theme && theme.mode === "light") ? "#FFFFFF" : "#0A1410"
+                                    }
+                                }
                                 onToggled: {
                                     if (checked) {
                                         accountListView.selectAllVisible();
@@ -565,7 +588,7 @@ Item {
                                     font.weight: Font.DemiBold
                                     renderType: Text.NativeRendering
                                     color: (proxyModel && proxyModel.sortField === "index") ?
-                                           ((theme && theme.accentText) ? theme.accentText : "#34D399") :
+                                           ((theme && theme.accentText) ? theme.accentText : "#8BCBB1") :
                                            ((theme && theme.text2) ? theme.text2 : "#DCE7E1")
                                 }
 
@@ -574,7 +597,7 @@ Item {
                                     text: (proxyModel && proxyModel.sortOrder === Qt.DescendingOrder) ? "↓" : "↑"
                                     font.pixelSize: 9
                                     renderType: Text.NativeRendering
-                                    color: (theme && theme.accentText) ? theme.accentText : "#34D399"
+                                    color: (theme && theme.accentText) ? theme.accentText : "#8BCBB1"
                                 }
                             }
 
@@ -585,7 +608,7 @@ Item {
                                 anchors.topMargin: 5
                                 anchors.bottomMargin: 5
                                 width: 1
-                                color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
+                                color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE")
                             }
 
                             MouseArea {
@@ -623,7 +646,7 @@ Item {
                                     font.weight: Font.DemiBold
                                     renderType: Text.NativeRendering
                                     color: (proxyModel && proxyModel.sortField === "tier") ?
-                                           ((theme && theme.accentText) ? theme.accentText : "#34D399") :
+                                           ((theme && theme.accentText) ? theme.accentText : "#8BCBB1") :
                                            ((theme && theme.text2) ? theme.text2 : "#DCE7E1")
                                 }
 
@@ -632,7 +655,7 @@ Item {
                                     text: (proxyModel && proxyModel.sortOrder === Qt.DescendingOrder) ? "↓" : "↑"
                                     font.pixelSize: 9
                                     renderType: Text.NativeRendering
-                                    color: (theme && theme.accentText) ? theme.accentText : "#34D399"
+                                    color: (theme && theme.accentText) ? theme.accentText : "#8BCBB1"
                                 }
                             }
 
@@ -643,7 +666,7 @@ Item {
                                 anchors.topMargin: 5
                                 anchors.bottomMargin: 5
                                 width: 1
-                                color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
+                                color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE")
                             }
 
                             MouseArea {
@@ -684,7 +707,7 @@ Item {
                                     renderType: Text.NativeRendering
                                     elide: Text.ElideRight
                                     color: (proxyModel && (proxyModel.sortField === "account" || proxyModel.sortField === "username")) ?
-                                           ((theme && theme.accentText) ? theme.accentText : "#34D399") :
+                                           ((theme && theme.accentText) ? theme.accentText : "#8BCBB1") :
                                            ((theme && theme.text2) ? theme.text2 : "#DCE7E1")
                                 }
 
@@ -693,7 +716,7 @@ Item {
                                     text: (proxyModel && proxyModel.sortOrder === Qt.DescendingOrder) ? "↓" : "↑"
                                     font.pixelSize: 9
                                     renderType: Text.NativeRendering
-                                    color: (theme && theme.accentText) ? theme.accentText : "#34D399"
+                                    color: (theme && theme.accentText) ? theme.accentText : "#8BCBB1"
                                 }
                             }
 
@@ -704,7 +727,7 @@ Item {
                                 anchors.topMargin: 5
                                 anchors.bottomMargin: 5
                                 width: 1
-                                color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
+                                color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE")
                             }
 
                             MouseArea {
@@ -745,7 +768,7 @@ Item {
                                     renderType: Text.NativeRendering
                                     elide: Text.ElideRight
                                     color: (proxyModel && (proxyModel.sortField === "gemini38_w" || proxyModel.sortField === "gemini_w")) ?
-                                           ((theme && theme.accentText) ? theme.accentText : "#34D399") :
+                                           ((theme && theme.accentText) ? theme.accentText : "#8BCBB1") :
                                            ((theme && theme.text2) ? theme.text2 : "#DCE7E1")
                                 }
 
@@ -754,7 +777,7 @@ Item {
                                     text: (proxyModel && proxyModel.sortOrder === Qt.DescendingOrder) ? "↓" : "↑"
                                     font.pixelSize: 9
                                     renderType: Text.NativeRendering
-                                    color: (theme && theme.accentText) ? theme.accentText : "#34D399"
+                                    color: (theme && theme.accentText) ? theme.accentText : "#8BCBB1"
                                 }
                             }
 
@@ -765,7 +788,7 @@ Item {
                                 anchors.topMargin: 5
                                 anchors.bottomMargin: 5
                                 width: 1
-                                color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
+                                color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE")
                             }
 
                             MouseArea {
@@ -806,7 +829,7 @@ Item {
                                     renderType: Text.NativeRendering
                                     elide: Text.ElideRight
                                     color: (proxyModel && proxyModel.sortField === "claude_w") ?
-                                           ((theme && theme.accentText) ? theme.accentText : "#34D399") :
+                                           ((theme && theme.accentText) ? theme.accentText : "#8BCBB1") :
                                            ((theme && theme.text2) ? theme.text2 : "#DCE7E1")
                                 }
 
@@ -815,7 +838,7 @@ Item {
                                     text: (proxyModel && proxyModel.sortOrder === Qt.DescendingOrder) ? "↓" : "↑"
                                     font.pixelSize: 9
                                     renderType: Text.NativeRendering
-                                    color: (theme && theme.accentText) ? theme.accentText : "#34D399"
+                                    color: (theme && theme.accentText) ? theme.accentText : "#8BCBB1"
                                 }
                             }
 
@@ -826,7 +849,7 @@ Item {
                                 anchors.topMargin: 5
                                 anchors.bottomMargin: 5
                                 width: 1
-                                color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
+                                color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE")
                             }
 
                             MouseArea {
@@ -876,7 +899,7 @@ Item {
                     radius: 0
                     color: (theme && theme.surface2) ? theme.surface2 : "#15231E"
                     border.width: 1
-                    border.color: (theme && theme.accent) ? theme.accent : "#34D399"
+                    border.color: (theme && theme.accent) ? theme.accent : "#8BCBB1"
                     clip: true
 
                     RowLayout {
@@ -891,7 +914,7 @@ Item {
                                 width: 6
                                 height: 6
                                 radius: 0
-                                color: (theme && theme.accent) ? theme.accent : "#34D399"
+                                color: (theme && theme.accent) ? theme.accent : "#8BCBB1"
                             }
                             Text {
                                 text: qsTr("%n account(s) selected", "", accountListView.selectedCount)
@@ -1028,10 +1051,10 @@ Item {
                             radius: 0
                             visible: listScrollBar.shouldShowScrollBar
                             color: listScrollBar.pressed ?
-                                   ((theme && theme.accent) ? theme.accent : "#34D399") :
+                                   ((theme && theme.accent) ? theme.accent : "#8BCBB1") :
                                    (listScrollBar.hovered ?
-                                       Qt.alpha((theme && theme.accent) ? theme.accent : "#34D399", 0.85) :
-                                       ((theme && theme.mode === "light") ? "#88475569" : "#94A8BEB4"))
+                                       Qt.alpha((theme && theme.accent) ? theme.accent : "#8BCBB1", 0.85) :
+                                       ((theme && theme.mode === "light") ? "#885C6660" : "#94A8BEB4"))
                         }
                         background: Rectangle {
                             implicitWidth: 6
@@ -1044,7 +1067,7 @@ Item {
                                 anchors.bottom: parent.bottom
                                 width: 1
                                 radius: 0
-                                color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
+                                color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE")
                             }
                         }
                     }
@@ -1239,7 +1262,7 @@ Item {
 
                         readonly property color rowBgColor: (index % 2 === 0) ?
                             ((theme && theme.rowEven) ? theme.rowEven : ((theme && theme.mode === "light") ? "#FFFFFF" : "#111C18")) :
-                            ((theme && theme.rowOdd) ? theme.rowOdd : ((theme && theme.mode === "light") ? "#F8FAFC" : "#15231E"))
+                            ((theme && theme.rowOdd) ? theme.rowOdd : ((theme && theme.mode === "light") ? "#F7F6F1" : "#15231E"))
 
                         readonly property color effectiveRowBg: {
                             if (isRowActive) {
@@ -1248,15 +1271,15 @@ Item {
                                            ((theme && theme.mode === "light") ? "#FEF3C7" : "#2B2415");
                                 }
                                 return (theme && theme.activeRowBg) ? theme.activeRowBg :
-                                       ((theme && theme.mode === "light") ? "#ECFDF5" : "#18382D");
+                                       ((theme && theme.mode === "light") ? "#E9F1ED" : "#18382D");
                             }
                             if (isRowChecked) {
                                 return (theme && theme.selectedRowBg) ? theme.selectedRowBg :
-                                       ((theme && theme.mode === "light") ? "#E6F4FE" : "#1A332B");
+                                       ((theme && theme.mode === "light") ? "#E9F1ED" : "#1A332B");
                             }
                             if (isRowHovered) {
                                 return (theme && theme.surface3) ? theme.surface3 :
-                                       ((theme && theme.mode === "light") ? "#F1F5F9" : "#1C2E27");
+                                       ((theme && theme.mode === "light") ? "#F2F0E8" : "#1C2E27");
                             }
                             if (isRowBlocked || isRowRegionRestricted) {
                                 return (theme && theme.blockedRowBg) ? theme.blockedRowBg :
@@ -1280,7 +1303,7 @@ Item {
                             height: 1
                             z: 3
                             visible: rowDelegate.isRowActive
-                            color: Qt.alpha((theme && theme.mode === "light") ? "#059669" : "#10B981", 0.38)
+                            color: Qt.alpha((theme && theme.mode === "light") ? "#1B4D3E" : "#3F826A", 0.38)
                         }
 
                         // 拖拽排序顶部插入指示线
@@ -1291,7 +1314,7 @@ Item {
                             height: 3
                             radius: 0
                             z: 100
-                            color: (theme && theme.focusRing) ? theme.focusRing : ((theme && theme.accent) ? theme.accent : "#34D399")
+                            color: (theme && theme.focusRing) ? theme.focusRing : ((theme && theme.accent) ? theme.accent : "#8BCBB1")
                             visible: accountListView.dragTargetRow === index && accountListView.dragInsertBefore &&
                                      accountListView.dragFromIndex !== index
                         }
@@ -1304,7 +1327,7 @@ Item {
                             height: 3
                             radius: 0
                             z: 100
-                            color: (theme && theme.focusRing) ? theme.focusRing : ((theme && theme.accent) ? theme.accent : "#34D399")
+                            color: (theme && theme.focusRing) ? theme.focusRing : ((theme && theme.accent) ? theme.accent : "#8BCBB1")
                             visible: accountListView.dragTargetRow === index && !accountListView.dragInsertBefore &&
                                      accountListView.dragFromIndex !== index
                         }
@@ -1318,7 +1341,7 @@ Item {
                             radius: 0
                             visible: isRowActive || isUltraRow || isRowBlocked || isRowRegionRestricted
                             color: isRowActive ?
-                                   ((theme && theme.mode === "light") ? "#059669" : "#10B981") :
+                                   ((theme && theme.mode === "light") ? "#1B4D3E" : "#4E947A") :
                                    ((isRowBlocked || isRowRegionRestricted) ?
                                        ((theme && theme.dangerText) ? theme.dangerText : "#F87171") :
                                        ((theme && theme.mode === "light") ? "#D97706" : "#F59E0B"))
@@ -1332,7 +1355,7 @@ Item {
                             color: "transparent"
                             radius: 0
                             border.width: 1
-                            border.color: (theme && theme.focusRing) ? theme.focusRing : ((theme && theme.mode === "light") ? "#0284C7" : "#34D399")
+                            border.color: (theme && theme.focusRing) ? theme.focusRing : ((theme && theme.mode === "light") ? "#1B4D3E" : "#72B499")
                             visible: rowDelegate.isKeyboardCurrent
                             z: 10
                         }
@@ -1345,8 +1368,8 @@ Item {
                             height: 1
                             radius: 0
                             color: rowDelegate.isRowActive ?
-                                   Qt.alpha((theme && theme.mode === "light") ? "#059669" : "#10B981", 0.38) :
-                                   ((theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE"))
+                                   Qt.alpha((theme && theme.mode === "light") ? "#1B4D3E" : "#3F826A", 0.38) :
+                                   ((theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE"))
                         }
 
                         // 行点击选中与右键上下文菜单
@@ -1381,12 +1404,34 @@ Item {
                                 CheckBox {
                                     id: rowCheckBox
                                     anchors.centerIn: parent
-                                    anchors.horizontalCenterOffset: 1
+                                    anchors.horizontalCenterOffset: 2
                                     implicitWidth: 16
                                     implicitHeight: 16
                                     padding: 0
                                     hoverEnabled: true
                                     checked: rowDelegate.isRowChecked
+                                    indicator: Rectangle {
+                                        anchors.centerIn: parent
+                                        width: 13
+                                        height: 13
+                                        radius: 0
+                                        color: rowCheckBox.checked ?
+                                               ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1") :
+                                               "transparent"
+                                        border.width: 1
+                                        border.color: rowCheckBox.checked ?
+                                                      ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1") :
+                                                      ((theme && theme.controlBorder) ? theme.controlBorder : ((theme && theme.mode === "light") ? "#381C1F1D" : "#38ECF2EE"))
+                                        Text {
+                                            anchors.centerIn: parent
+                                            visible: rowCheckBox.checked
+                                            text: "✓"
+                                            font.family: theme.monoFont
+                                            font.pixelSize: 10
+                                            font.weight: Font.Bold
+                                            color: (theme && theme.mode === "light") ? "#FFFFFF" : "#0A1410"
+                                        }
+                                    }
                                     onToggled: accountListView.toggleSelectRow(model.email)
                                 }
                             }
@@ -1417,7 +1462,7 @@ Item {
                                     anchors.topMargin: 5
                                     anchors.bottomMargin: 5
                                     width: 1
-                                    color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
+                                    color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE")
                                 }
                             }
 
@@ -1436,20 +1481,20 @@ Item {
                                     readonly property bool isUltraBadge: Boolean(model.isUltra)
                                     readonly property bool isProBadge: !Boolean(model.claudeDisabled) && (model.tier !== "FREE")
                                     anchors.centerIn: parent
-                                    width: isUltraBadge ? 60 : 48
+                                    width: 58
                                     height: 19
                                     radius: 0
                                     color: isUltraBadge ?
                                            ((theme && theme.badgeUltraBg) ? theme.badgeUltraBg : ((theme && theme.mode === "light") ? "#FDE68A" : "#3B2A0E")) :
                                            (isProBadge ?
                                                ((theme && theme.badgeProBg) ? theme.badgeProBg : ((theme && theme.mode === "light") ? "#FEF3C7" : "#2E2312")) :
-                                               ((theme && theme.badgeFreeBg) ? theme.badgeFreeBg : ((theme && theme.mode === "light") ? "#F1F5F9" : "#1E293B")))
+                                               ((theme && theme.badgeFreeBg) ? theme.badgeFreeBg : ((theme && theme.mode === "light") ? "#F2F0E8" : "#262B28")))
                                     border.width: 1
                                     border.color: isUltraBadge ?
                                                   ((theme && theme.badgeUltraBorder) ? theme.badgeUltraBorder : "#D97706") :
                                                   (isProBadge ?
                                                       ((theme && theme.badgeProBorder) ? theme.badgeProBorder : ((theme && theme.mode === "light") ? "#D97706" : "#B45309")) :
-                                                      ((theme && theme.badgeFreeBorder) ? theme.badgeFreeBorder : ((theme && theme.mode === "light") ? "#CBD5E1" : "#475569")))
+                                                      ((theme && theme.badgeFreeBorder) ? theme.badgeFreeBorder : ((theme && theme.mode === "light") ? "#C2CCC6" : "#56615B")))
 
                                     Text {
                                         anchors.centerIn: parent
@@ -1463,7 +1508,7 @@ Item {
                                                ((theme && theme.badgeUltraFg) ? theme.badgeUltraFg : ((theme && theme.mode === "light") ? "#78350F" : "#FDE68A")) :
                                                (tierBadge.isProBadge ?
                                                    ((theme && theme.badgeProFg) ? theme.badgeProFg : ((theme && theme.mode === "light") ? "#92400E" : "#FCD34D")) :
-                                                   ((theme && theme.badgeFreeFg) ? theme.badgeFreeFg : ((theme && theme.mode === "light") ? "#334155" : "#CBD5E1")))
+                                                   ((theme && theme.badgeFreeFg) ? theme.badgeFreeFg : ((theme && theme.mode === "light") ? "#3A433E" : "#C2CCC6")))
                                     }
 
                                     MouseArea {
@@ -1499,7 +1544,7 @@ Item {
                                     anchors.topMargin: 5
                                     anchors.bottomMargin: 5
                                     width: 1
-                                    color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
+                                    color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE")
                                 }
                             }
 
@@ -1537,8 +1582,8 @@ Item {
                                         renderType: Text.NativeRendering
                                         opacity: (dragMouse.containsMouse || rowDelegate.isRowHovered || accountListView.dragFromIndex === index) ? 1.0 : 0.40
                                         color: (dragMouse.containsMouse || accountListView.dragFromIndex === index) ?
-                                               ((theme && theme.focusRing) ? theme.focusRing : "#38BDF8") :
-                                               ((theme && theme.text3) ? theme.text3 : "#94A3B8")
+                                               ((theme && theme.focusRing) ? theme.focusRing : "#72B499") :
+                                               ((theme && theme.text3) ? theme.text3 : "#8E9F96")
                                     }
 
                                     MouseArea {
@@ -1611,7 +1656,7 @@ Item {
                                                            ((theme && theme.mode === "light") ? "#065F46" : "#FCD34D");
                                                 }
                                                 return (theme && theme.accentText) ? theme.accentText :
-                                                       ((theme && theme.mode === "light") ? "#047857" : "#6EE7B7");
+                                                       ((theme && theme.mode === "light") ? "#154235" : "#8BCBB1");
                                             }
                                             if (rowDelegate.isUltraRow) {
                                                 return (theme && theme.ultraText) ? theme.ultraText :
@@ -1693,7 +1738,7 @@ Item {
                                     anchors.topMargin: 1
                                     anchors.bottom: parent.bottom
                                     anchors.bottomMargin: 1
-                                    width: quickActionsRow.implicitWidth + 18
+                                    width: quickActionsRow.implicitWidth + 10
                                     visible: (rowDelegate.isRowHovered || rowDelegate.justCopied) && accountListView.dragFromIndex === -1
                                     z: 5
 
@@ -1702,7 +1747,7 @@ Item {
                                         gradient: Gradient {
                                             orientation: Gradient.Horizontal
                                             GradientStop { position: 0.0; color: "transparent" }
-                                            GradientStop { position: 0.35; color: rowDelegate.effectiveRowBg }
+                                            GradientStop { position: 0.45; color: rowDelegate.effectiveRowBg }
                                             GradientStop { position: 1.0; color: rowDelegate.effectiveRowBg }
                                         }
                                     }
@@ -1710,22 +1755,22 @@ Item {
                                     Row {
                                         id: quickActionsRow
                                         anchors.right: parent.right
-                                        anchors.rightMargin: 4
+                                        anchors.rightMargin: 2
                                         anchors.verticalCenter: parent.verticalCenter
                                         spacing: 2
 
                                         Rectangle {
                                             id: pinTopBtn
                                             visible: !model.isActive && index > 0
-                                            width: 17
-                                            height: 17
+                                            width: 15
+                                            height: 15
                                             radius: 0
                                             color: pinTopMouse.containsMouse ?
                                                    ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
                                                    ((theme && theme.surface1) ? theme.surface1 : "#13221D")
                                             border.width: 1
                                             border.color: pinTopMouse.containsMouse ?
-                                                          ((theme && theme.focusRing) ? theme.focusRing : "#34D399") :
+                                                          ((theme && theme.focusRing) ? theme.focusRing : "#8BCBB1") :
                                                           ((theme && theme.controlBorder) ? theme.controlBorder : "#38ECF2EE")
 
                                             Text {
@@ -1737,7 +1782,7 @@ Item {
                                                 font.weight: Font.Bold
                                                 renderType: Text.NativeRendering
                                                 color: pinTopMouse.containsMouse ?
-                                                       ((theme && theme.accentText) ? theme.accentText : "#6EE7B7") :
+                                                       ((theme && theme.accentText) ? theme.accentText : "#8BCBB1") :
                                                        ((theme && theme.text2) ? theme.text2 : "#DCE7E1")
                                             }
 
@@ -1755,19 +1800,19 @@ Item {
 
                                         Rectangle {
                                             id: copyQuickBtn
-                                            width: 17
-                                            height: 17
+                                            width: 15
+                                            height: 15
                                             radius: 0
                                             color: rowDelegate.justCopied ?
-                                                   Qt.alpha((theme && theme.goodText) ? theme.goodText : "#34D399", 0.20) :
+                                                   Qt.alpha((theme && theme.goodText) ? theme.goodText : "#8BCBB1", 0.20) :
                                                    (copyQuickMouse.containsMouse ?
                                                        ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
                                                        ((theme && theme.surface1) ? theme.surface1 : "#13221D"))
                                             border.width: 1
                                             border.color: rowDelegate.justCopied ?
-                                                          ((theme && theme.goodText) ? theme.goodText : "#34D399") :
+                                                          ((theme && theme.goodText) ? theme.goodText : "#8BCBB1") :
                                                           (copyQuickMouse.containsMouse ?
-                                                              ((theme && theme.focusRing) ? theme.focusRing : "#34D399") :
+                                                              ((theme && theme.focusRing) ? theme.focusRing : "#8BCBB1") :
                                                               ((theme && theme.controlBorder) ? theme.controlBorder : "#38ECF2EE"))
 
                                             Text {
@@ -1778,9 +1823,9 @@ Item {
                                                 font.weight: Font.Bold
                                                 renderType: Text.NativeRendering
                                                 color: rowDelegate.justCopied ?
-                                                       ((theme && theme.goodText) ? theme.goodText : "#34D399") :
+                                                       ((theme && theme.goodText) ? theme.goodText : "#8BCBB1") :
                                                        (copyQuickMouse.containsMouse ?
-                                                           ((theme && theme.accentText) ? theme.accentText : "#6EE7B7") :
+                                                           ((theme && theme.accentText) ? theme.accentText : "#8BCBB1") :
                                                            ((theme && theme.text2) ? theme.text2 : "#DCE7E1"))
                                             }
 
@@ -1805,7 +1850,7 @@ Item {
                                     anchors.topMargin: 5
                                     anchors.bottomMargin: 5
                                     width: 1
-                                    color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
+                                    color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE")
                                 }
                             }
 
@@ -1840,9 +1885,9 @@ Item {
                                             Layout.preferredWidth: 18
                                             Layout.preferredHeight: 13
                                             radius: 0
-                                            color: (theme && theme.pillBg) ? theme.pillBg : ((theme && theme.mode === "light") ? "#0D0F172A" : "#14ECF2EE")
+                                            color: (theme && theme.pillBg) ? theme.pillBg : ((theme && theme.mode === "light") ? "#0D1C1F1D" : "#14ECF2EE")
                                             border.width: 1
-                                            border.color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
+                                            border.color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE")
                                             Text {
                                                 anchors.centerIn: parent
                                                 text: "5H"
@@ -1860,7 +1905,7 @@ Item {
                                             Layout.preferredHeight: 4
                                             height: 4
                                             radius: 0
-                                            color: (theme && theme.trackBg) ? theme.trackBg : ((theme && theme.mode === "light") ? "#1C0F172A" : "#24ECF2EE")
+                                            color: (theme && theme.trackBg) ? theme.trackBg : ((theme && theme.mode === "light") ? "#1C1C1F1D" : "#24ECF2EE")
 
                                             Rectangle {
                                                 id: g5hFill
@@ -1913,10 +1958,10 @@ Item {
                                             color: (model.gemini38QuotaW < 0.01) ?
                                                    accountListView.getQuotaColor(0) :
                                                    (soon ?
-                                                       ((theme && theme.mode === "light") ? "#047857" : "#34D399") :
+                                                       ((theme && theme.mode === "light") ? "#164A3B" : "#A3D6BF") :
                                                        ((rowDelegate.isUltraRow && !rowDelegate.isRowActive) ?
                                                            ((theme && theme.ultraSubText) ? theme.ultraSubText : ((theme && theme.mode === "light") ? "#57534E" : "#D6C7A9")) :
-                                                           ((theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#475569" : "#A8BEB4"))))
+                                                           ((theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#56615B" : "#A8BEB4"))))
 
                                             MouseArea {
                                                 anchors.fill: parent
@@ -1942,9 +1987,9 @@ Item {
                                             Layout.preferredWidth: 18
                                             Layout.preferredHeight: 13
                                             radius: 0
-                                            color: (theme && theme.pillBg) ? theme.pillBg : ((theme && theme.mode === "light") ? "#0D0F172A" : "#14ECF2EE")
+                                            color: (theme && theme.pillBg) ? theme.pillBg : ((theme && theme.mode === "light") ? "#0D1C1F1D" : "#14ECF2EE")
                                             border.width: 1
-                                            border.color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
+                                            border.color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE")
                                             Text {
                                                 anchors.centerIn: parent
                                                 text: "W"
@@ -1962,7 +2007,7 @@ Item {
                                             Layout.preferredHeight: 4
                                             height: 4
                                             radius: 0
-                                            color: (theme && theme.trackBg) ? theme.trackBg : ((theme && theme.mode === "light") ? "#1C0F172A" : "#24ECF2EE")
+                                            color: (theme && theme.trackBg) ? theme.trackBg : ((theme && theme.mode === "light") ? "#1C1C1F1D" : "#24ECF2EE")
 
                                             Rectangle {
                                                 id: gWFill
@@ -2010,10 +2055,10 @@ Item {
                                             horizontalAlignment: Text.AlignRight
                                             wrapMode: Text.NoWrap
                                             color: soon ?
-                                                   ((theme && theme.mode === "light") ? "#047857" : "#34D399") :
+                                                   ((theme && theme.mode === "light") ? "#164A3B" : "#A3D6BF") :
                                                    ((rowDelegate.isUltraRow && !rowDelegate.isRowActive) ?
                                                        ((theme && theme.ultraSubText) ? theme.ultraSubText : ((theme && theme.mode === "light") ? "#57534E" : "#D6C7A9")) :
-                                                       ((theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#475569" : "#A8BEB4")))
+                                                       ((theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#56615B" : "#A8BEB4")))
 
                                             MouseArea {
                                                 anchors.fill: parent
@@ -2035,7 +2080,7 @@ Item {
                                     anchors.topMargin: 5
                                     anchors.bottomMargin: 5
                                     width: 1
-                                    color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
+                                    color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE")
                                 }
                             }
 
@@ -2057,7 +2102,7 @@ Item {
                                     font.pixelSize: 10
                                     font.weight: Font.Medium
                                     renderType: Text.NativeRendering
-                                    color: (theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#475569" : "#A8BEB4")
+                                    color: (theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#56615B" : "#A8BEB4")
                                 }
 
                                 ColumnLayout {
@@ -2082,9 +2127,9 @@ Item {
                                             Layout.preferredWidth: 18
                                             Layout.preferredHeight: 13
                                             radius: 0
-                                            color: (theme && theme.pillBg) ? theme.pillBg : ((theme && theme.mode === "light") ? "#0D0F172A" : "#14ECF2EE")
+                                            color: (theme && theme.pillBg) ? theme.pillBg : ((theme && theme.mode === "light") ? "#0D1C1F1D" : "#14ECF2EE")
                                             border.width: 1
-                                            border.color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
+                                            border.color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE")
                                             Text {
                                                 anchors.centerIn: parent
                                                 text: "5H"
@@ -2102,7 +2147,7 @@ Item {
                                             Layout.preferredHeight: 4
                                             height: 4
                                             radius: 0
-                                            color: (theme && theme.trackBg) ? theme.trackBg : ((theme && theme.mode === "light") ? "#1C0F172A" : "#24ECF2EE")
+                                            color: (theme && theme.trackBg) ? theme.trackBg : ((theme && theme.mode === "light") ? "#1C1C1F1D" : "#24ECF2EE")
 
                                             Rectangle {
                                                 id: c5hFill
@@ -2155,10 +2200,10 @@ Item {
                                             color: (model.claudeQuotaW < 0.01) ?
                                                    accountListView.getQuotaColor(0) :
                                                    (soon ?
-                                                       ((theme && theme.mode === "light") ? "#047857" : "#34D399") :
+                                                       ((theme && theme.mode === "light") ? "#164A3B" : "#A3D6BF") :
                                                        ((rowDelegate.isUltraRow && !rowDelegate.isRowActive) ?
                                                            ((theme && theme.ultraSubText) ? theme.ultraSubText : ((theme && theme.mode === "light") ? "#57534E" : "#D6C7A9")) :
-                                                           ((theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#475569" : "#A8BEB4"))))
+                                                           ((theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#56615B" : "#A8BEB4"))))
 
                                             MouseArea {
                                                 anchors.fill: parent
@@ -2184,9 +2229,9 @@ Item {
                                             Layout.preferredWidth: 18
                                             Layout.preferredHeight: 13
                                             radius: 0
-                                            color: (theme && theme.pillBg) ? theme.pillBg : ((theme && theme.mode === "light") ? "#0D0F172A" : "#14ECF2EE")
+                                            color: (theme && theme.pillBg) ? theme.pillBg : ((theme && theme.mode === "light") ? "#0D1C1F1D" : "#14ECF2EE")
                                             border.width: 1
-                                            border.color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
+                                            border.color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE")
                                             Text {
                                                 anchors.centerIn: parent
                                                 text: "W"
@@ -2204,7 +2249,7 @@ Item {
                                             Layout.preferredHeight: 4
                                             height: 4
                                             radius: 0
-                                            color: (theme && theme.trackBg) ? theme.trackBg : ((theme && theme.mode === "light") ? "#1C0F172A" : "#24ECF2EE")
+                                            color: (theme && theme.trackBg) ? theme.trackBg : ((theme && theme.mode === "light") ? "#1C1C1F1D" : "#24ECF2EE")
 
                                             Rectangle {
                                                 id: cWFill
@@ -2252,10 +2297,10 @@ Item {
                                             horizontalAlignment: Text.AlignRight
                                             wrapMode: Text.NoWrap
                                             color: soon ?
-                                                   ((theme && theme.mode === "light") ? "#047857" : "#34D399") :
+                                                   ((theme && theme.mode === "light") ? "#164A3B" : "#A3D6BF") :
                                                    ((rowDelegate.isUltraRow && !rowDelegate.isRowActive) ?
                                                        ((theme && theme.ultraSubText) ? theme.ultraSubText : ((theme && theme.mode === "light") ? "#57534E" : "#D6C7A9")) :
-                                                       ((theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#475569" : "#A8BEB4")))
+                                                       ((theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#56615B" : "#A8BEB4")))
 
                                             MouseArea {
                                                 anchors.fill: parent
@@ -2277,7 +2322,7 @@ Item {
                                     anchors.topMargin: 5
                                     anchors.bottomMargin: 5
                                     width: 1
-                                    color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
+                                    color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE")
                                 }
                             }
 
@@ -2297,9 +2342,9 @@ Item {
                                     width: 44
                                     height: 22
                                     radius: 0
-                                    color: (theme && theme.mode === "light") ? "#047857" : "#6EE7B7"
+                                    color: (theme && theme.mode === "light") ? "#1B4D3E" : "#225D4A"
                                     border.width: 1
-                                    border.color: (theme && theme.mode === "light") ? "#047857" : "#6EE7B7"
+                                    border.color: (theme && theme.mode === "light") ? "#1B4D3E" : "#4A8770"
 
                                     Text {
                                         anchors.centerIn: parent
@@ -2308,7 +2353,7 @@ Item {
                                         font.pixelSize: 10
                                         font.weight: Font.Bold
                                         renderType: Text.NativeRendering
-                                        color: (theme && theme.mode === "light") ? "#FFFFFF" : "#0B1F17"
+                                        color: (theme && theme.mode === "light") ? "#FFFFFF" : "#ECF5F0"
                                     }
 
                                     MouseArea {
@@ -2368,10 +2413,10 @@ Item {
                                     height: 22
                                     radius: 0
                                     color: (theme && theme.mode === "light") ?
-                                           (btnUnblockMouse.containsMouse ? "#9F1239" : "#BE123C") :
-                                           (btnUnblockMouse.containsMouse ? "#6B1D28" : "#4C161D")
+                                           (btnUnblockMouse.containsMouse ? "#7F1927" : "#9E2133") :
+                                           (btnUnblockMouse.containsMouse ? "#4D1D24" : "#36161B")
                                     border.width: 1
-                                    border.color: "#BE123C"
+                                    border.color: (theme && theme.mode === "light") ? "#7F1927" : "#9E2A3B"
 
                                     Text {
                                         anchors.centerIn: parent
@@ -2407,12 +2452,12 @@ Item {
                                     height: 22
                                     radius: 0
                                     color: btnSwitchMouse.containsMouse ?
-                                           ((theme && theme.surface3) ? theme.surface3 : ((theme && theme.mode === "light") ? "#F1F5F9" : "#1C2E27")) :
+                                           ((theme && theme.surface3) ? theme.surface3 : ((theme && theme.mode === "light") ? "#F2F0E8" : "#1C2E27")) :
                                            ((theme && theme.mode === "light") ? "#FFFFFF" : "#1A2923")
                                     border.width: 1
                                     border.color: btnSwitchMouse.containsMouse ?
-                                                  ((theme && theme.focusRing) ? theme.focusRing : "#34D399") :
-                                                  ((theme && theme.controlBorder) ? theme.controlBorder : ((theme && theme.mode === "light") ? "#380F172A" : "#38ECF2EE"))
+                                                  ((theme && theme.focusRing) ? theme.focusRing : "#8BCBB1") :
+                                                  ((theme && theme.controlBorder) ? theme.controlBorder : ((theme && theme.mode === "light") ? "#381C1F1D" : "#38ECF2EE"))
 
                                     Text {
                                         anchors.centerIn: parent
@@ -2421,7 +2466,7 @@ Item {
                                         font.pixelSize: 10
                                         font.weight: Font.DemiBold
                                         renderType: Text.NativeRendering
-                                        color: (theme && theme.mode === "light") ? "#1E293B" : "#E2ECE7"
+                                        color: (theme && theme.mode === "light") ? "#262B28" : "#E2ECE7"
                                     }
 
                                     MouseArea {
@@ -2456,7 +2501,7 @@ Item {
             radius: 0
             color: (theme && theme.surface1) ? theme.surface1 : ((theme && theme.mode === "light") ? "#FFFFFF" : "#13221D")
             border.width: 1
-            border.color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
+            border.color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE")
 
             RowLayout {
                 anchors.fill: parent
@@ -2506,9 +2551,9 @@ Item {
                                 height: 15
                                 implicitWidth: keycapText.implicitWidth + 6
                                 radius: 0
-                                color: (theme && theme.surface2) ? theme.surface2 : ((theme && theme.mode === "light") ? "#F8FAFC" : "#15231E")
+                                color: (theme && theme.surface2) ? theme.surface2 : ((theme && theme.mode === "light") ? "#F7F6F1" : "#15231E")
                                 border.width: 1
-                                border.color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
+                                border.color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE")
 
                                 Text {
                                     id: keycapText
@@ -2654,7 +2699,7 @@ Item {
             radius: 0
             color: (theme && theme.surface1) ? theme.surface1 : ((theme && theme.mode === "light") ? "#FFFFFF" : "#162620")
             border.width: 1
-            border.color: (theme && theme.controlBorder) ? theme.controlBorder : ((theme && theme.mode === "light") ? "#380F172A" : "#38ECF2EE")
+            border.color: (theme && theme.controlBorder) ? theme.controlBorder : ((theme && theme.mode === "light") ? "#381C1F1D" : "#38ECF2EE")
         }
 
         delegate: MenuItem {
@@ -2669,13 +2714,13 @@ Item {
                 renderType: Text.NativeRendering
                 verticalAlignment: Text.AlignVCenter
                 color: ctxItem.highlighted ?
-                       ((theme && theme.accentText) ? theme.accentText : "#6EE7B7") :
+                       ((theme && theme.accentText) ? theme.accentText : "#8BCBB1") :
                        ((theme && theme.text1) ? theme.text1 : "#ECF2EE")
             }
             background: Rectangle {
                 radius: 0
                 color: ctxItem.highlighted ?
-                       ((theme && theme.surface3) ? theme.surface3 : ((theme && theme.mode === "light") ? "#F1F5F9" : "#1C2E27")) :
+                       ((theme && theme.surface3) ? theme.surface3 : ((theme && theme.mode === "light") ? "#F2F0E8" : "#1C2E27")) :
                        "transparent"
             }
         }
@@ -2816,7 +2861,7 @@ Item {
         z: 999
         color: (theme && theme.surface1) ? theme.surface1 : ((theme && theme.mode === "light") ? "#FFFFFF" : "#162620")
         border.width: 1
-        border.color: (theme && theme.focusRing) ? theme.focusRing : "#34D399"
+        border.color: (theme && theme.focusRing) ? theme.focusRing : "#8BCBB1"
 
         RowLayout {
             id: dragGhostRow
@@ -2827,7 +2872,7 @@ Item {
                 text: "⠿"
                 font.family: theme.monoFont
                 font.pixelSize: 12
-                color: (theme && theme.focusRing) ? theme.focusRing : "#34D399"
+                color: (theme && theme.focusRing) ? theme.focusRing : "#8BCBB1"
             }
 
             Text {
@@ -2903,7 +2948,7 @@ Item {
             Rectangle {
                 Layout.fillWidth: true
                 height: 1
-                color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A0F172A" : "#1AECF2EE")
+                color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE")
                 radius: 0
             }
 
