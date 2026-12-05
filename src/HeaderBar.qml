@@ -9,6 +9,7 @@ Rectangle {
     id: headerBarRoot
     height: 40
     radius: 0
+    clip: true
     border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1aE6F0EA"
     border.width: 1
     color: (theme && theme.surfaceTop && theme.surfaceTop.charAt(0) === '#') ? theme.surfaceTop :
@@ -77,7 +78,7 @@ Rectangle {
         spacing: 4
 
         // =====================================================================
-        // LEFT GROUP: Logo + Title + Sync Pulse Version Badge
+        // LEFT GROUP: Logo + Title (Version moved to Settings; clean 560px bar)
         // =====================================================================
 
         // 1. Omarchy Monochrome Silhouette Logo
@@ -105,6 +106,7 @@ Rectangle {
         // 2. Application Title
         Text {
             id: titleLabel
+            objectName: "titleLabel"
             text: qsTr("Antigravity Hub")
             font.family: theme.uiFont
             font.weight: Font.DemiBold
@@ -112,55 +114,6 @@ Rectangle {
             renderType: Text.NativeRendering
             color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
             Layout.alignment: Qt.AlignVCenter
-        }
-
-        // 3. Semantic Version Tag with Live Sync Pulse Dot
-        Rectangle {
-            id: versionBadge
-            objectName: "versionBadge"
-            height: 20
-            implicitWidth: verRow.implicitWidth + 10
-            radius: 0
-            color: (theme && theme.pillBg && theme.pillBg.charAt(0) === '#') ? theme.pillBg : ((theme && theme.surface2) ? theme.surface2 : "#162922")
-            border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1aE6F0EA"
-            border.width: 1
-            Layout.alignment: Qt.AlignVCenter
-
-            RowLayout {
-                id: verRow
-                anchors.centerIn: parent
-                spacing: 4
-
-                Rectangle {
-                    id: syncDot
-                    width: 5
-                    height: 5
-                    radius: 0
-                    Layout.alignment: Qt.AlignVCenter
-                    color: (backend && !backend.isDaemonActive) ?
-                           ((theme && theme.danger) ? theme.danger : "#D88D91") :
-                           ((theme && theme.good) ? theme.good : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1"))
-
-                    SequentialAnimation on opacity {
-                        running: Boolean(backend && backend.busy)
-                        loops: Animation.Infinite
-                        NumberAnimation { from: 1.0; to: 0.25; duration: 600; easing.type: Easing.InOutSine }
-                        NumberAnimation { from: 0.25; to: 1.0; duration: 600; easing.type: Easing.InOutSine }
-                        onRunningChanged: {
-                            if (!running) syncDot.opacity = 1.0;
-                        }
-                    }
-                }
-
-                Text {
-                    id: verText
-                    text: qsTr("v%1").arg(Qt.application.version || "5.4.0")
-                    font.family: theme.monoFont
-                    font.pixelSize: 10
-                    renderType: Text.NativeRendering
-                    color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
-                }
-            }
         }
 
         // Generous Elastic Spacer pushing action controls to the right
@@ -172,50 +125,6 @@ Rectangle {
         // =====================================================================
         // RIGHT GROUP: Compact Fixed-Width Non-Jittering Action Controls
         // =====================================================================
-
-        // 0. Manual Protection Lock Pill (visible only when active)
-        Rectangle {
-            id: manualLockPill
-            visible: Boolean(backend && backend.isManualLocked)
-            height: 26
-            implicitWidth: lockPillText.implicitWidth + 8
-            radius: 0
-            Layout.alignment: Qt.AlignVCenter
-            activeFocusOnTab: true
-            color: Qt.alpha((theme && theme.mode === "light") ? "#B45309" : "#DBBC7F", 0.16)
-            border.color: manualLockPill.activeFocus ?
-                          ((theme && theme.focusRing) ? theme.focusRing : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")) :
-                          ((theme && theme.mode === "light") ? "#B45309" : "#DBBC7F")
-            border.width: 1
-
-            Keys.onReturnPressed: if (backend) backend.unlockManualOverride()
-            Keys.onSpacePressed: if (backend) backend.unlockManualOverride()
-
-            Text {
-                id: lockPillText
-                anchors.centerIn: parent
-                text: {
-                    var mins = (backend && backend.manualLockRemaining > 0) ? Math.ceil(backend.manualLockRemaining / 60) : 1;
-                    return qsTr("🔒 %1m").arg(mins);
-                }
-                font.family: theme.monoFont
-                font.pixelSize: 10
-                font.weight: Font.DemiBold
-                renderType: Text.NativeRendering
-                color: (theme && theme.mode === "light") ? "#B45309" : "#FBBF24"
-            }
-
-            MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                hoverEnabled: true
-                ToolTip.visible: containsMouse
-                ToolTip.text: qsTr("Unlock Protection")
-                onClicked: {
-                    if (backend) backend.unlockManualOverride();
-                }
-            }
-        }
 
         // 1. Add Account Capsule (52px)
         Rectangle {
@@ -553,8 +462,9 @@ Rectangle {
             indicator: Text {
                 x: rotationCombo.width - width - 6
                 y: rotationCombo.topPadding + (rotationCombo.availableHeight - height) / 2
-                text: "▼"
-                font.pixelSize: 8
+                text: "▾"
+                font.pixelSize: 10
+                renderType: Text.NativeRendering
                 color: {
                     if (rotationCombo.currentMode === "ultra_only") return (theme && theme.mode === "light") ? "#714B0C" : "#EED284";
                     if (rotationCombo.currentMode === "pro_only") return (theme && theme.mode === "light") ? "#1B4D3E" : "#95C4AF";
@@ -569,12 +479,29 @@ Rectangle {
                 radius: 0
                 border.width: 1
                 color: {
-                    if (rotationCombo.hovered) return (theme && theme.surface3) ? theme.surface3 : "#162922";
-                    if (rotationCombo.currentMode === "ultra_only") return (theme && theme.mode === "light") ? "#F7ECC6" : Qt.alpha("#C29534", 0.22);
-                    if (rotationCombo.currentMode === "pro_only") return (theme && theme.mode === "light") ? "#E8F0EC" : Qt.alpha("#4E947A", 0.16);
-                    if (rotationCombo.currentMode === "opus_55") return (theme && theme.mode === "light") ? "#F7EBE6" : Qt.alpha("#C97B63", 0.16);
-                    if (rotationCombo.currentMode === "free_only") return (theme && theme.mode === "light") ? "#EEEEEA" : Qt.alpha("#AEB5AA", 0.14);
-                    return (theme && theme.surface2) ? theme.surface2 : "#0F1D18";
+                    if (rotationCombo.currentMode === "ultra_only") {
+                        return rotationCombo.hovered ?
+                               ((theme && theme.mode === "light") ? "#EFE0AC" : Qt.alpha("#C29534", 0.30)) :
+                               ((theme && theme.mode === "light") ? "#F7ECC6" : Qt.alpha("#C29534", 0.20));
+                    }
+                    if (rotationCombo.currentMode === "pro_only") {
+                        return rotationCombo.hovered ?
+                               ((theme && theme.mode === "light") ? "#DCE8E2" : Qt.alpha("#4E947A", 0.24)) :
+                               ((theme && theme.mode === "light") ? "#E8F0EC" : Qt.alpha("#4E947A", 0.16));
+                    }
+                    if (rotationCombo.currentMode === "opus_55") {
+                        return rotationCombo.hovered ?
+                               ((theme && theme.mode === "light") ? "#EEDDD6" : Qt.alpha("#C97B63", 0.24)) :
+                               ((theme && theme.mode === "light") ? "#F7EBE6" : Qt.alpha("#C97B63", 0.16));
+                    }
+                    if (rotationCombo.currentMode === "free_only") {
+                        return rotationCombo.hovered ?
+                               ((theme && theme.mode === "light") ? "#E4E4DE" : Qt.alpha("#AEB5AA", 0.22)) :
+                               ((theme && theme.mode === "light") ? "#EEEEEA" : Qt.alpha("#AEB5AA", 0.14));
+                    }
+                    return rotationCombo.hovered ?
+                           ((theme && theme.surface3) ? theme.surface3 : "#162922") :
+                           ((theme && theme.surface2) ? theme.surface2 : "#0F1D18");
                 }
                 border.color: {
                     if (rotationCombo.activeFocus) return (theme && theme.focusRing) ? theme.focusRing : "#72B499";
@@ -587,33 +514,54 @@ Rectangle {
                 }
             }
 
-            contentItem: Text {
-                leftPadding: 6
-                rightPadding: 16
-                text: rotationCombo.displayText
-                font.family: theme.uiFont
-                font.pixelSize: 11
-                font.weight: Font.DemiBold
-                renderType: Text.NativeRendering
-                verticalAlignment: Text.AlignVCenter
-                elide: Text.ElideRight
-                color: {
-                    if (rotationCombo.currentMode === "gemini") {
-                        return (theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#ECF2EE");
+            contentItem: RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 7
+                anchors.rightMargin: 16
+                spacing: 5
+
+                Rectangle {
+                    width: 5
+                    height: 5
+                    radius: 0
+                    Layout.alignment: Qt.AlignVCenter
+                    color: {
+                        if (rotationCombo.currentMode === "ultra_only") return (theme && theme.mode === "light") ? "#B8841E" : "#EED284";
+                        if (rotationCombo.currentMode === "pro_only") return (theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1";
+                        if (rotationCombo.currentMode === "opus_55") return (theme && theme.mode === "light") ? "#9A4230" : "#E0A38D";
+                        if (rotationCombo.currentMode === "free_only") return (theme && theme.mode === "light") ? "#565B54" : "#AEB5AA";
+                        if (rotationCombo.currentMode === "gemini") return (theme && theme.accent) ? theme.accent : "#72B499";
+                        return (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#8E9F96";
                     }
-                    if (rotationCombo.currentMode === "ultra_only") {
-                        return (theme && theme.mode === "light") ? "#714B0C" : "#EED284";
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    text: rotationCombo.displayText
+                    font.family: theme.uiFont
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                    renderType: Text.NativeRendering
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    color: {
+                        if (rotationCombo.currentMode === "gemini") {
+                            return (theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#ECF2EE");
+                        }
+                        if (rotationCombo.currentMode === "ultra_only") {
+                            return (theme && theme.mode === "light") ? "#714B0C" : "#EED284";
+                        }
+                        if (rotationCombo.currentMode === "pro_only") {
+                            return (theme && theme.mode === "light") ? "#1B4D3E" : "#95C4AF";
+                        }
+                        if (rotationCombo.currentMode === "opus_55") {
+                            return (theme && theme.mode === "light") ? "#8C3B2B" : "#E0A38D";
+                        }
+                        if (rotationCombo.currentMode === "free_only") {
+                            return (theme && theme.mode === "light") ? "#525750" : "#B5BCB1";
+                        }
+                        return (theme && theme.text1) ? theme.text1 : "#ECF2EE";
                     }
-                    if (rotationCombo.currentMode === "pro_only") {
-                        return (theme && theme.mode === "light") ? "#1B4D3E" : "#95C4AF";
-                    }
-                    if (rotationCombo.currentMode === "opus_55") {
-                        return (theme && theme.mode === "light") ? "#8C3B2B" : "#E0A38D";
-                    }
-                    if (rotationCombo.currentMode === "free_only") {
-                        return (theme && theme.mode === "light") ? "#525750" : "#B5BCB1";
-                    }
-                    return (theme && theme.text1) ? theme.text1 : "#ECF2EE";
                 }
             }
 

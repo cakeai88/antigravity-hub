@@ -1426,8 +1426,17 @@ void AntigravityHubTests::accountListViewVisualDenoisingInvariants() {
     const QString headerContent = QString::fromUtf8(headerFile.readAll());
     headerFile.close();
 
-    QVERIFY2(headerContent.contains(QStringLiteral("id: syncDot")),
-             "v5.0.0 HeaderBar.qml missing syncDot live telemetry indicator");
+    QVERIFY2(!headerContent.contains(QStringLiteral("id: versionBadge")),
+             "v5.4.3 VIOLATION: versionBadge must be removed from HeaderBar.qml");
+    QVERIFY2(!headerContent.contains(QStringLiteral("id: manualLockPill")),
+             "v5.4.3 VIOLATION: manualLockPill must be removed from HeaderBar.qml");
+    QFile settingsDlgFile(QStringLiteral(":/SettingsDialog.qml"));
+    QVERIFY(settingsDlgFile.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QString settingsDlgContent = QString::fromUtf8(settingsDlgFile.readAll());
+    settingsDlgFile.close();
+    QVERIFY2(settingsDlgContent.contains(QStringLiteral("id: settingsSyncDot")) &&
+             settingsDlgContent.contains(QStringLiteral("id: settingsVersionBadge")),
+             "v5.4.3 SettingsDialog.qml must display version badge with live sync dot");
     QVERIFY2(!headerContent.contains(QStringLiteral("#EF4444")),
              "MANDATORY COLOR VIOLATION: Pure red '#EF4444' found in HeaderBar.qml");
     QVERIFY2(!headerContent.contains(QStringLiteral("name: \"gear\"")),
@@ -1566,11 +1575,14 @@ void AntigravityHubTests::v250WindowGeometryLockInvariants() {
     QVERIFY2(listViewObj != nullptr, "accountListView item not found in Main.qml");
     QVERIFY2(listViewObj->height() >= 14 * 38, qPrintable(QStringLiteral("listViewObj height too small for 14 rows: %1").arg(listViewObj->height())));
 
-    // HeaderBar Add Account capsule must stay visible, labeled "+ Add" (zh-CN: "+ 添加"), and fit inside 640px without overlap
+    // HeaderBar Add Account capsule must stay visible, labeled "+ Add" (zh-CN: "+ 添加"), and fit inside 560px without overlap;
+    // v5.4.3: versionBadge & manualLockPill removed from HeaderBar (version displayed inside SettingsDialog instead)
     auto *addCapsule = rootObj->findChild<QQuickItem*>(QStringLiteral("addAccountCapsule"));
     auto *addLabel = rootObj->findChild<QObject*>(QStringLiteral("addAccountLabel"));
-    auto *verBadge = rootObj->findChild<QQuickItem*>(QStringLiteral("versionBadge"));
+    auto *titleLbl = rootObj->findChild<QQuickItem*>(QStringLiteral("titleLabel"));
     auto *rotCombo = rootObj->findChild<QQuickItem*>(QStringLiteral("rotationCombo"));
+    auto *oldVerBadge = rootObj->findChild<QQuickItem*>(QStringLiteral("versionBadge"));
+    auto *settingsVerBadge = rootObj->findChild<QObject*>(QStringLiteral("settingsVersionBadge"));
     QVERIFY2(addCapsule != nullptr && addCapsule->isVisible(), "addAccountCapsule must be present and visible in HeaderBar");
     QVERIFY2(addLabel != nullptr, "addAccountLabel not found in HeaderBar");
     QVERIFY2(addLabel->property("text").toString() == QStringLiteral("+ Add") ||
@@ -1578,11 +1590,14 @@ void AntigravityHubTests::v250WindowGeometryLockInvariants() {
              addLabel->property("text").toString() == QStringLiteral("Add") ||
              addLabel->property("text").toString() == QStringLiteral("添加"),
              qPrintable(QStringLiteral("Unexpected addAccountLabel text: ") + addLabel->property("text").toString()));
-    QVERIFY2(verBadge != nullptr && rotCombo != nullptr, "versionBadge/rotationCombo not found in HeaderBar");
-    const qreal verRight = verBadge->mapToScene(QPointF(verBadge->width(), 0)).x();
+    QVERIFY2(titleLbl != nullptr && rotCombo != nullptr, "titleLabel/rotationCombo not found in HeaderBar");
+    QVERIFY2(oldVerBadge == nullptr, "v5.4.3: versionBadge must be removed from HeaderBar");
+    QVERIFY2(settingsVerBadge != nullptr, "v5.4.3: settingsVersionBadge must be displayed inside SettingsDialog");
+    QVERIFY2(!headerContent.contains(QStringLiteral("manualLockPill")), "v5.4.3: manualLockPill must be removed from HeaderBar");
+    const qreal titleRight = titleLbl->mapToScene(QPointF(titleLbl->width(), 0)).x();
     const qreal addLeft = addCapsule->mapToScene(QPointF(0, 0)).x();
     const qreal rotRight = rotCombo->mapToScene(QPointF(rotCombo->width(), 0)).x();
-    QVERIFY2(addLeft > verRight, qPrintable(QStringLiteral("addAccountCapsule overlaps versionBadge: %1 <= %2").arg(addLeft).arg(verRight)));
+    QVERIFY2(addLeft > titleRight, qPrintable(QStringLiteral("addAccountCapsule overlaps titleLabel: %1 <= %2").arg(addLeft).arg(titleRight)));
     QVERIFY2(rotRight <= 560.0, qPrintable(QStringLiteral("rotationCombo clips right edge at 560px: %1").arg(rotRight)));
 
     QFile zhFile(QStringLiteral(":/i18n/zh-CN.json"));

@@ -36,7 +36,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "5.4.2"
+__version__ = "5.4.3"
 __canonical_version_tag__ = "20261203-v4.6.1-MACOS_KEYCHAIN_AND_UNBLOCK_FIX"
 __last_updated__ = "2026-12-03 11:10:00"
 __canonical_doctrine__ = "Antigravity Hub v4.6.1：对齐 Antigravity 2.37+ macOS Keychain 全字段结构体、修复一键解封 Token 续签/401 死循环与跨平台风控状态融合"
@@ -4147,17 +4147,8 @@ def render_active_pill_html(
 
 
 def render_manual_lock_pill_html(active_email: str, oob: bool = False) -> str:
-    oob_attr = ' hx-swap-oob="true"' if oob else ""
-    lock_info = get_manual_override_lock()
-    now_ts = time.time()
-    if lock_info and lock_info.get("manual_account") == active_email and lock_info.get("locked_until", 0) > now_ts:
-        rem_min = max(1, int(lock_info.get("locked_until", 0) - now_ts) // 60)
-        return (
-            f'<button id="manual-lock-pill" type="button" class="lock-pill"{oob_attr} '
-            f'onclick="clearManualLock()" title="人工保护锁定中 (剩余 {rem_min} 分钟，点击解除)">'
-            f'🔒 {rem_min}m ✕</button>'
-        )
-    return f'<button id="manual-lock-pill" type="button" class="lock-pill"{oob_attr} hidden></button>'
+    """v5.4.3 已移除顶栏人工保护锁胶囊，保留空实现兼容既有调用"""
+    return ""
 
 
 def _format_live_5h_reset_str(raw_iso: str, now_ts: int) -> str:
@@ -4477,10 +4468,8 @@ def render_dashboard_html() -> str:
                     </svg>
                 </a>
                 <span class="brand-title">Antigravity Hub</span>
-                {version_marker_html}
             </div>
             <div class="top-right">
-                {manual_lock_pill_html}
                 <button type="button" id="btn-add-account" class="btn-hdr btn-hdr-primary" onclick="openImportModal()" title="添加或导入账号">+ 添加</button>
                 <button type="button" id="btn-refresh-all" class="btn-hdr" onclick="triggerFullRefresh(this)" title="手动刷新全池配额 (快捷键: R)">
                     <svg class="icon-refresh" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
@@ -4624,7 +4613,10 @@ def render_dashboard_html() -> str:
     <div id="settings-modal" class="modal-backdrop" hidden>
         <div class="modal-box modal-settings">
             <div class="modal-header">
-                <span>控制台设置</span>
+                <div class="modal-title-group">
+                    <span>控制台设置</span>
+                    {version_marker_html}
+                </div>
                 <button type="button" class="modal-close" onclick="closeSettingsModal()">✕</button>
             </div>
             <div class="modal-body settings-body">

@@ -14,7 +14,7 @@ Dialog {
     dim: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     anchors.centerIn: Overlay.overlay
-    width: Math.min(460, (Overlay.overlay ? Overlay.overlay.width : 640) - 32)
+    width: Math.min(460, (Overlay.overlay ? Overlay.overlay.width : 560) - 32)
     height: Math.min(implicitHeight, (Overlay.overlay ? Overlay.overlay.height : 496) - 40)
     padding: 0
     topPadding: 0
@@ -274,14 +274,64 @@ Dialog {
                 anchors.fill: parent
                 anchors.leftMargin: 18
                 anchors.rightMargin: 14
+                spacing: 8
 
                 Text {
                     text: qsTr("Preferences")
                     font.pixelSize: 15
                     font.weight: Font.DemiBold
                     color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
-                    Layout.fillWidth: true
                 }
+
+                Rectangle {
+                    id: settingsVersionBadge
+                    objectName: "settingsVersionBadge"
+                    height: 20
+                    implicitWidth: settingsVerRow.implicitWidth + 10
+                    radius: 0
+                    color: (theme && theme.pillBg && theme.pillBg.charAt(0) === '#') ? theme.pillBg : ((theme && theme.surface2) ? theme.surface2 : "#162922")
+                    border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
+                    border.width: 1
+                    Layout.alignment: Qt.AlignVCenter
+
+                    RowLayout {
+                        id: settingsVerRow
+                        anchors.centerIn: parent
+                        spacing: 4
+
+                        Rectangle {
+                            id: settingsSyncDot
+                            width: 5
+                            height: 5
+                            radius: 0
+                            Layout.alignment: Qt.AlignVCenter
+                            color: (backend && !backend.isDaemonActive) ?
+                                   ((theme && theme.danger) ? theme.danger : "#D88D91") :
+                                   ((theme && theme.good) ? theme.good : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1"))
+
+                            SequentialAnimation on opacity {
+                                running: Boolean(backend && backend.busy)
+                                loops: Animation.Infinite
+                                NumberAnimation { from: 1.0; to: 0.25; duration: 600; easing.type: Easing.InOutSine }
+                                NumberAnimation { from: 0.25; to: 1.0; duration: 600; easing.type: Easing.InOutSine }
+                                onRunningChanged: {
+                                    if (!running) settingsSyncDot.opacity = 1.0;
+                                }
+                            }
+                        }
+
+                        Text {
+                            id: settingsVerText
+                            text: qsTr("v%1").arg(Qt.application.version || "5.4.3")
+                            font.family: theme.monoFont
+                            font.pixelSize: 10
+                            renderType: Text.NativeRendering
+                            color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
+                        }
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
 
                 Button {
                     Layout.preferredWidth: 28
