@@ -1919,7 +1919,8 @@
             if (thrSel && cfg.gemini_threshold !== undefined) {
                 const rawVal = Number(cfg.gemini_threshold);
                 if (thrSel.tagName === 'INPUT') {
-                    thrSel.value = String(rawVal);
+                    const pctVal = Number.isFinite(rawVal) ? (rawVal <= 1 ? Math.round(rawVal * 100) : Math.round(rawVal)) : 0;
+                    thrSel.value = String(Math.max(0, Math.min(50, pctVal)));
                 } else {
                     const matchOpt = Array.from(thrSel.options).find(o => Number(o.value) === rawVal);
                     if (matchOpt) thrSel.value = matchOpt.value;
@@ -1929,7 +1930,8 @@
             if (cThrSel && cfg.claude_threshold !== undefined) {
                 const rawC = Number(cfg.claude_threshold);
                 if (cThrSel.tagName === 'INPUT') {
-                    cThrSel.value = String(rawC);
+                    const pctC = Number.isFinite(rawC) ? (rawC <= 1 ? Math.round(rawC * 100) : Math.round(rawC)) : 0;
+                    cThrSel.value = String(Math.max(0, Math.min(50, pctC)));
                 } else {
                     const matchOpt = Array.from(cThrSel.options).find(o => Number(o.value) === rawC);
                     if (matchOpt) cThrSel.value = matchOpt.value;
@@ -1950,10 +1952,16 @@
 
     async function saveSettings() {
         const rotMode = document.getElementById('cfg-rot-mode') ? document.getElementById('cfg-rot-mode').value : 'gemini';
-        const gRaw = parseFloat(document.getElementById('cfg-gemini-threshold') ? document.getElementById('cfg-gemini-threshold').value : '0');
-        const gThreshold = Number.isFinite(gRaw) && gRaw >= 0 ? gRaw : 0;
-        const cRaw = parseFloat(document.getElementById('cfg-claude-threshold') ? document.getElementById('cfg-claude-threshold').value : '0');
-        const cThreshold = Number.isFinite(cRaw) && cRaw >= 0 ? cRaw : 0;
+        const gEl = document.getElementById('cfg-gemini-threshold');
+        const gRaw = parseFloat(gEl ? gEl.value : '0');
+        const gThreshold = (Number.isFinite(gRaw) && gRaw > 0)
+            ? (gEl && gEl.tagName === 'INPUT' ? Number((Math.min(50, gRaw) / 100).toFixed(4)) : gRaw)
+            : 0;
+        const cEl = document.getElementById('cfg-claude-threshold');
+        const cRaw = parseFloat(cEl ? cEl.value : '0');
+        const cThreshold = (Number.isFinite(cRaw) && cRaw > 0)
+            ? (cEl && cEl.tagName === 'INPUT' ? Number((Math.min(50, cRaw) / 100).toFixed(4)) : cRaw)
+            : 0;
         const defaultSort = document.getElementById('cfg-default-sort') ? document.getElementById('cfg-default-sort').value : 'default';
         const hourlyWarmup = document.getElementById('cfg-hourly-warmup') ? document.getElementById('cfg-hourly-warmup').checked : true;
         const warmupModel = document.getElementById('cfg-warmup-model') ? document.getElementById('cfg-warmup-model').value : 'dual';

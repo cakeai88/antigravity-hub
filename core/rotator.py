@@ -301,6 +301,8 @@ class AntigravityQuotaRotator:
         self.exhausted_cooldown_map: Dict[str, float] = {}
         self.last_full_refresh_ts: float = 0.0
         self.log_watcher = PassiveLog429Watcher()
+        self._last_seen_bucket: Dict[Tuple[str, str], Tuple[float, float]] = {}
+        self._cliff_zero_streak: Dict[Tuple[str, str], int] = {}
 
     def _load_runtime_settings(self) -> Tuple[str, float, str]:
         """读取轮换模式 (gemini | ultra_only | paid_pro | opus_55 | all_pro | free_only | off)、对应桶告急阈值与自动选号策略"""
@@ -769,6 +771,12 @@ class AntigravityQuotaRotator:
         else:
             is_depleted = is_truly_exhausted or (check_5h < depletion_thresh)
 
+        bkt_track_key = (active_email, "claude" if is_opus_55_mode else "gemini")
+        prev_seen = self._last_seen_bucket.get(bkt_track_key)
+        if not is_depleted:
+            self._last_seen_bucket[bkt_track_key] = (check_5h, check_wk)
+            self._cliff_zero_streak.pop(bkt_track_key, None)
+
         tier_mismatch_ultra_only = (rot_mode == "ultra_only" and not is_ultra_account(active_acc))
         tier_mismatch_free_only = (rot_mode == "free_only" and is_pro_account(active_acc))
         tier_mismatch_pro_only = (rot_mode in ("pro_only", "opus_55") and not is_pro_account(active_acc))
@@ -780,6 +788,31 @@ class AntigravityQuotaRotator:
             and not tier_mismatch_pro_only
         ):
             return False
+
+        # 2.5 单帧断崖归零防抖：若上一轮采样周额度 >= 5% 却单帧骤降至 0%（或 5H >= 15% 骤降至 0%），
+        #     必须连续 2 轮独立采样均确认归零才允许热切，防止本地 language_server 瞬时毛刺误杀会话
+        if (
+            is_depleted
+            and not active_acc.get("validation_blocked")
+            and not tier_mismatch_ultra_only
+            and not tier_mismatch_free_only
+            and not tier_mismatch_pro_only
+            and prev_seen is not None
+        ):
+            prev_5h, prev_wk = prev_seen
+            is_wk_cliff = (prev_wk >= 0.05 and check_wk <= EXHAUSTED_EPS)
+            is_5h_cliff = (check_wk > EXHAUSTED_EPS and prev_5h >= 0.15 and check_5h <= EXHAUSTED_EPS)
+            if is_wk_cliff or is_5h_cliff:
+                streak = int(self._cliff_zero_streak.get(bkt_track_key, 0)) + 1
+                self._cliff_zero_streak[bkt_track_key] = streak
+                if streak < 2:
+                    logger.warning(
+                        f"🛡️ [断崖假零防抖拦截] 账号 {active_email} ({bucket_label}) 单帧由 "
+                        f"5h={round(prev_5h * 100, 1)}%/周={round(prev_wk * 100, 1)}% 骤降至 "
+                        f"5h={round(check_5h * 100, 1)}%/周={round(check_wk * 100, 1)}%，暂缓切号等待下一轮复核 (1/2)"
+                    )
+                    return False
+                self._cliff_zero_streak.pop(bkt_track_key, None)
 
         # 3. 检查人工干预保护锁：若配额尚未彻底枯竭且人工锁针对当前账号仍有效，暂缓切号；彻底耗尽 (<=0.0001) 时强制接管轮换
         lock = self.get_manual_lock()
@@ -829,6 +862,8 @@ class AntigravityQuotaRotator:
             if cur_lock and (cur_lock.get("manual_account") or "").lower() != next_email.lower():
                 self.clear_manual_lock()
             # 成功切走后再给原账号施加 30 分钟防乒乓冷却锁
+            self._last_seen_bucket.pop(bkt_track_key, None)
+            self._cliff_zero_streak.pop(bkt_track_key, None)
             self.exhausted_cooldown_map[active_email] = time.time() + 1800.0
             logger.info(f"✅ {msg}")
             return True

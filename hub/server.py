@@ -36,7 +36,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "5.4.4"
+__version__ = "5.4.5"
 __canonical_version_tag__ = "20261203-v4.6.1-MACOS_KEYCHAIN_AND_UNBLOCK_FIX"
 __last_updated__ = "2026-12-03 11:10:00"
 __canonical_doctrine__ = "Antigravity Hub v4.6.1：对齐 Antigravity 2.37+ macOS Keychain 全字段结构体、修复一键解封 Token 续签/401 死循环与跨平台风控状态融合"
@@ -1222,13 +1222,39 @@ class HubEngine:
                     q_url = f"http://127.0.0.1:{http_port}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
                     q_req = urllib.request.Request(
                         q_url,
-                        data=b'{"forceRefresh": true}',
+                        data=b'{"forceRefresh": false}',
                         headers={
                             "Content-Type": "application/json",
                             "x-codeium-csrf-token": str(csrf_token)
                         },
                         method="POST"
                     )
+                    zero_streak_map = getattr(self, "_ls_zero_streak", None)
+                    if zero_streak_map is None:
+                        zero_streak_map = {}
+                        self._ls_zero_streak = zero_streak_map
+
+                    def _accept_ls_val(bkt_id: str, raw_rem: Any, parsed_val: float, prev_val: Any) -> bool:
+                        skey = (email, bkt_id)
+                        if parsed_val > 0.0001:
+                            zero_streak_map.pop(skey, None)
+                            return True
+                        # Proto3 响应偶发省略 remainingFraction 时，若前值仍 >= 5%，连续 2 次确认后再覆写 0.0
+                        prev_num = float(prev_val) if isinstance(prev_val, (int, float)) else 0.0
+                        if raw_rem is None and prev_num >= 0.05:
+                            cnt = int(zero_streak_map.get(skey, 0)) + 1
+                            zero_streak_map[skey] = cnt
+                            if cnt < 2:
+                                logger.warning(
+                                    f"🛡️ [LS 假零防抖拦截] {email} {bkt_id} 瞬时缺省 remainingFraction (前值 {prev_num*100:.1f}%)，忽略单帧 0.0 待下次复核"
+                                )
+                                return False
+                        zero_streak_map.pop(skey, None)
+                        return True
+
+                    def _num_changed(old_v: Any, new_v: float) -> bool:
+                        return not isinstance(old_v, (int, float)) or abs(float(old_v) - new_v) > 1e-6
+
                     with urllib.request.urlopen(q_req, timeout=3) as q_resp:
                         q_res = json.loads(q_resp.read().decode("utf-8", errors="ignore"))
                         q_groups = q_res.get("response", {}).get("groups", [])
@@ -1246,61 +1272,94 @@ class HubEngine:
                                     if bid == "gemini-weekly":
                                         ls_has_gemini_group = True
                                         g_d = acc.setdefault("gemini", {})
-                                        g_d["quota_weekly"] = val
+                                        if _accept_ls_val(bid, rem, val, g_d.get("quota_weekly")):
+                                            if _num_changed(g_d.get("quota_weekly"), val):
+                                                g_d["quota_weekly"] = val
+                                                updated_any = True
                                         if rst:
-                                            g_d["reset_time_weekly"] = str(rst)
-                                            g_d["reset_time"] = str(rst)
-                                        updated_any = True
+                                            rst_s = str(rst)
+                                            if g_d.get("reset_time_weekly") != rst_s or g_d.get("reset_time") != rst_s:
+                                                g_d["reset_time_weekly"] = rst_s
+                                                g_d["reset_time"] = rst_s
+                                                updated_any = True
                                     elif bid == "gemini-5h":
                                         ls_has_gemini_group = True
                                         ls_has_gemini_5h = True
-                                        ls_pending_5h["gemini"] = (val, str(rst or ""))
+                                        g_prev5 = (acc.get("gemini") or {}).get("quota_5h")
+                                        if _accept_ls_val(bid, rem, val, g_prev5):
+                                            ls_pending_5h["gemini"] = (val, str(rst or ""))
                                     elif bid == "3p-weekly":
                                         c_d = acc.setdefault("claude", {})
-                                        c_d["quota_weekly"] = val
+                                        if _accept_ls_val(bid, rem, val, c_d.get("quota_weekly")):
+                                            if _num_changed(c_d.get("quota_weekly"), val):
+                                                c_d["quota_weekly"] = val
+                                                updated_any = True
                                         if rst:
-                                            c_d["reset_time_weekly"] = str(rst)
-                                            c_d["reset_time"] = str(rst)
-                                        updated_any = True
+                                            rst_s = str(rst)
+                                            if c_d.get("reset_time_weekly") != rst_s or c_d.get("reset_time") != rst_s:
+                                                c_d["reset_time_weekly"] = rst_s
+                                                c_d["reset_time"] = rst_s
+                                                updated_any = True
                                     elif bid == "3p-5h":
-                                        ls_pending_5h["claude"] = (val, str(rst or ""))
+                                        c_prev5 = (acc.get("claude") or {}).get("quota_5h")
+                                        if _accept_ls_val(bid, rem, val, c_prev5):
+                                            ls_pending_5h["claude"] = (val, str(rst or ""))
                                     elif is_g4_grp or "argon" in bid.lower() or "gemini-4" in bid.lower():
                                         g4_d = acc.setdefault("gemini4", {})
-                                        g4_d["quota_weekly"] = val
-                                        if rst:
+                                        if _accept_ls_val(bid, rem, val, g4_d.get("quota_weekly")):
+                                            if _num_changed(g4_d.get("quota_weekly"), val):
+                                                g4_d["quota_weekly"] = val
+                                                updated_any = True
+                                        if rst and g4_d.get("reset_time_weekly") != str(rst):
                                             g4_d["reset_time_weekly"] = str(rst)
+                                            updated_any = True
                                         g4_from_ls_summary = True
-                                        updated_any = True
                         if ls_seen_any_bucket:
                             if ls_has_gemini_group:
-                                acc["has_5h"] = ls_has_gemini_5h
+                                if acc.get("has_5h") != ls_has_gemini_5h:
+                                    acc["has_5h"] = ls_has_gemini_5h
+                                    updated_any = True
                                 if ls_has_gemini_5h:
                                     if "gemini" in ls_pending_5h:
                                         g_val, g_rst = ls_pending_5h["gemini"]
                                         g_d = acc.setdefault("gemini", {})
+                                        old_g5, old_gr = g_d.get("quota_5h"), g_d.get("reset_time_5h")
                                         g_d["quota_5h"] = g_val
                                         self._record_5h_clock_state(email, "gemini", g_val, g_rst, g_d)
+                                        if _num_changed(old_g5, g_val) or g_d.get("reset_time_5h") != old_gr:
+                                            updated_any = True
                                     if "claude" in ls_pending_5h:
                                         c_val, c_rst = ls_pending_5h["claude"]
                                         c_d = acc.setdefault("claude", {})
+                                        old_c5, old_cr = c_d.get("quota_5h"), c_d.get("reset_time_5h")
                                         c_d["quota_5h"] = c_val
                                         self._record_5h_clock_state(email, "claude", c_val, c_rst, c_d)
+                                        if _num_changed(old_c5, c_val) or c_d.get("reset_time_5h") != old_cr:
+                                            updated_any = True
                                 else:
-                                    acc.setdefault("gemini", {})["quota_5h"] = None
-                                    acc["gemini"]["reset_time_5h"] = ""
-                                    acc["gemini"]["warmup_active"] = False
-                                    acc.setdefault("claude", {})["quota_5h"] = None
-                                    acc["claude"]["reset_time_5h"] = ""
-                                    acc["claude"]["warmup_active"] = False
+                                    g_d = acc.setdefault("gemini", {})
+                                    c_d = acc.setdefault("claude", {})
+                                    if g_d.get("quota_5h") is not None or c_d.get("quota_5h") is not None:
+                                        updated_any = True
+                                    g_d["quota_5h"] = None
+                                    g_d["reset_time_5h"] = ""
+                                    g_d["warmup_active"] = False
+                                    c_d["quota_5h"] = None
+                                    c_d["reset_time_5h"] = ""
+                                    c_d["warmup_active"] = False
                             elif "claude" in ls_pending_5h:
                                 # 官方省略 Gemini Models 分组时绝不可误删 has_5h / gemini.quota_5h；仅同步 3p-5h
                                 c_val, c_rst = ls_pending_5h["claude"]
                                 if acc.get("has_5h") or c_rst:
-                                    acc["has_5h"] = True
+                                    if acc.get("has_5h") is not True:
+                                        acc["has_5h"] = True
+                                        updated_any = True
                                     c_d = acc.setdefault("claude", {})
+                                    old_c5, old_cr = c_d.get("quota_5h"), c_d.get("reset_time_5h")
                                     c_d["quota_5h"] = c_val
                                     self._record_5h_clock_state(email, "claude", c_val, c_rst, c_d)
-                            updated_any = True
+                                    if _num_changed(old_c5, c_val) or c_d.get("reset_time_5h") != old_cr:
+                                        updated_any = True
                 except Exception as qe:
                     logger.debug(f"本地 language_server RetrieveUserQuotaSummary 直连探测跳过: {qe}")
 
@@ -1580,7 +1639,7 @@ class HubEngine:
             kd_sys = None
             if sys.platform == "darwin":
                 cmd = ["security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"]
-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
                 if res.returncode == 0 and res.stdout.strip():
                     raw = res.stdout.strip()
                     if raw.startswith("go-keyring-base64:"):

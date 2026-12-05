@@ -467,7 +467,7 @@ def ingest_system_keychain_or_creds(accounts_file: str = HUB_ACCOUNTS_FILE) -> T
     try:
         if sys.platform == "darwin":
             cmd = ["security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
             if res.returncode == 0 and res.stdout.strip():
                 raw = res.stdout.strip()
                 if raw.startswith("go-keyring-base64:"):

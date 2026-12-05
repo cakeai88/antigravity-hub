@@ -590,7 +590,7 @@ class AntigravityPhysicalManager:
         if sys.platform == "darwin":
             try:
                 cmd = ["security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"]
-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
                 if res.returncode == 0 and res.stdout.strip():
                     raw = res.stdout.strip()
                     if raw.startswith("go-keyring-base64:"):
