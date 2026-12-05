@@ -36,7 +36,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "5.4.1"
+__version__ = "5.4.2"
 __canonical_version_tag__ = "20261203-v4.6.1-MACOS_KEYCHAIN_AND_UNBLOCK_FIX"
 __last_updated__ = "2026-12-03 11:10:00"
 __canonical_doctrine__ = "Antigravity Hub v4.6.1：对齐 Antigravity 2.37+ macOS Keychain 全字段结构体、修复一键解封 Token 续签/401 死循环与跨平台风控状态融合"
@@ -3914,13 +3914,7 @@ def format_reset_time(iso_str: str) -> str:
 
         diff = int(target_ts - time.time())
         if diff <= 0:
-            return "0s"
-        if diff < 60:
-            return f"{diff}s"
-        if diff < 3600:
-            mins = diff // 60
-            secs = diff % 60
-            return f"{mins:02d}m {secs:02d}s"
+            return "0h 00m"
         if diff < 86400:
             hours = diff // 3600
             mins = (diff % 3600) // 60
@@ -3935,10 +3929,6 @@ def format_reset_time(iso_str: str) -> str:
 def format_countdown_sec(sec_diff: int) -> str:
     if sec_diff <= 0:
         return "即将触发"
-    if sec_diff < 60:
-        return f"{sec_diff}s"
-    if sec_diff < 3600:
-        return f"{sec_diff // 60:02d}m {sec_diff % 60:02d}s"
     if sec_diff < 86400:
         return f"{sec_diff // 3600}h {(sec_diff % 3600) // 60:02d}m"
     days = sec_diff // 86400
@@ -4061,7 +4051,7 @@ def render_quota_cell(
     full_w_attr = ' data-full="1"' if val_w >= 100 else ""
 
     if reset_weekly_info and reset_weekly_info not in ("--", "已就绪", "就绪"):
-        soon_cls = " q-reset-soon" if (reset_weekly_info == "0s" or reset_weekly_info == "即将重置") else ""
+        soon_cls = " q-reset-soon" if (reset_weekly_info in ("0h 00m", "即将重置")) else ""
         imm_cls = " q-reset-imminent" if _is_imminent_reset(int(reset_weekly_ts)) else ""
         w_title = _format_wall_clock_reset_title(int(reset_weekly_ts), f"周配额重置倒计时: {reset_weekly_info}")
         reset_w_html = (
@@ -4113,7 +4103,7 @@ def render_quota_cell(
         )
     elif reset_5h_info and reset_5h_info not in ("--", "已就绪", "就绪", "满额") and "d" not in reset_5h_info:
         is_unwarmed = (reset_5h_ts <= 0 and reset_5h_info == "4h 59m")
-        soon_cls = " q-reset-soon" if (reset_5h_info == "0s" or reset_5h_info == "即将重置") else ""
+        soon_cls = " q-reset-soon" if (reset_5h_info in ("0h 00m", "即将重置")) else ""
         imm_cls = " q-reset-imminent" if _is_imminent_reset(int(reset_5h_ts)) else ""
         h5_title = _format_wall_clock_reset_title(int(reset_5h_ts), f"5H 滑动配额倒计时: {reset_5h_info}")
         reset_5h_html = (
@@ -4171,7 +4161,7 @@ def render_manual_lock_pill_html(active_email: str, oob: bool = False) -> str:
 
 
 def _format_live_5h_reset_str(raw_iso: str, now_ts: int) -> str:
-    """格式化 Google 真实 5h 倒计时；小于 1 分钟按秒显示，刚到期显示 0s，未激活满窗显示 4h 59m"""
+    """格式化 Google 真实 5h 倒计时；统一按 Xh XXm 显示（1 小时内如 0h 59m，到期 0h 00m），未激活满窗显示 4h 59m"""
     if not raw_iso or raw_iso == "--" or "T" not in str(raw_iso):
         return "4h 59m"
     t_ts = _parse_iso_to_epoch(str(raw_iso))
@@ -4181,7 +4171,7 @@ def _format_live_5h_reset_str(raw_iso: str, now_ts: int) -> str:
     if diff <= -60 or diff > 18060:
         return "4h 59m"
     if diff <= 0:
-        return "0s"
+        return "0h 00m"
     return format_reset_time(str(raw_iso))
 
 

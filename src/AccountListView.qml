@@ -7,25 +7,25 @@ Item {
     id: accountListView
 
     // =========================================================================
-    // 0. 640px 锁定宽度的精密列几何常数 (Strict Header-Data Row Synchronization)
-    //    innerChromeWidth = 620px (Main 10px L/R margin)
+    // 0. 560px 超瘦锁定宽度的精密列几何常数 (Strict Header-Data Row Synchronization)
+    //    innerChromeWidth = 544px (Main 8px L/R margin)
     //    8px 固定开销 = 外框 2px (左右各 1px) + 右侧独立滚动条槽位 6px
-    //    innerTableWidth = 612px = 24 + 22 + 68 + 114 + 166 + 166 + 52
+    //    innerTableWidth = 536px = 24 + 20 + 62 + 102 + 140 + 140 + 48
     // =========================================================================
-    readonly property int innerTableWidth: 612
+    readonly property int innerTableWidth: 536
     readonly property int availColsWidth: innerTableWidth
     readonly property int extraColsWidth: 0
     readonly property int extraAccWidth: 0
     readonly property int extraGeminiWidth: 0
     readonly property int extraClaudeWidth: 0
 
-    readonly property int colCheckWidth: 28
-    readonly property int colIndexWidth: 22
-    readonly property int colTierWidth: 66
-    readonly property int colAccountWidth: 120
-    readonly property int colGeminiWidth: 162
-    readonly property int colClaudeWidth: 162
-    readonly property int colActionWidth: 52
+    readonly property int colCheckWidth: 24
+    readonly property int colIndexWidth: 20
+    readonly property int colTierWidth: 62
+    readonly property int colAccountWidth: 102
+    readonly property int colGeminiWidth: 140
+    readonly property int colClaudeWidth: 140
+    readonly property int colActionWidth: 48
     readonly property int rowHeight: 38
     readonly property int pageSize: 20
     property int currentPageIndex: 0
@@ -415,10 +415,6 @@ Item {
         if (m) return (parseInt(m[1], 10) * 86400) + (parseInt(m[2], 10) * 3600);
         m = s.match(/^(\d+)h\s+(\d+)m$/);
         if (m) return (parseInt(m[1], 10) * 3600) + (parseInt(m[2], 10) * 60);
-        m = s.match(/^(\d+)m\s+(\d+)s$/);
-        if (m) return (parseInt(m[1], 10) * 60) + parseInt(m[2], 10);
-        m = s.match(/^(\d+)s$/);
-        if (m) return parseInt(m[1], 10);
         return -1;
     }
 
@@ -429,7 +425,7 @@ Item {
             return rem > 0 && rem < 600;
         }
         var sec = parseCountdownSeconds(rawVal);
-        return sec > 0 && sec < 600;
+        return sec >= 0 && sec < 600;
     }
 
     function formatWallClockFromEpoch(epochSec) {
@@ -1282,12 +1278,18 @@ Item {
                                        ((theme && theme.mode === "light") ? "#F2F0E8" : "#1C2E27");
                             }
                             if (isRowBlocked || isRowRegionRestricted) {
+                                if (index % 2 === 1) {
+                                    return (theme && theme.mode === "light") ? "#F0D8D6" : "#321B20";
+                                }
                                 return (theme && theme.blockedRowBg) ? theme.blockedRowBg :
-                                       ((theme && theme.mode === "light") ? "#FFF1F2" : "#261417");
+                                       ((theme && theme.mode === "light") ? "#F7E6E5" : "#271519");
                             }
                             if (isUltraRow) {
+                                if (index % 2 === 1) {
+                                    return (theme && theme.mode === "light") ? "#F1E5C2" : "#2B2616";
+                                }
                                 return (theme && theme.ultraRowBg) ? theme.ultraRowBg :
-                                       ((theme && theme.mode === "light") ? "#FFFBEB" : "#231E14");
+                                       ((theme && theme.mode === "light") ? "#FBF4DE" : "#1F1C10");
                             }
                             return rowBgColor;
                         }
@@ -1868,8 +1870,8 @@ Item {
                                     anchors.left: parent.left
                                     anchors.right: parent.right
                                     anchors.verticalCenter: parent.verticalCenter
-                                    anchors.leftMargin: 5
-                                    anchors.rightMargin: 5
+                                    anchors.leftMargin: 3
+                                    anchors.rightMargin: 3
                                     spacing: 2
 
                                     // 上轨: 5H 滑动窗口
@@ -1877,12 +1879,12 @@ Item {
                                         visible: model.has5h
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: 13
-                                        spacing: 4
+                                        spacing: 3
 
                                         Rectangle {
-                                            width: 18
+                                            width: 16
                                             height: 13
-                                            Layout.preferredWidth: 18
+                                            Layout.preferredWidth: 16
                                             Layout.preferredHeight: 13
                                             radius: 0
                                             color: (theme && theme.pillBg) ? theme.pillBg : ((theme && theme.mode === "light") ? "#0D1C1F1D" : "#14ECF2EE")
@@ -1901,7 +1903,7 @@ Item {
 
                                         Rectangle {
                                             Layout.fillWidth: true
-                                            Layout.minimumWidth: 36
+                                            Layout.minimumWidth: 28
                                             Layout.preferredHeight: 4
                                             height: 4
                                             radius: 0
@@ -1930,8 +1932,8 @@ Item {
                                         }
 
                                         Text {
-                                            Layout.preferredWidth: 28
-                                            Layout.minimumWidth: 28
+                                            Layout.preferredWidth: 27
+                                            Layout.minimumWidth: 27
                                             text: (model.gemini38QuotaW < 0.01) ? "0%" :
                                                   accountListView.formatQuotaPct(model.gemini38Quota5h)
                                             font.family: theme.monoFont
@@ -1946,8 +1948,8 @@ Item {
 
                                         Text {
                                             readonly property bool soon: accountListView.isImminentReset(model.gemini38Reset5h, model.gemini38QuotaW, true, model.gemini38Reset5hTs || 0)
-                                            Layout.preferredWidth: 56
-                                            Layout.minimumWidth: 56
+                                            Layout.preferredWidth: 50
+                                            Layout.minimumWidth: 50
                                             text: accountListView.formatCountdownText(model.gemini38Reset5h, model.gemini38QuotaW, true)
                                             font.family: theme.monoFont
                                             font.pixelSize: 10
@@ -1979,12 +1981,12 @@ Item {
                                     RowLayout {
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: 13
-                                        spacing: 4
+                                        spacing: 3
 
                                         Rectangle {
-                                            width: 18
+                                            width: 16
                                             height: 13
-                                            Layout.preferredWidth: 18
+                                            Layout.preferredWidth: 16
                                             Layout.preferredHeight: 13
                                             radius: 0
                                             color: (theme && theme.pillBg) ? theme.pillBg : ((theme && theme.mode === "light") ? "#0D1C1F1D" : "#14ECF2EE")
@@ -2003,7 +2005,7 @@ Item {
 
                                         Rectangle {
                                             Layout.fillWidth: true
-                                            Layout.minimumWidth: 36
+                                            Layout.minimumWidth: 28
                                             Layout.preferredHeight: 4
                                             height: 4
                                             radius: 0
@@ -2032,8 +2034,8 @@ Item {
                                         }
 
                                         Text {
-                                            Layout.preferredWidth: 28
-                                            Layout.minimumWidth: 28
+                                            Layout.preferredWidth: 27
+                                            Layout.minimumWidth: 27
                                             text: accountListView.formatQuotaPct(model.gemini38QuotaW)
                                             font.family: theme.monoFont
                                             font.pixelSize: 10
@@ -2045,8 +2047,8 @@ Item {
 
                                         Text {
                                             readonly property bool soon: accountListView.isImminentReset(model.gemini38ResetW, model.gemini38QuotaW, false, model.gemini38ResetWTs || 0)
-                                            Layout.preferredWidth: 56
-                                            Layout.minimumWidth: 56
+                                            Layout.preferredWidth: 50
+                                            Layout.minimumWidth: 50
                                             text: accountListView.formatCountdownText(model.gemini38ResetW, model.gemini38QuotaW, false)
                                             font.family: theme.monoFont
                                             font.pixelSize: 10
@@ -2110,8 +2112,8 @@ Item {
                                     anchors.left: parent.left
                                     anchors.right: parent.right
                                     anchors.verticalCenter: parent.verticalCenter
-                                    anchors.leftMargin: 5
-                                    anchors.rightMargin: 5
+                                    anchors.leftMargin: 3
+                                    anchors.rightMargin: 3
                                     spacing: 2
 
                                     // 上轨: 5H 滑动窗口
@@ -2119,12 +2121,12 @@ Item {
                                         visible: model.has5h
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: 13
-                                        spacing: 4
+                                        spacing: 3
 
                                         Rectangle {
-                                            width: 18
+                                            width: 16
                                             height: 13
-                                            Layout.preferredWidth: 18
+                                            Layout.preferredWidth: 16
                                             Layout.preferredHeight: 13
                                             radius: 0
                                             color: (theme && theme.pillBg) ? theme.pillBg : ((theme && theme.mode === "light") ? "#0D1C1F1D" : "#14ECF2EE")
@@ -2143,7 +2145,7 @@ Item {
 
                                         Rectangle {
                                             Layout.fillWidth: true
-                                            Layout.minimumWidth: 36
+                                            Layout.minimumWidth: 28
                                             Layout.preferredHeight: 4
                                             height: 4
                                             radius: 0
@@ -2172,8 +2174,8 @@ Item {
                                         }
 
                                         Text {
-                                            Layout.preferredWidth: 28
-                                            Layout.minimumWidth: 28
+                                            Layout.preferredWidth: 27
+                                            Layout.minimumWidth: 27
                                             text: (model.claudeQuotaW < 0.01) ? "0%" :
                                                   accountListView.formatQuotaPct(model.claudeQuota5h)
                                             font.family: theme.monoFont
@@ -2188,8 +2190,8 @@ Item {
 
                                         Text {
                                             readonly property bool soon: accountListView.isImminentReset(model.claudeReset5h, model.claudeQuotaW, true, model.claudeReset5hTs || 0)
-                                            Layout.preferredWidth: 56
-                                            Layout.minimumWidth: 56
+                                            Layout.preferredWidth: 50
+                                            Layout.minimumWidth: 50
                                             text: accountListView.formatCountdownText(model.claudeReset5h, model.claudeQuotaW, true)
                                             font.family: theme.monoFont
                                             font.pixelSize: 10
@@ -2221,12 +2223,12 @@ Item {
                                     RowLayout {
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: 13
-                                        spacing: 4
+                                        spacing: 3
 
                                         Rectangle {
-                                            width: 18
+                                            width: 16
                                             height: 13
-                                            Layout.preferredWidth: 18
+                                            Layout.preferredWidth: 16
                                             Layout.preferredHeight: 13
                                             radius: 0
                                             color: (theme && theme.pillBg) ? theme.pillBg : ((theme && theme.mode === "light") ? "#0D1C1F1D" : "#14ECF2EE")
@@ -2245,7 +2247,7 @@ Item {
 
                                         Rectangle {
                                             Layout.fillWidth: true
-                                            Layout.minimumWidth: 36
+                                            Layout.minimumWidth: 28
                                             Layout.preferredHeight: 4
                                             height: 4
                                             radius: 0
@@ -2274,8 +2276,8 @@ Item {
                                         }
 
                                         Text {
-                                            Layout.preferredWidth: 28
-                                            Layout.minimumWidth: 28
+                                            Layout.preferredWidth: 27
+                                            Layout.minimumWidth: 27
                                             text: accountListView.formatQuotaPct(model.claudeQuotaW)
                                             font.family: theme.monoFont
                                             font.pixelSize: 10
@@ -2287,8 +2289,8 @@ Item {
 
                                         Text {
                                             readonly property bool soon: accountListView.isImminentReset(model.claudeResetW, model.claudeQuotaW, false, model.claudeResetWTs || 0)
-                                            Layout.preferredWidth: 56
-                                            Layout.minimumWidth: 56
+                                            Layout.preferredWidth: 50
+                                            Layout.minimumWidth: 50
                                             text: accountListView.formatCountdownText(model.claudeResetW, model.claudeQuotaW, false)
                                             font.family: theme.monoFont
                                             font.pixelSize: 10
@@ -2339,7 +2341,7 @@ Item {
                                     id: btnInUse
                                     anchors.centerIn: parent
                                     visible: model.isActive
-                                    width: 44
+                                    width: 42
                                     height: 22
                                     radius: 0
                                     color: (theme && theme.mode === "light") ? "#1B4D3E" : "#225D4A"
@@ -2371,7 +2373,7 @@ Item {
                                     id: btnRegionUnlock
                                     anchors.centerIn: parent
                                     visible: !model.isActive && Boolean(model.regionRestricted)
-                                    width: 44
+                                    width: 42
                                     height: 22
                                     radius: 0
                                     color: (theme && theme.mode === "light") ?
@@ -2409,7 +2411,7 @@ Item {
                                 Rectangle {
                                     anchors.centerIn: parent
                                     visible: !model.isActive && !Boolean(model.regionRestricted) && model.isBlocked
-                                    width: 44
+                                    width: 42
                                     height: 22
                                     radius: 0
                                     color: (theme && theme.mode === "light") ?
@@ -2448,7 +2450,7 @@ Item {
                                     id: btnSwitch
                                     anchors.centerIn: parent
                                     visible: !model.isActive && !Boolean(model.regionRestricted) && !model.isBlocked
-                                    width: 44
+                                    width: 42
                                     height: 22
                                     radius: 0
                                     color: btnSwitchMouse.containsMouse ?

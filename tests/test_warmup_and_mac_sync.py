@@ -280,13 +280,12 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertNotIn("待预热", html_unwarmed)
         self.assertNotIn("满额", html_unwarmed)
 
-        # 小于 1 分钟诚实显示秒数 (如 30s)，刚到期显示 0s，不再出现模糊的 即将恢复
+        # 统一按 Xh XXm 显示（1 小时内显示 0h XXm，到期及不足 1 分钟显示 0h 00m），不显示秒
         now_ts = int(time.time())
         iso_30s = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts + 30))
         iso_exp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts - 5))
-        s30 = hub_server._format_live_5h_reset_str(iso_30s, now_ts)
-        self.assertTrue(s30.endswith("s") and s30 != "0s", f"Expected exact seconds, got {s30}")
-        self.assertEqual(hub_server._format_live_5h_reset_str(iso_exp, now_ts), "0s")
+        self.assertEqual(hub_server._format_live_5h_reset_str(iso_30s, now_ts), "0h 00m")
+        self.assertEqual(hub_server._format_live_5h_reset_str(iso_exp, now_ts), "0h 00m")
         self.assertEqual(hub_server._format_live_5h_reset_str("", now_ts), "4h 59m")
 
     def test_sub_half_percent_weekly_shorts_5h_and_skips_warmup(self):
@@ -360,7 +359,7 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertNotIn("btn-warmup-all", html)
         self.assertNotIn("doWarmupAccount", html)
         self.assertIn("cfg-hourly-warmup", html)
-        self.assertIn("min-width: 640px", html)
+        self.assertIn("min-width: 560px", html)
         self.assertIn("20 / 页", html)
         self.assertIn("const PAGE_SIZE = 20;", html)
 

@@ -123,11 +123,11 @@ class V540ZeroBlueUiTests(unittest.TestCase):
         self.assertIn("background-color: #FEF3C7;", html)
         self.assertIn("const PAGE_SIZE = 20;", html)
         self.assertIn("20 / 页", html)
-        self.assertIn("min-width: 640px", html)
+        self.assertIn("min-width: 560px", html)
         self.assertIn('id="btn-add-account"', html)
         self.assertIn("+ 添加", html)
         self.assertIn('value="20x_ultra"', html)
-        for col_w in ("28px", "22px", "66px", "120px", "162px", "52px"):
+        for col_w in ("24px", "20px", "62px", "102px", "140px", "48px"):
             self.assertIn(col_w, html)
 
 

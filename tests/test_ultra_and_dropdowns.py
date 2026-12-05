@@ -491,9 +491,9 @@ class UltraAndDropdownsTests(unittest.TestCase):
 
         # 1. <24h and >=24h countdown formatting invariants (never 23h 59m 59s)
         with patch("hub.server.time.time", return_value=float(now_ts)):
-            self.assertEqual(server.format_reset_time(iso_after(25)), "25s")
-            self.assertEqual(server.format_reset_time(iso_after(5 * 60 + 3)), "05m 03s")
-            self.assertEqual(server.format_reset_time(iso_after(59 * 60 + 59)), "59m 59s")
+            self.assertEqual(server.format_reset_time(iso_after(25)), "0h 00m")
+            self.assertEqual(server.format_reset_time(iso_after(5 * 60 + 3)), "0h 05m")
+            self.assertEqual(server.format_reset_time(iso_after(59 * 60 + 59)), "0h 59m")
             self.assertEqual(server.format_reset_time(iso_after(10 * 3600)), "10h 00m")
             self.assertEqual(server.format_reset_time(iso_after(12 * 3600 + 34 * 60)), "12h 34m")
             self.assertEqual(server.format_reset_time(iso_after(23 * 3600 + 59 * 60)), "23h 59m")
@@ -552,12 +552,12 @@ class UltraAndDropdownsTests(unittest.TestCase):
         self.assertIn(">5H<", html)
         self.assertIn(">W<", html)
         self.assertIn('data-full="1"', html)
-        self.assertIn("min-width: 640px", html)
+        self.assertIn("min-width: 560px", html)
 
         # 3. <600s imminent reset class & wall-clock title tooltip
         with patch("hub.server.time.time", return_value=float(now_ts)):
             cell_imminent = server.render_quota_cell(
-                0.95, 0.85, "05m 00s", "3d 00h", model_type="gemini", has_5h=True,
+                0.95, 0.85, "0h 05m", "3d 00h", model_type="gemini", has_5h=True,
                 reset_5h_ts=now_ts + 300, reset_weekly_ts=now_ts + 86400 * 3,
             )
         self.assertIn("q-reset-imminent", cell_imminent)

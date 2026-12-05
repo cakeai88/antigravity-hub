@@ -1473,9 +1473,9 @@ void AntigravityHubTests::v250WindowGeometryLockInvariants() {
     const QString mainContent = QString::fromUtf8(mainFile.readAll());
     mainFile.close();
 
-    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bwidth\s*:\s*(?:640|defaultWindowWidth)\b)"))), "Main.qml default width must be 640");
-    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bminimumWidth\s*:\s*640\b)"))), "Main.qml minimumWidth != 640");
-    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bmaximumWidth\s*:\s*640\b)"))), "Main.qml maximumWidth must lock horizontal width at 640");
+    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bwidth\s*:\s*(?:560|defaultWindowWidth)\b)"))), "Main.qml default width must be 560");
+    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bminimumWidth\s*:\s*560\b)"))), "Main.qml minimumWidth != 560");
+    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bmaximumWidth\s*:\s*560\b)"))), "Main.qml maximumWidth must lock horizontal width at 560");
     QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bminimumHeight\s*:\s*496\b)"))), "Main.qml minimumHeight != 496");
     QVERIFY2(!mainContent.contains(QRegularExpression(QStringLiteral(R"((?m)^\s*maximumHeight\s*:)"))), "Main.qml ApplicationWindow must NOT set maximumHeight");
     QVERIFY2(!mainContent.contains(QStringLiteral("mainScrollView")), "Main.qml must use direct root ColumnLayout like omarchy-control instead of outer ScrollView");
@@ -1550,9 +1550,9 @@ void AntigravityHubTests::v250WindowGeometryLockInvariants() {
     QQuickWindow *win = qobject_cast<QQuickWindow*>(rootObj.data());
     QVERIFY2(win != nullptr, "Main.qml root object is not a QQuickWindow");
 
-    QCOMPARE(win->width(), 640);
-    QCOMPARE(win->property("minimumWidth").toInt(), 640);
-    QCOMPARE(win->property("maximumWidth").toInt(), 640);
+    QCOMPARE(win->width(), 560);
+    QCOMPARE(win->property("minimumWidth").toInt(), 560);
+    QCOMPARE(win->property("maximumWidth").toInt(), 560);
     QCOMPARE(win->property("minimumHeight").toInt(), 496);
     // 14 个账号自适应高度: 154 + 14 * 38 = 686px
     QCOMPARE(win->property("adaptiveVisibleRows").toInt(), 14);
@@ -1583,7 +1583,7 @@ void AntigravityHubTests::v250WindowGeometryLockInvariants() {
     const qreal addLeft = addCapsule->mapToScene(QPointF(0, 0)).x();
     const qreal rotRight = rotCombo->mapToScene(QPointF(rotCombo->width(), 0)).x();
     QVERIFY2(addLeft > verRight, qPrintable(QStringLiteral("addAccountCapsule overlaps versionBadge: %1 <= %2").arg(addLeft).arg(verRight)));
-    QVERIFY2(rotRight <= 640.0, qPrintable(QStringLiteral("rotationCombo clips right edge at 640px: %1").arg(rotRight)));
+    QVERIFY2(rotRight <= 560.0, qPrintable(QStringLiteral("rotationCombo clips right edge at 560px: %1").arg(rotRight)));
 
     QFile zhFile(QStringLiteral(":/i18n/zh-CN.json"));
     QVERIFY(zhFile.open(QIODevice::ReadOnly | QIODevice::Text));
@@ -1594,16 +1594,16 @@ void AntigravityHubTests::v250WindowGeometryLockInvariants() {
     const QJsonObject enObj = QJsonDocument::fromJson(enFile.readAll()).object();
     QCOMPARE(enObj.value(QStringLiteral("Add")).toString(), QStringLiteral("Add"));
 
-    // Locked-width vertical stretch test: width stays locked at 640 while height resizes cleanly
+    // Locked-width vertical stretch test: width stays locked at 560 while height resizes cleanly
     win->resize(1280, 1040);
     QCoreApplication::processEvents();
-    QCOMPARE(win->width(), 640);
+    QCOMPARE(win->width(), 560);
     QCOMPARE(win->height(), 1040);
 
-    // Compact minimum size test: shrinking window to minimumSize 640x496 keeps layout clean
-    win->resize(640, 496);
+    // Compact minimum size test: shrinking window to minimumSize 560x496 keeps layout clean
+    win->resize(560, 496);
     QCoreApplication::processEvents();
-    QCOMPARE(win->width(), 640);
+    QCOMPARE(win->width(), 560);
     QCOMPARE(win->height(), 496);
 }
 
@@ -1618,16 +1618,16 @@ void AntigravityHubTests::v250TableColumnsFixedGeometryInvariants() {
     QVERIFY2(!content.contains(QStringLiteral("colStatusWidth")), "v4.2.0 VIOLATION: colStatusWidth must be removed");
     QVERIFY2(!content.contains(QStringLiteral("qsTr(\"Prewarm\")")), "v4.2.0 VIOLATION: Prewarm button must be removed from AccountListView");
     QVERIFY2(!content.contains(QStringLiteral("visible: tierBadge.isProRow")), "v4.7.0 VIOLATION: meaningless square dot inside tierBadge must be removed");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolCheckWidth\s*:\s*28\b)"))), "colCheckWidth != 28");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolIndexWidth\s*:\s*22\b)"))), "colIndexWidth != 22");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolTierWidth\s*:\s*66\b)"))), "colTierWidth != 66");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolActionWidth\s*:\s*52\b)"))), "colActionWidth != 52");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolCheckWidth\s*:\s*24\b)"))), "colCheckWidth != 24");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolIndexWidth\s*:\s*20\b)"))), "colIndexWidth != 20");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolTierWidth\s*:\s*62\b)"))), "colTierWidth != 62");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolActionWidth\s*:\s*48\b)"))), "colActionWidth != 48");
     QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\browHeight\s*:\s*38\b)"))), "rowHeight != 38");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bLayout\.minimumWidth\s*:\s*56\b)"))), "56px countdown slot missing");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bLayout\.minimumWidth\s*:\s*50\b)"))), "50px countdown slot missing");
 
-    // Exact arithmetic base sum check at 640px (innerTableWidth = 612): 28 + 22 + 66 + 120 + 162 + 162 + 52 == 612
-    const int baseColumnWidth = 28 + 22 + 66 + 120 + 162 + 162 + 52;
-    QCOMPARE(baseColumnWidth, 612);
+    // Exact arithmetic base sum check at 560px (innerTableWidth = 536): 24 + 20 + 62 + 102 + 140 + 140 + 48 == 536
+    const int baseColumnWidth = 24 + 20 + 62 + 102 + 140 + 140 + 48;
+    QCOMPARE(baseColumnWidth, 536);
 
     // Verify v4.3.1 paging (20 per page) and adaptive scrollbar (shows when > 15 accounts)
     QVERIFY2(content.contains(QStringLiteral("pageSize: 20")), "AccountListView.qml must enforce 20 accounts per page");
@@ -1677,9 +1677,9 @@ void AntigravityHubTests::v250TableColumnsFixedGeometryInvariants() {
     // Verify spacing in Col 5 & 6 between 5h and weekly containers is 2px
     QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(spacing\s*:\s*2\b)"))), "spacing: 2 between 5h and weekly missing");
 
-    // Verify progress bar height 4px and label pill 18x13px
+    // Verify progress bar height 4px and label pill 16x13px
     QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(Layout\.preferredHeight\s*:\s*4\b)"))), "Progress bar preferredHeight 4 missing");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(width\s*:\s*18\b[\s\S]*?height\s*:\s*13\b)"))), "Label pill 18x13 missing");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(width\s*:\s*16\b[\s\S]*?height\s*:\s*13\b)"))), "Label pill 16x13 missing");
 
     // 2. Runtime instantiation: Verify base (696px) & fullscreen (1872px) column budget exact match
     QQmlEngine engine;
@@ -1716,7 +1716,7 @@ void AntigravityHubTests::v250TableColumnsFixedGeometryInvariants() {
                          listObj->property("colGeminiWidth").toInt() +
                          listObj->property("colClaudeWidth").toInt() +
                          listObj->property("colActionWidth").toInt();
-    QCOMPARE(sum620, 612);
+    QCOMPARE(sum620, 536);
 
     listObj->setProperty("width", 1872);
     QCoreApplication::processEvents();
@@ -1727,7 +1727,7 @@ void AntigravityHubTests::v250TableColumnsFixedGeometryInvariants() {
                           listObj->property("colGeminiWidth").toInt() +
                           listObj->property("colClaudeWidth").toInt() +
                           listObj->property("colActionWidth").toInt();
-    QCOMPARE(sum1872, 612);
+    QCOMPARE(sum1872, 536);
 
     // 3. Runtime verification of integer half-up percentage rounding helper formatQuotaPct
     auto invokePct = [&](double ratio) -> QString {
@@ -2405,12 +2405,12 @@ void AntigravityHubTests::v410PrewarmCountdownNeverMaskedAsFullInvariants() {
 
     const QString gReset5hUnwarmed = model.data(model.index(rowUnwarmed, 0), AccountModel::Gemini38Reset5hRole).toString();
     QCOMPARE(gReset5hUnwarmed, QStringLiteral("4h 59m"));
-    // Sub-minute honest second countdown & zero-second expiry check
-    QCOMPARE(AccountModel::formatCountdown(nowEpoch + 30, nowEpoch), QStringLiteral("30s"));
-    QCOMPARE(AccountModel::formatCountdown(nowEpoch, nowEpoch), QStringLiteral("0s"));
-    QCOMPARE(AccountModel::formatCountdown(nowEpoch + 59, nowEpoch), QStringLiteral("59s"));
-    QCOMPARE(AccountModel::formatCountdown(nowEpoch + 303, nowEpoch), QStringLiteral("05m 03s"));
-    QCOMPARE(AccountModel::formatCountdown(nowEpoch + 3599, nowEpoch), QStringLiteral("59m 59s"));
+    // Uniform Xh XXm (<24h, including 0h XXm within 1 hour) and Xd XXh (>=24h), no seconds
+    QCOMPARE(AccountModel::formatCountdown(nowEpoch + 30, nowEpoch), QStringLiteral("0h 00m"));
+    QCOMPARE(AccountModel::formatCountdown(nowEpoch, nowEpoch), QStringLiteral("0h 00m"));
+    QCOMPARE(AccountModel::formatCountdown(nowEpoch + 59, nowEpoch), QStringLiteral("0h 00m"));
+    QCOMPARE(AccountModel::formatCountdown(nowEpoch + 303, nowEpoch), QStringLiteral("0h 05m"));
+    QCOMPARE(AccountModel::formatCountdown(nowEpoch + 3599, nowEpoch), QStringLiteral("0h 59m"));
     QCOMPARE(AccountModel::formatCountdown(nowEpoch + 36000, nowEpoch), QStringLiteral("10h 00m"));
     QCOMPARE(AccountModel::formatCountdown(nowEpoch + 86340, nowEpoch), QStringLiteral("23h 59m"));
     QCOMPARE(AccountModel::formatCountdown(nowEpoch + 86400, nowEpoch), QStringLiteral("1d 00h"));
@@ -2587,7 +2587,7 @@ void AntigravityHubTests::v431AdaptiveHeightAndScrollbarInvariants() {
 
     QQuickWindow *win1 = qobject_cast<QQuickWindow*>(root1.data());
     QVERIFY(win1 != nullptr);
-    QCOMPARE(win1->property("minimumWidth").toInt(), 640);
+    QCOMPARE(win1->property("minimumWidth").toInt(), 560);
     QCOMPARE(win1->property("minimumHeight").toInt(), 496);
     // Case A: 1 个账号 -> 落到最小自适应高度 9 行 (496px) 保障弹窗完整可见
     QCOMPARE(win1->property("adaptiveVisibleRows").toInt(), 9);

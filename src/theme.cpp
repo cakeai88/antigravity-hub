@@ -376,7 +376,7 @@ void Theme::reload() {
         surfaceTop = QStringLiteral("#12221D");
         surfaceBottom = QStringLiteral("#142620");
     } else if (!isDark) {
-        canvas = QStringLiteral("#F2F0E8");
+        canvas = QStringLiteral("#EAE7DC");
         surfaceTop = QStringLiteral("#FFFFFF");
         surfaceBottom = QStringLiteral("#F7F6F1");
     } else {
@@ -384,19 +384,19 @@ void Theme::reload() {
         surfaceTop = mix(canvas, foreground, 0.055);
         surfaceBottom = mix(canvas, foreground, 0.025);
     }
-    QString hairline = withAlpha(text1, isDark ? 0.08 : 0.085);
-    QString controlBorder = withAlpha(text1, isDark ? 0.16 : 0.17);
+    QString hairline = withAlpha(text1, isDark ? 0.08 : 0.095);
+    QString controlBorder = withAlpha(text1, isDark ? 0.16 : 0.18);
     QString border = withAlpha(text1, isDark ? 0.08 : 0.09);
 
-    // v5.4.0 Omarchy-Inspired Zero-Blue Palette (jade-horse dark + flexoki-light warm paper, WCAG AA+)
-    QString ultraRowBg = isDark ? QStringLiteral("#1A190F") : QStringLiteral("#FBF8EC");
-    QString ultraActiveRowBg = isDark ? QStringLiteral("#222013") : QStringLiteral("#FEF3C7");
+    // v5.4.2 Omarchy-Inspired Zero-Blue Palette with richer mineral row contrast & ULTRA zebra
+    QString ultraRowBg = isDark ? QStringLiteral("#1F1C10") : QStringLiteral("#FBF4DE");
+    QString ultraActiveRowBg = isDark ? QStringLiteral("#312B16") : QStringLiteral("#FEF3C7");
     QString ultraText = isDark ? QStringLiteral("#F2ECDC") : QStringLiteral("#1F1C16");
     QString ultraSubText = isDark ? QStringLiteral("#C2B89B") : QStringLiteral("#5E584B");
     QString ultraActiveText = isDark ? QStringLiteral("#E7CE8A") : QStringLiteral("#164336");
-    QString activeRowBg = isDark ? QStringLiteral("#152E25") : QStringLiteral("#E9F1EC");
-    QString selectedRowBg = isDark ? QStringLiteral("#1F3A30") : QStringLiteral("#E3ECE7");
-    QString blockedRowBg = isDark ? QStringLiteral("#201416") : QStringLiteral("#FAF1F0");
+    QString activeRowBg = isDark ? QStringLiteral("#19382D") : QStringLiteral("#DFECE4");
+    QString selectedRowBg = isDark ? QStringLiteral("#234337") : QStringLiteral("#D7E6DD");
+    QString blockedRowBg = isDark ? QStringLiteral("#271519") : QStringLiteral("#F7E6E5");
     QString focusRing = isDark ? QStringLiteral("#8BCBB1") : QStringLiteral("#1B4D3E");
 
     QString badgeUltraBg = isDark ? QStringLiteral("#2A2411") : QStringLiteral("#F5EBD1");
@@ -416,9 +416,13 @@ void Theme::reload() {
     QString dangerText = readable(danger, text1, surfaces);
     QString accentText = readable(accent, text1, surfaces);
 
-    // Zebra Striping & Component Slots
+    // Zebra Striping & Component Slots (richer warm stone-paper in forced light, dynamic mix for custom Omarchy themes)
     QString rowEven = forcedDark ? QStringLiteral("#0F1D18") : (isDark ? mix(deep, window, 0.35) : window);
-    QString rowOdd = forcedDark ? QStringLiteral("#162922") : (isDark ? mix(window, foreground, 0.085) : mix(sidebar, foreground, 0.025));
+    QString rowOdd = forcedDark
+        ? QStringLiteral("#1A3028")
+        : (isDark
+            ? mix(window, foreground, 0.085)
+            : ((window == QLatin1String("#FFFFFF")) ? QStringLiteral("#F0EDE4") : mix(sidebar, foreground, 0.045)));
     QString trackBg = withAlpha(foreground, isDark ? 0.09 : 0.09);
     QString pillBg = withAlpha(foreground, isDark ? 0.07 : 0.06);
 

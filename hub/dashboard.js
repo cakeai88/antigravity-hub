@@ -506,16 +506,10 @@
     }
 
     /* ------------------------------------------------------------
-     * 3. Live 1000ms Countdown Ticker
+     * 3. Live Countdown Ticker (Uniform Xh XXm / Xd XXh, zero seconds)
      * ------------------------------------------------------------ */
     function formatCountdownDiff(diffSec) {
-        if (diffSec <= 0) return t('soon');
-        if (diffSec < 60) return diffSec + 's';
-        if (diffSec < 3600) {
-            const m = Math.floor(diffSec / 60);
-            const s = diffSec % 60;
-            return pad2(m) + 'm ' + pad2(s) + 's';
-        }
+        if (diffSec <= 0) return '0h 00m';
         if (diffSec < 86400) {
             const h = Math.floor(diffSec / 3600);
             const m = Math.floor((diffSec % 3600) / 60);
@@ -571,7 +565,7 @@
             clearInterval(state.countdownTimerId);
         }
         tickCountdowns();
-        state.countdownTimerId = setInterval(tickCountdowns, 1000);
+        state.countdownTimerId = setInterval(tickCountdowns, 10000);
     }
 
     /* ------------------------------------------------------------
@@ -832,11 +826,23 @@
         try {
             const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.hubResize;
             if (!bridge) return;
-            const visibleRows = Math.max(9, Math.min(PAGE_SIZE, totalRows > 0 ? totalRows : 15));
+            const count = totalRows > 0 ? totalRows : 15;
+            const visibleRows = Math.max(9, Math.min(PAGE_SIZE, count));
             const batchBar = document.getElementById('batch-action-bar');
             const offlineBar = document.getElementById('offline-banner');
             const extraH = ((batchBar && !batchBar.hidden) ? 38 : 0) + ((offlineBar && !offlineBar.hidden) ? 32 : 0);
-            const targetH = 154 + visibleRows * 38 + extraH;
+            let targetH = 154 + visibleRows * 38 + extraH;
+            // Measure actual DOM table overflow when all rows fit on one page so the last row is never clipped
+            if (count <= PAGE_SIZE) {
+                const tw = document.querySelector('.table-wrap');
+                if (tw && tw.clientHeight > 0 && tw.scrollHeight > tw.clientHeight + 1) {
+                    const overflow = Math.ceil(tw.scrollHeight - tw.clientHeight);
+                    const domBasedH = Math.ceil(window.innerHeight + overflow);
+                    if (domBasedH > targetH && domBasedH <= 154 + PAGE_SIZE * 38 + extraH + 40) {
+                        targetH = domBasedH;
+                    }
+                }
+            }
             if (targetH !== _lastPostedHeight) {
                 _lastPostedHeight = targetH;
                 bridge.postMessage(targetH);

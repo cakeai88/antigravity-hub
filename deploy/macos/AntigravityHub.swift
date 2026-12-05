@@ -8,10 +8,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var backendProcess: Process?
     private let hubURL = URL(string: "http://127.0.0.1:18088")!
 
-    private let fixedContentWidth: CGFloat = 640.0
-    private let defaultContentSize = NSSize(width: 640, height: 724)
-    private let minContentSize = NSSize(width: 640, height: 496)
-    private var fixedFrameWidth: CGFloat = 640.0
+    private let fixedContentWidth: CGFloat = 560.0
+    private let defaultContentSize = NSSize(width: 560, height: 762)
+    private let minContentSize = NSSize(width: 560, height: 496)
+    private var fixedFrameWidth: CGFloat = 560.0
     private let darkTitlebarColor = NSColor(srgbRed: 0x12 / 255.0, green: 0x22 / 255.0, blue: 0x1D / 255.0, alpha: 1.0)
     private let lightTitlebarColor = NSColor(srgbRed: 0xFF / 255.0, green: 0xFF / 255.0, blue: 0xFF / 255.0, alpha: 1.0)
     private var screenshotPath: String?
@@ -165,23 +165,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private func maxVisibleContentHeight() -> CGFloat {
-        guard let visible = NSScreen.main?.visibleFrame else {
-            return 900.0
+    private func readLocalAccountCount() -> Int? {
+        let home = NSHomeDirectory()
+        let paths = [
+            "\(home)/.antigravity_hub/accounts_hub.json",
+            "\(home)/.antigravity_hub/data/accounts_hub.json"
+        ]
+        for p in paths {
+            if let data = FileManager.default.contents(atPath: p),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let accs = obj["accounts"] as? [String: Any],
+               !accs.isEmpty {
+                return accs.count
+            }
         }
-        let titleBarHeight: CGFloat = 28.0
+        return nil
+    }
+
+    private func actualTitleBarHeight() -> CGFloat {
+        if let win = window {
+            let h = win.frameRect(forContentRect: .zero).height
+            if h >= 20 && h <= 64 {
+                return h
+            }
+        }
+        return 32.0
+    }
+
+    private func maxVisibleContentHeight() -> CGFloat {
+        guard let visible = (window?.screen ?? NSScreen.main)?.visibleFrame else {
+            return 920.0
+        }
+        let titleBarHeight = actualTitleBarHeight()
         return max(minContentSize.height, visible.height - titleBarHeight - 12.0)
     }
 
     private func clampedInitialContentSize() -> NSSize {
-        guard let visible = NSScreen.main?.visibleFrame else {
-            return defaultContentSize
+        let preferredH: CGFloat
+        if let cnt = readLocalAccountCount() {
+            let rows = max(9, min(20, cnt))
+            preferredH = CGFloat(154 + rows * 38)
+        } else {
+            preferredH = defaultContentSize.height
         }
-        let titleBarHeight: CGFloat = 28.0
-        let maxH = max(minContentSize.height, visible.height - titleBarHeight - 16.0)
+        guard let visible = NSScreen.main?.visibleFrame else {
+            return NSSize(width: fixedContentWidth, height: preferredH)
+        }
+        let maxH = max(minContentSize.height, visible.height - 32.0 - 16.0)
         return NSSize(
             width: fixedContentWidth,
-            height: min(defaultContentSize.height, maxH)
+            height: min(preferredH, maxH)
         )
     }
 

@@ -8,8 +8,8 @@ ApplicationWindow {
     id: appWindow
     visible: true
 
-    // Slim locked 640px width with adaptive height (9 to 20 rows, max 20 per page)
-    readonly property int defaultWindowWidth: 640
+    // Slim locked 560px width with adaptive height (9 to 20 rows, max 20 per page)
+    readonly property int defaultWindowWidth: 560
     readonly property int baseChromeHeight: 154
     readonly property int rowHeightPx: 38
     readonly property int minAdaptiveRows: 9
@@ -22,25 +22,67 @@ ApplicationWindow {
     readonly property int screenMaxContentHeight: (Screen && Screen.desktopAvailableHeight >= 640)
         ? Math.max(496, Screen.desktopAvailableHeight - 48)
         : (baseChromeHeight + maxPageRows * rowHeightPx)
-    readonly property int extraChromeHeight: (accountListView && accountListView.selectedCount > 0) ? 38 : 0
+    readonly property int extraChromeHeight: ((accountListView && accountListView.selectedCount > 0) ? 38 : 0)
+        + ((offlineBanner && offlineBanner.visible) ? 32 : 0)
     readonly property int adaptiveWindowHeight: Math.min(
         screenMaxContentHeight,
         baseChromeHeight + adaptiveVisibleRows * rowHeightPx + extraChromeHeight
     )
 
-    minimumWidth: 640
-    maximumWidth: 640
-    width: 640
+    minimumWidth: 560
+    maximumWidth: 560
+    width: 560
     onWidthChanged: {
-        if (width !== 640) {
-            width = 640;
+        if (width !== 560) {
+            width = 560;
         }
     }
     minimumHeight: 496
     height: adaptiveWindowHeight
+
+    // Pulse Wayland xdg_toplevel min_size briefly when compositor (e.g. Omarchy workspace-modes.lua 0.68x cap)
+    // shrinks a newly opened floating window below adaptiveWindowHeight, then restore 496 so manual resize stays unlocked.
+    property int _heightEnforceTicks: 0
+    function enforceAdaptiveHeightIfClamped() {
+        if (cliHeightLocked || !visible) return;
+        var target = adaptiveWindowHeight;
+        if (target < 496) return;
+        if (height < target) {
+            minimumHeight = target;
+            height = target;
+            heightReleaseTimer.restart();
+        }
+    }
+    Timer {
+        id: heightReleaseTimer
+        interval: 260
+        repeat: false
+        onTriggered: {
+            if (appWindow.minimumHeight !== 496) {
+                appWindow.minimumHeight = 496;
+            }
+        }
+    }
+    Timer {
+        id: startupHeightGuardTimer
+        interval: 180
+        repeat: true
+        onTriggered: {
+            appWindow._heightEnforceTicks += 1;
+            appWindow.enforceAdaptiveHeightIfClamped();
+            if (appWindow._heightEnforceTicks >= 4) {
+                stop();
+            }
+        }
+    }
+    Component.onCompleted: {
+        _heightEnforceTicks = 0;
+        startupHeightGuardTimer.restart();
+    }
     onAdaptiveWindowHeightChanged: {
         if (!cliHeightLocked && height !== adaptiveWindowHeight) {
             height = adaptiveWindowHeight;
+            enforceAdaptiveHeightIfClamped();
         }
     }
     title: qsTr("Antigravity Hub")
@@ -253,8 +295,8 @@ ApplicationWindow {
         ColumnLayout {
             id: mainColumn
             anchors.fill: parent
-            anchors.leftMargin: 10
-            anchors.rightMargin: 10
+            anchors.leftMargin: 8
+            anchors.rightMargin: 8
             anchors.topMargin: 8
             anchors.bottomMargin: 8
             spacing: 6

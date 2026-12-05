@@ -62,25 +62,18 @@ qint64 AccountModel::parseIsoTimestamp(const QString &isoStr) {
 
 QString AccountModel::formatCountdown(qint64 targetEpoch, qint64 nowEpoch) {
     if (targetEpoch <= 0) return QStringLiteral("--");
-    qint64 diff = targetEpoch - nowEpoch;
+    const qint64 diff = targetEpoch - nowEpoch;
     if (diff <= 0) {
-        return QStringLiteral("0s");
+        return QStringLiteral("0h 00m");
     }
     const qint64 days = diff / 86400;
     const qint64 hours = (diff % 86400) / 3600;
     const qint64 mins = (diff % 3600) / 60;
-    const qint64 secs = diff % 60;
 
     if (days > 0) {
         return QStringLiteral("%1d %2h").arg(days).arg(hours, 2, 10, QLatin1Char('0'));
     }
-    if (hours > 0) {
-        return QStringLiteral("%1h %2m").arg(hours).arg(mins, 2, 10, QLatin1Char('0'));
-    }
-    if (mins > 0) {
-        return QStringLiteral("%1m %2s").arg(mins, 2, 10, QLatin1Char('0')).arg(secs, 2, 10, QLatin1Char('0'));
-    }
-    return QStringLiteral("%1s").arg(diff);
+    return QStringLiteral("%1h %2m").arg(hours).arg(mins, 2, 10, QLatin1Char('0'));
 }
 
 QString AccountModel::formatWallClock(qint64 epochSec) {
@@ -98,7 +91,7 @@ static QString format5hCountdown(qint64 targetEpoch, qint64 nowEpoch, double quo
         return AccountModel::formatCountdown(targetEpoch, nowEpoch);
     }
     if (targetEpoch > 0 && targetEpoch > nowEpoch - 60 && targetEpoch <= nowEpoch) {
-        return QStringLiteral("0s");
+        return QStringLiteral("0h 00m");
     }
     if (targetEpoch <= 0 && quota5h >= 0.999) {
         return QStringLiteral("4h 59m");
