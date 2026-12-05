@@ -340,6 +340,151 @@ class TestV461UnblockAndStaleCacheGuard(unittest.TestCase):
             after = eng.load_accounts()["accounts"]["dunova8888@gmail.com"]
             self.assertFalse(after["validation_blocked"])
             self.assertIsNone(after["validation_url"])
+            self.assertEqual(after.get("gemini", {}).get("quota_5h"), 1.0)
+
+    def test_v530_keychain_25308_fails_fast_and_throttles_warnings(self):
+        mgr = AntigravityPhysicalManager(data_dir=self.tmp_dir)
+        call_count = {"n": 0}
+
+        def fake_locked_run(cmd, **kwargs):
+            call_count["n"] += 1
+            m = MagicMock()
+            m.returncode = 36
+            m.stderr = "security: SecKeychainItemModifyContent: User interaction is not allowed.\nadd-generic-password: returned -25308\n"
+            return m
+
+        with patch("core.switcher.KeychainFileLock"), \
+             patch.object(mgr, "read_system_credential", return_value=None), \
+             patch("core.switcher.subprocess.run", side_effect=fake_locked_run), \
+             patch("core.switcher.logger.warning") as mock_warn:
+            ok1 = mgr.write_to_macos_keychain("at1", "rt1", email="a@example.com")
+            ok2 = mgr.write_to_macos_keychain("at2", "rt2", email="a@example.com")
+
+        self.assertFalse(ok1)
+        self.assertFalse(ok2)
+        # Must NOT retry 3x per call on deterministic -25308 lockout
+        self.assertEqual(call_count["n"], 2)
+        # Second call within 600s must suppress repeated warning spam
+        self.assertEqual(mock_warn.call_count, 1)
+
+        # After a successful write, throttle state resets
+        def fake_ok_run(cmd, **kwargs):
+            m = MagicMock()
+            m.returncode = 0
+            m.stderr = ""
+            return m
+
+        with patch("core.switcher.KeychainFileLock"), \
+             patch.object(mgr, "read_system_credential", return_value=None), \
+             patch("core.switcher.subprocess.run", side_effect=fake_ok_run):
+            self.assertTrue(mgr.write_to_macos_keychain("at3", "rt3", email="a@example.com"))
+        self.assertEqual(mgr._last_keychain_lock_warn_ts, 0.0)
+
+    def test_v530_manual_refresh_bypasses_validation_cooldown_and_reprobes_fresh_token(self):
+        import hub.server as hs
+
+        now_ts = int(time.time())
+        eng = hs.HubEngine()
+        acc = {
+            "id": "acc-cd-1",
+            "email": "cakeai99@gmail.com",
+            "access_token": "stale_at",
+            "refresh_token": "1//valid_rt",
+            "expires_at": now_ts + 2000,
+            "validation_blocked": True,
+            "validation_blocked_reason": "VALIDATION_REQUIRED",
+            "validation_cooldown_until": now_ts + 500,
+        }
+
+        # 1. Automated refresh (default ignore_validation_cooldown=False) still honors 10-min cooldown
+        with patch.object(eng, "fetch_live_quota") as mock_fetch:
+            ok_auto = eng.refresh_single_account_quota("cakeai99@gmail.com", acc, probe_meta=False)
+        self.assertFalse(ok_auto)
+        mock_fetch.assert_not_called()
+
+        # 2. Manual refresh (ignore_validation_cooldown=True) bypasses cooldown AND forces fresh token if cached token gets 403
+        def fake_ensure(a_obj, force=False):
+            if force:
+                a_obj["access_token"] = "brand_new_at"
+                return "brand_new_at", True
+            return "stale_at", False
+
+        def fake_quota(tok, **kwargs):
+            if tok == "stale_at":
+                return {}, {}, "https://accounts.google.com/v3/signin/continue?plt=OLD"
+            return {"gemini-5h": 0.92, "gemini-weekly": 0.41}, {}, None
+
+        with patch.object(eng, "ensure_fresh_token", side_effect=fake_ensure), \
+             patch.object(eng, "fetch_live_quota", side_effect=fake_quota), \
+             patch.object(eng, "fetch_model_matrix_and_quotas", return_value={"ok": False}), \
+             patch.object(eng, "fetch_code_assist_profile", return_value={"ok": False}), \
+             patch.object(eng, "_sync_antigravity_tools_cache", return_value=None):
+            ok_manual = eng.refresh_single_account_quota(
+                "cakeai99@gmail.com", acc, probe_meta=False, ignore_validation_cooldown=True
+            )
+
+        self.assertTrue(ok_manual)
+        self.assertFalse(acc["validation_blocked"])
+        self.assertEqual(acc["validation_cooldown_until"], 0)
+        self.assertEqual(acc["access_token"], "brand_new_at")
+
+    def test_v530_unblock_adaptive_schedule_and_force_token_check(self):
+        import hub.server as hs
+
+        self.assertEqual(hs.HubEngine._compute_unblock_poll_interval(0), 3.0)
+        self.assertEqual(hs.HubEngine._compute_unblock_poll_interval(119.9), 3.0)
+        self.assertEqual(hs.HubEngine._compute_unblock_poll_interval(120.0), 5.0)
+        self.assertEqual(hs.HubEngine._compute_unblock_poll_interval(299.9), 5.0)
+        self.assertEqual(hs.HubEngine._compute_unblock_poll_interval(300.0), 10.0)
+
+        hub_file = os.path.join(self.hub_dir, "accounts_hub.json")
+        now_ts = int(time.time())
+        with open(hub_file, "w", encoding="utf-8") as f:
+            json.dump({
+                "active_email": "active@gmail.com",
+                "accounts": {
+                    "cakeai99@gmail.com": {
+                        "id": "id-99",
+                        "email": "cakeai99@gmail.com",
+                        "access_token": "cached_at",
+                        "refresh_token": "1//rt99",
+                        "expires_at": now_ts + 2400,
+                        "validation_blocked": True,
+                        "validation_cooldown_until": now_ts + 550,
+                    }
+                },
+            }, f)
+
+        with patch.object(hs, "ACCOUNTS_HUB_FILE", hub_file), \
+             patch.object(hs, "ANTIGRAVITY_TOOLS_ACCOUNTS_DIR", self.tools_acc_dir), \
+             patch.object(hs, "HUB_DIR", self.hub_dir):
+            eng = hs.HubEngine()
+
+            def fake_ensure(a_obj, force=False):
+                if force:
+                    a_obj["access_token"] = "minted_at"
+                    return "minted_at", True
+                return "cached_at", False
+
+            def fake_quota(tok, **kwargs):
+                if tok == "cached_at":
+                    return {}, {}, "https://accounts.google.com/v3/signin/continue?plt=STILL_OLD"
+                return {"gemini-5h": 0.88, "3p-5h": 0.77}, {"gemini-5h": "2026-12-06T00:00:00Z"}, None
+
+            with patch.object(eng, "ensure_fresh_token", side_effect=fake_ensure), \
+                 patch.object(eng, "fetch_live_quota", side_effect=fake_quota), \
+                 patch.object(eng, "_sync_antigravity_tools_cache", return_value=None):
+                res = eng.probe_and_prepare_unblock("cakeai99@gmail.com", force_token=True)
+
+            self.assertTrue(res["found"])
+            self.assertTrue(res["unblocked"])
+            self.assertEqual(res["status"], "unblocked")
+            saved = eng.load_accounts()["accounts"]["cakeai99@gmail.com"]
+            self.assertFalse(saved["validation_blocked"])
+            self.assertEqual(saved["gemini"]["quota_5h"], 0.88)
+            self.assertEqual(saved["claude"]["quota_5h"], 0.77)
+            st = eng.get_unblock_status("cakeai99@gmail.com")
+            self.assertEqual(st["items"]["cakeai99@gmail.com"]["status"], "unblocked")
 
 
 class TestV462SwitchHardeningAndAntiBounce(unittest.TestCase):

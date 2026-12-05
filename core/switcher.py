@@ -633,11 +633,23 @@ class AntigravityPhysicalManager:
                 try:
                     res = subprocess.run(cmd, input=stdin_cmd, capture_output=True, text=True, timeout=5)
                     if res.returncode == 0:
+                        self._last_keychain_lock_warn_ts = 0.0
                         logger.info("🔑 [macOS Keychain] 凭据已成功原子写入系统钥匙串！")
                         return True
-                    else:
-                        logger.warning(f"⚠️ 写入 Keychain 失败 (尝试 {attempt}/3): {res.stderr}")
-                        time.sleep(0.1 * attempt)
+                    err_txt = str(res.stderr or "")
+                    if "-25308" in err_txt or "User interaction is not allowed" in err_txt:
+                        now_mono = time.monotonic()
+                        last_warn = float(getattr(self, "_last_keychain_lock_warn_ts", 0.0) or 0.0)
+                        if last_warn <= 0.0 or (now_mono - last_warn) >= 600.0:
+                            self._last_keychain_lock_warn_ts = now_mono
+                            logger.warning(
+                                "⚠️ macOS Keychain 不可交互 (-25308，钥匙串已锁定或进程脱离 Aqua GUI 会话)，"
+                                "已跳过重试；~/.gemini/ 文件凭据仍正常同步。"
+                                "请运行 deploy/macos/restart_hub_daemon.sh 通过 Aqua LaunchAgent 重启守护进程。"
+                            )
+                        return False
+                    logger.warning(f"⚠️ 写入 Keychain 失败 (尝试 {attempt}/3): {err_txt}")
+                    time.sleep(0.1 * attempt)
                 except Exception as e:
                     logger.error(f"❌ 执行 security 命令异常: {e}")
                     time.sleep(0.1 * attempt)

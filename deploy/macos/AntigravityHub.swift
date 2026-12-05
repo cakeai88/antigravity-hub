@@ -382,36 +382,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         DispatchQueue.global(qos: .userInitiated).async {
             let home = NSHomeDirectory()
             if !self.isPortListening() {
-                let pythonBin = self.resolvePythonBinary(home: home)
-                let startScript = "\(home)/Projects/antigravity-hub/start_hub.py"
-                let logDir = "\(home)/Library/Logs"
-                let logPath = "\(logDir)/antigravity-hub.log"
-                try? FileManager.default.createDirectory(atPath: logDir, withIntermediateDirectories: true)
-                if !FileManager.default.fileExists(atPath: logPath) {
-                    FileManager.default.createFile(atPath: logPath, contents: nil)
+                let daemonLabel = "com.dunova.antigravity-hub.daemon"
+                let plistPath = "\(home)/Library/LaunchAgents/\(daemonLabel).plist"
+                var startedByLaunchd = false
+                if FileManager.default.fileExists(atPath: plistPath) {
+                    let uid = getuid()
+                    let target = "gui/\(uid)/\(daemonLabel)"
+                    let kick = Process()
+                    kick.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+                    kick.arguments = ["kickstart", target]
+                    kick.standardOutput = FileHandle.nullDevice
+                    kick.standardError = FileHandle.nullDevice
+                    try? kick.run()
+                    kick.waitUntilExit()
+                    if kick.terminationStatus != 0 {
+                        let boot = Process()
+                        boot.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+                        boot.arguments = ["bootstrap", "gui/\(uid)", plistPath]
+                        boot.standardOutput = FileHandle.nullDevice
+                        boot.standardError = FileHandle.nullDevice
+                        try? boot.run()
+                        boot.waitUntilExit()
+                        startedByLaunchd = (boot.terminationStatus == 0)
+                    } else {
+                        startedByLaunchd = true
+                    }
                 }
+                if !startedByLaunchd {
+                    let pythonBin = self.resolvePythonBinary(home: home)
+                    let startScript = "\(home)/Projects/antigravity-hub/start_hub.py"
+                    let logDir = "\(home)/Library/Logs"
+                    let logPath = "\(logDir)/antigravity-hub.log"
+                    try? FileManager.default.createDirectory(atPath: logDir, withIntermediateDirectories: true)
+                    if !FileManager.default.fileExists(atPath: logPath) {
+                        FileManager.default.createFile(atPath: logPath, contents: nil)
+                    }
 
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: pythonBin)
-                proc.arguments = [startScript, "--port", "18088"]
-                proc.currentDirectoryURL = URL(fileURLWithPath: "\(home)/Projects/antigravity-hub")
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: pythonBin)
+                    proc.arguments = [startScript, "--port", "18088"]
+                    proc.currentDirectoryURL = URL(fileURLWithPath: "\(home)/Projects/antigravity-hub")
 
-                var env = ProcessInfo.processInfo.environment
-                env["PYTHONUNBUFFERED"] = "1"
-                env["ANTIGRAVITY_HUB_DIR"] = "\(home)/.antigravity_hub"
-                env["PATH"] = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-                proc.environment = env
+                    var env = ProcessInfo.processInfo.environment
+                    env["PYTHONUNBUFFERED"] = "1"
+                    env["ANTIGRAVITY_HUB_DIR"] = "\(home)/.antigravity_hub"
+                    env["PATH"] = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+                    proc.environment = env
 
-                if let logHandle = FileHandle(forWritingAtPath: logPath) {
-                    logHandle.seekToEndOfFile()
-                    proc.standardOutput = logHandle
-                    proc.standardError = logHandle
-                }
-                do {
-                    try proc.run()
-                    self.backendProcess = proc
-                } catch {
-                    NSLog("Failed to spawn Antigravity Hub backend: \(error)")
+                    if let logHandle = FileHandle(forWritingAtPath: logPath) {
+                        logHandle.seekToEndOfFile()
+                        proc.standardOutput = logHandle
+                        proc.standardError = logHandle
+                    }
+                    do {
+                        try proc.run()
+                        self.backendProcess = proc
+                    } catch {
+                        NSLog("Failed to spawn Antigravity Hub backend: \(error)")
+                    }
                 }
             }
 

@@ -418,5 +418,18 @@
   "%1 · PRO %2 · FREE %3": "%1 · PRO %2 · FREE %3",
   "Refresh Selected": "Refresh Selected",
   "20/page": "20/page",
-  "%1 · PRO %2 (ULTRA %3) · FREE %4": "%1 · PRO %2 (ULTRA %3) · FREE %4"
+  "%1 · PRO %2 (ULTRA %3) · FREE %4": "%1 · PRO %2 (ULTRA %3) · FREE %4",
+  "Recheck Unblock": "Recheck Unblock (~1s)",
+  "Copy Unblock URL": "Copy Unblock URL",
+  "Refreshed (%1/%2), unblocked: %3": "Refreshed (%1/%2), unblocked: %3",
+  "Refreshed (%1/%2); %3 still require Google verification: %4": "Refreshed (%1/%2); %3 still require Google verification: %4",
+  "%1 is already healthy and has been unlocked!": "%1 is already healthy and has been unlocked!",
+  "%1 is region-restricted; please update country association.": "%1 is region-restricted; please update country association.",
+  "%1 returned TOS ban from Google and cannot be unlocked via verification.": "%1 returned TOS ban from Google and cannot be unlocked via verification.",
+  "Unblock opened for %1 (auto-watching for 10 min).": "Unblock opened for %1 (auto-watching for 10 min).",
+  "%1 verified and unlocked with live quotas!": "%1 verified and unlocked with live quotas!",
+  "Probe failed for %1 (network/SSL error). Try copying the unblock URL.": "Probe failed for %1 (network/SSL error). Try copying the unblock URL.",
+  "Google still requires verification for %1 (complete auth_success_gemini).": "Google still requires verification for %1 (complete auth_success_gemini).",
+  "Fresh unblock link copied for %1": "Fresh unblock link copied for %1",
+  "No unblock URL available for %1": "No unblock URL available for %1"
 }

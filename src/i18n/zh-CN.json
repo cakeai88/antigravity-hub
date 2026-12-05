@@ -412,5 +412,18 @@
   "%1 · PRO %2 · FREE %3": "共 %1 · PRO %2 · FREE %3",
   "Refresh Selected": "刷新选中",
   "20/page": "20/页",
-  "%1 · PRO %2 (ULTRA %3) · FREE %4": "共 %1 · PRO %2 (ULTRA %3) · FREE %4"
+  "%1 · PRO %2 (ULTRA %3) · FREE %4": "共 %1 · PRO %2 (ULTRA %3) · FREE %4",
+  "Recheck Unblock": "立即复检解封 (秒测)",
+  "Copy Unblock URL": "复制解封链接",
+  "Refreshed (%1/%2), unblocked: %3": "刷新完成 (%1/%2)，已自动解封: %3",
+  "Refreshed (%1/%2); %3 still require Google verification: %4": "刷新完成 (%1/%2)，%3 个仍需 Google 验证: %4",
+  "%1 is already healthy and has been unlocked!": "%1 云端已恢复健康，自动解锁！",
+  "%1 is region-restricted; please update country association.": "%1 为地区受限，请前往修改地区关联。",
+  "%1 returned TOS ban from Google and cannot be unlocked via verification.": "%1 返回 Google TOS 封禁，无法通过验证页解锁。",
+  "Unblock opened for %1 (auto-watching for 10 min).": "已为 %1 打开独立浏览器解封（自动监听 10 分钟）。",
+  "%1 verified and unlocked with live quotas!": "%1 验证通过，已解锁并回填最新配额！",
+  "Probe failed for %1 (network/SSL error). Try copying the unblock URL.": "%1 探测失败（网络/SSL 异常），可尝试复制解封链接。",
+  "Google still requires verification for %1 (complete auth_success_gemini).": "Google 仍要求验证 %1（请确认完成 auth_success_gemini 跳转）。",
+  "Fresh unblock link copied for %1": "已复制 %1 的最新解封链接",
+  "No unblock URL available for %1": "%1 暂无可用解封链接"
 }

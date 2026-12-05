@@ -36,7 +36,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "5.2.0"
+__version__ = "5.3.0"
 __canonical_version_tag__ = "20261203-v4.6.1-MACOS_KEYCHAIN_AND_UNBLOCK_FIX"
 __last_updated__ = "2026-12-03 11:10:00"
 __canonical_doctrine__ = "Antigravity Hub v4.6.1：对齐 Antigravity 2.37+ macOS Keychain 全字段结构体、修复一键解封 Token 续签/401 死循环与跨平台风控状态融合"
@@ -262,7 +262,14 @@ def launch_browser_for_auth(url: str, isolated: bool = True, profile_name: str =
                             break
                 if "XDG_RUNTIME_DIR" not in env:
                     env["XDG_RUNTIME_DIR"] = f"/run/user/{uid}"
-                subprocess.Popen(cmd, env=env)
+                subprocess.Popen(
+                    cmd,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
                 logger.info(f"🚀 [浏览器调起 Linux] 已拉起 {app_name} (isolated={isolated}): {url}")
                 return True
         except Exception as e:
@@ -2305,83 +2312,396 @@ class HubEngine:
             fixed_raw = f"{clean_raw}{sep}authuser={urllib.parse.quote(email)}"
         return f"https://accounts.google.com/AccountChooser?Email={urllib.parse.quote(email)}&continue={urllib.parse.quote(fixed_raw)}"
 
-    def probe_and_prepare_unblock(self, email: str) -> Dict[str, Any]:
-        """解封前先确保 Token 新鲜，向 Google 拉取实时配额或最新 plt 验证链接并落盘更新"""
+    @staticmethod
+    def _compute_unblock_poll_interval(elapsed_sec: float) -> float:
+        """自适应解封监听间隔：前 2 分钟 3s 秒级响应，2 至 5 分钟 5s，5 至 10 分钟 10s。"""
+        if elapsed_sec < 120.0:
+            return 3.0
+        if elapsed_sec < 300.0:
+            return 5.0
+        return 10.0
+
+    @staticmethod
+    def _hydrate_recovered_quotas(acc: Dict[str, Any], quotas: Dict[str, Any], resets: Dict[str, Any]) -> None:
+        """解封复权时直接回填本次探测拿到的实时配额与重置时间，避免滞留旧快照或二次重复请求。"""
+        now_ts = int(time.time())
+        if not isinstance(quotas, dict) or not quotas:
+            return
+        g_obj = acc.setdefault("gemini", {})
+        c_obj = acc.setdefault("claude", {})
+        rst = resets if isinstance(resets, dict) else {}
+        if "gemini-5h" in quotas:
+            acc["has_5h"] = True
+            g_obj["quota_5h"] = quotas["gemini-5h"]
+            if rst.get("gemini-5h"):
+                g_obj["reset_time_5h"] = rst["gemini-5h"]
+        if "gemini-weekly" in quotas:
+            g_obj["quota_weekly"] = quotas["gemini-weekly"]
+            if rst.get("gemini-weekly"):
+                g_obj["reset_time_weekly"] = rst["gemini-weekly"]
+                g_obj["reset_time"] = rst["gemini-weekly"]
+        if "3p-5h" in quotas:
+            acc["has_5h"] = True
+            c_obj["quota_5h"] = quotas["3p-5h"]
+            if rst.get("3p-5h"):
+                c_obj["reset_time_5h"] = rst["3p-5h"]
+        if "3p-weekly" in quotas:
+            c_obj["quota_weekly"] = quotas["3p-weekly"]
+            if rst.get("3p-weekly"):
+                c_obj["reset_time_weekly"] = rst["3p-weekly"]
+                c_obj["reset_time"] = rst["3p-weekly"]
+        acc["last_refreshed_ts"] = now_ts
+
+    def _set_unblock_state(self, email: str, **fields: Any) -> Dict[str, Any]:
+        with self.lock:
+            store = getattr(self, "_unblock_states", None)
+            if store is None:
+                store = {}
+                self._unblock_states = store
+            cur = dict(store.get(email) or {"email": email})
+            cur.update(fields)
+            cur["updated_ts"] = int(time.time())
+            store[email] = cur
+            return dict(cur)
+
+    def is_watching_unblock(self, email: str) -> bool:
+        with self.lock:
+            watchers = getattr(self, "_active_unblock_watchers", None)
+            if watchers and email in watchers:
+                return True
+            st = (getattr(self, "_unblock_states", None) or {}).get(email)
+            return bool(st and st.get("status") == "watching" and int(st.get("expires_ts") or 0) > int(time.time()))
+
+    def get_unblock_status(self, email: str = "") -> Dict[str, Any]:
+        now_ts = int(time.time())
+        with self.lock:
+            store = dict(getattr(self, "_unblock_states", None) or {})
+            watchers = set(getattr(self, "_active_unblock_watchers", None) or set())
+        items: Dict[str, Dict[str, Any]] = {}
+        watching_emails: List[str] = []
+        for em, raw in store.items():
+            if email and em.lower() != email.strip().lower():
+                continue
+            row = dict(raw)
+            is_w = (em in watchers) and row.get("status") == "watching"
+            exp_ts = int(row.get("expires_ts") or 0)
+            row["watching"] = is_w
+            row["remaining_sec"] = max(0, exp_ts - now_ts) if is_w else 0
+            items[em] = row
+            if is_w:
+                watching_emails.append(em)
+        return {"ok": True, "items": items, "watching_emails": sorted(watching_emails), "now_ts": now_ts}
+
+    def start_unblock_watcher(
+        self,
+        email: str,
+        acc_id: str,
+        smart_url: str = "",
+        profile_name: str = "",
+        max_duration_sec: float = 600.0,
+    ) -> int:
+        """启动或重置该账号的 10 分钟自适应解封监听线程（重复点击解封会刷新截止时间）。"""
+        now_ts = int(time.time())
+        with self.lock:
+            gens = getattr(self, "_unblock_watcher_gen", None)
+            if gens is None:
+                gens = {}
+                self._unblock_watcher_gen = gens
+            gen = int(gens.get(email, 0)) + 1
+            gens[email] = gen
+        self._set_unblock_state(
+            email,
+            status="watching",
+            reason="VALIDATION_REQUIRED",
+            started_ts=now_ts,
+            expires_ts=now_ts + int(max_duration_sec),
+            attempt=0,
+            last_probe_ts=now_ts,
+            smart_url=smart_url,
+            profile_name=profile_name,
+            message="已拉起独立浏览器，正在自动监听验证结果（最长 10 分钟）",
+        )
+        threading.Thread(
+            target=self.watch_unblock_recovery,
+            args=(email, acc_id),
+            kwargs={"watcher_gen": gen, "max_duration_sec": max_duration_sec},
+            daemon=True,
+        ).start()
+        return gen
+
+    def probe_and_prepare_unblock(self, email: str, force_token: bool = False) -> Dict[str, Any]:
+        """解封前先确保 Token 新鲜，绕过 10 分钟冷却向 Google 实时探测配额、精细分诊或拉取最新 plt 链接。"""
         data = self.load_accounts()
         acc = data.get("accounts", {}).get(email)
         if not isinstance(acc, dict):
-            return {"found": False, "unblocked": False}
+            return {
+                "found": False,
+                "unblocked": False,
+                "status": "not_found",
+                "reason": "NOT_FOUND",
+                "message": "未找到该账号",
+            }
 
         acc_id = str(acc.get("id") or "")
         proxy_url = str(acc.get("proxy_url") or "").strip()
+        profile_name = get_account_browser_profile(email)
+        has_rt = bool(acc.get("refresh_token") or (acc.get("token") or {}).get("refresh_token"))
+
         at, was_refreshed = self.ensure_fresh_token(acc)
-        quotas, _, fresh_val_url = (
+        quotas, resets, fresh_val_url = (
             (self.fetch_live_quota(at, proxy_url=proxy_url) if proxy_url else self.fetch_live_quota(at))
             if at else ({}, {}, None)
         )
         triage = self._pop_last_403(at) if at else None
-        if not quotas and not fresh_val_url and triage is None and (acc.get("refresh_token") or (acc.get("token") or {}).get("refresh_token")):
+
+        need_forced_reprobe = (
+            has_rt
+            and not quotas
+            and (
+                (not fresh_val_url and triage is None)
+                or (force_token and not was_refreshed and (fresh_val_url is not None or (triage and triage.get("kind") == "validation_required")))
+            )
+        )
+        if need_forced_reprobe:
             at_forced, ok_forced = self.ensure_fresh_token(acc, force=True)
             if ok_forced and at_forced:
                 at = at_forced
                 was_refreshed = True
-                quotas, _, fresh_val_url = (
+                quotas, resets, fresh_val_url = (
                     self.fetch_live_quota(at, proxy_url=proxy_url) if proxy_url else self.fetch_live_quota(at)
                 )
-                self._pop_last_403(at)
+                triage = self._pop_last_403(at)
 
         if quotas:
-            acc["validation_blocked"] = False
-            acc["validation_url"] = None
-            acc["validation_blocked_reason"] = None
-            acc["validation_cooldown_until"] = 0
+            with self.lock:
+                latest_data = self.load_accounts()
+                target = latest_data.get("accounts", {}).get(email)
+                if isinstance(target, dict):
+                    if was_refreshed and acc.get("access_token"):
+                        target["access_token"] = acc["access_token"]
+                        if acc.get("expires_at"):
+                            target["expires_at"] = acc["expires_at"]
+                        if acc.get("expiry_timestamp"):
+                            target["expiry_timestamp"] = acc["expiry_timestamp"]
+                    target["validation_blocked"] = False
+                    target["validation_url"] = None
+                    target["validation_blocked_reason"] = None
+                    target["validation_cooldown_until"] = 0
+                    self._hydrate_recovered_quotas(target, quotas, resets)
+                    self.save_accounts(latest_data)
             self._sync_antigravity_tools_cache(acc_id, validation_blocked=False)
-            self.save_accounts(data)
+            self._set_unblock_state(
+                email,
+                status="unblocked",
+                reason="OK",
+                recovered_ts=int(time.time()),
+                smart_url="",
+                profile_name=profile_name,
+                message="云端已恢复健康，已自动解锁并回填最新配额！",
+            )
             logger.info(f"🎉 [一键解封] 账号 {email} 云端已恢复健康，直接自动解锁！")
-            return {"found": True, "unblocked": True, "acc_id": acc_id}
+            return {
+                "found": True,
+                "unblocked": True,
+                "status": "unblocked",
+                "reason": "OK",
+                "acc_id": acc_id,
+                "profile_name": profile_name,
+                "smart_url": "",
+                "message": "云端已恢复健康，已自动解锁！",
+            }
 
-        raw_url = fresh_val_url or acc.get("validation_url") or ""
+        if triage and triage.get("kind") == "location_unsupported":
+            reg_reason = triage.get("reason") or "UNSUPPORTED_LOCATION"
+            reg_url = build_region_change_url(email)
+            with self.lock:
+                latest_data = self.load_accounts()
+                target = latest_data.get("accounts", {}).get(email)
+                if isinstance(target, dict):
+                    target["region_restricted"] = True
+                    target["region_code"] = target.get("region_code") or "CN"
+                    target["region_reason"] = reg_reason
+                    target["region_change_url"] = reg_url
+                    target["_region_checked_ts"] = int(time.time())
+                    self.save_accounts(latest_data)
+            self._set_unblock_state(
+                email,
+                status="region_restricted",
+                reason=reg_reason,
+                smart_url=reg_url,
+                profile_name=profile_name,
+                message=f"账号为地区受限 ({reg_reason})，请前往修改地区关联",
+            )
+            return {
+                "found": True,
+                "unblocked": False,
+                "status": "region_restricted",
+                "reason": reg_reason,
+                "acc_id": acc_id,
+                "profile_name": profile_name,
+                "smart_url": reg_url,
+                "message": f"账号为地区受限 ({reg_reason})，需修改地区关联",
+            }
+
+        if triage and triage.get("kind") == "tos_banned":
+            ban_reason = triage.get("reason") or "TOS_VIOLATION"
+            with self.lock:
+                latest_data = self.load_accounts()
+                target = latest_data.get("accounts", {}).get(email)
+                if isinstance(target, dict):
+                    target["banned"] = True
+                    target["ban_reason"] = ban_reason
+                    self.save_accounts(latest_data)
+            self._set_unblock_state(
+                email,
+                status="tos_banned",
+                reason=ban_reason,
+                smart_url="",
+                profile_name=profile_name,
+                message=f"Google 返回 TOS 封禁 ({ban_reason})，无法通过验证页解锁",
+            )
+            return {
+                "found": True,
+                "unblocked": False,
+                "status": "tos_banned",
+                "reason": ban_reason,
+                "acc_id": acc_id,
+                "profile_name": profile_name,
+                "smart_url": "",
+                "message": f"Google 返回 TOS 封禁 ({ban_reason})",
+            }
+
+        is_val_required = (fresh_val_url is not None) or bool(triage and triage.get("kind") == "validation_required")
+        raw_url = fresh_val_url or (triage.get("validation_url") if triage else None) or acc.get("validation_url") or ""
+        smart_url = self._build_unblock_smart_url(email, raw_url)
         dirty = was_refreshed
         if fresh_val_url and fresh_val_url != acc.get("validation_url"):
-            acc["validation_url"] = fresh_val_url
-            acc["validation_blocked"] = True
-            acc["validation_blocked_reason"] = "VALIDATION_REQUIRED"
-            self._sync_antigravity_tools_cache(acc_id, validation_blocked=True, val_url=fresh_val_url)
             dirty = True
         if dirty:
-            self.save_accounts(data)
+            with self.lock:
+                latest_data = self.load_accounts()
+                target = latest_data.get("accounts", {}).get(email)
+                if isinstance(target, dict):
+                    if was_refreshed and acc.get("access_token"):
+                        target["access_token"] = acc["access_token"]
+                        if acc.get("expires_at"):
+                            target["expires_at"] = acc["expires_at"]
+                        if acc.get("expiry_timestamp"):
+                            target["expiry_timestamp"] = acc["expiry_timestamp"]
+                    if fresh_val_url:
+                        target["validation_url"] = fresh_val_url
+                        target["validation_blocked"] = True
+                        target["validation_blocked_reason"] = "VALIDATION_REQUIRED"
+                    self.save_accounts(latest_data)
+            if fresh_val_url:
+                self._sync_antigravity_tools_cache(acc_id, validation_blocked=True, val_url=fresh_val_url)
 
+        status_code = "validation_required" if is_val_required else "probe_error"
+        reason_code = "VALIDATION_REQUIRED" if is_val_required else "NETWORK_OR_EMPTY"
+        msg_txt = (
+            "Google 仍返回 VALIDATION_REQUIRED，请确认用该邮箱完成验证并跳转至 auth_success_gemini"
+            if is_val_required
+            else "本次探测未收到配额或验证链接（网络/SSL 异常），可复制解封链接重试"
+        )
+        cd_rem = max(0, int(acc.get("validation_cooldown_until") or 0) - int(time.time()))
+        if not self.is_watching_unblock(email):
+            self._set_unblock_state(
+                email,
+                status=status_code,
+                reason=reason_code,
+                last_probe_ts=int(time.time()),
+                smart_url=smart_url,
+                profile_name=profile_name,
+                message=msg_txt,
+            )
         return {
             "found": True,
             "unblocked": False,
+            "status": status_code,
+            "reason": reason_code,
             "acc_id": acc_id,
-            "smart_url": self._build_unblock_smart_url(email, raw_url),
+            "profile_name": profile_name,
+            "raw_url": raw_url,
+            "smart_url": smart_url,
+            "cooldown_remaining": cd_rem,
+            "watching": self.is_watching_unblock(email),
+            "message": msg_txt,
         }
 
-    def watch_unblock_recovery(self, email: str, acc_id: str, max_attempts: int = 45, poll_interval: float = 4.0) -> None:
-        """后台监听解封结果，每轮自动确保有效 Token，彻底杜绝过期 Token 401 刷屏死循环"""
+    def watch_unblock_recovery(
+        self,
+        email: str,
+        acc_id: str,
+        max_attempts: Optional[int] = None,
+        poll_interval: Optional[float] = None,
+        watcher_gen: Optional[int] = None,
+        max_duration_sec: float = 600.0,
+    ) -> None:
+        """后台监听解封结果：默认 10 分钟自适应轮询 (3s -> 5s -> 10s)，自动确保 Token 新鲜并在复权时原子回填配额。"""
         with self.lock:
             watchers = getattr(self, "_active_unblock_watchers", None)
             if watchers is None:
                 watchers = set()
                 self._active_unblock_watchers = watchers
-            if email in watchers:
+            gens = getattr(self, "_unblock_watcher_gen", None)
+            if gens is None:
+                gens = {}
+                self._unblock_watcher_gen = gens
+            if watcher_gen is None:
+                if email in watchers:
+                    return
+                watcher_gen = int(gens.get(email, 0)) + 1
+                gens[email] = watcher_gen
+            elif int(gens.get(email, 0)) != watcher_gen:
                 return
             watchers.add(email)
 
+        fixed_mode = (max_attempts is not None) or (poll_interval is not None)
+        eff_max_attempts = int(max_attempts) if max_attempts is not None else 120
+        start_mono = time.monotonic()
+        attempt = 0
         try:
-            for _ in range(max_attempts):
-                if poll_interval > 0:
-                    time.sleep(poll_interval)
+            while True:
+                if fixed_mode:
+                    if attempt >= eff_max_attempts:
+                        break
+                    sleep_sec = float(poll_interval) if poll_interval is not None else 4.0
+                else:
+                    elapsed = time.monotonic() - start_mono
+                    if elapsed >= max_duration_sec:
+                        self._set_unblock_state(
+                            email,
+                            status="timeout",
+                            reason="VALIDATION_REQUIRED",
+                            attempt=attempt,
+                            last_probe_ts=int(time.time()),
+                            message="10 分钟自动监听已结束，可点右键「立即复检解封」或再次点击解封",
+                        )
+                        logger.info(f"⏱️ [解封监听超时] 账号 {email} 已监听 {int(elapsed)}s ({attempt} 轮) 仍未通过 Google 验证")
+                        break
+                    sleep_sec = self._compute_unblock_poll_interval(elapsed)
+
+                if sleep_sec > 0:
+                    time.sleep(sleep_sec)
+
+                with self.lock:
+                    cur_gen = int(getattr(self, "_unblock_watcher_gen", {}).get(email, 0))
+                if cur_gen != watcher_gen:
+                    return
+
+                attempt += 1
                 d_now = self.load_accounts()
                 a_now = d_now.get("accounts", {}).get(email)
                 if not isinstance(a_now, dict) or not a_now.get("validation_blocked"):
+                    self._set_unblock_state(email, status="unblocked", reason="OK", recovered_ts=int(time.time()))
                     break
+
                 p_url = str(a_now.get("proxy_url") or "").strip()
-                cur_at, refreshed_now = self.ensure_fresh_token(a_now)
+                periodic_force = (not fixed_mode) and (attempt % 10 == 0)
+                cur_at, refreshed_now = self.ensure_fresh_token(a_now, force=periodic_force)
                 if not cur_at:
                     continue
-                q_res, _, fresh_val = (
+                q_res, r_res, fresh_val = (
                     self.fetch_live_quota(cur_at, proxy_url=p_url) if p_url else self.fetch_live_quota(cur_at)
                 )
                 triage = self._pop_last_403(cur_at)
@@ -2389,27 +2709,113 @@ class HubEngine:
                     cur_at_2, ok_2 = self.ensure_fresh_token(a_now, force=True)
                     if ok_2 and cur_at_2:
                         refreshed_now = True
-                        q_res, _, fresh_val = (
+                        q_res, r_res, fresh_val = (
                             self.fetch_live_quota(cur_at_2, proxy_url=p_url) if p_url else self.fetch_live_quota(cur_at_2)
                         )
-                        self._pop_last_403(cur_at_2)
+                        triage = self._pop_last_403(cur_at_2)
+
                 if q_res:
-                    a_now["validation_blocked"] = False
-                    a_now["validation_url"] = None
-                    a_now["validation_blocked_reason"] = None
-                    a_now["validation_cooldown_until"] = 0
+                    with self.lock:
+                        latest_data = self.load_accounts()
+                        target = latest_data.get("accounts", {}).get(email)
+                        if isinstance(target, dict):
+                            if refreshed_now and a_now.get("access_token"):
+                                target["access_token"] = a_now["access_token"]
+                                if a_now.get("expires_at"):
+                                    target["expires_at"] = a_now["expires_at"]
+                                if a_now.get("expiry_timestamp"):
+                                    target["expiry_timestamp"] = a_now["expiry_timestamp"]
+                            target["validation_blocked"] = False
+                            target["validation_url"] = None
+                            target["validation_blocked_reason"] = None
+                            target["validation_cooldown_until"] = 0
+                            self._hydrate_recovered_quotas(target, q_res, r_res)
+                            self.save_accounts(latest_data)
                     self._sync_antigravity_tools_cache(acc_id, validation_blocked=False)
-                    self.save_accounts(d_now)
+                    self._set_unblock_state(
+                        email,
+                        status="unblocked",
+                        reason="OK",
+                        attempt=attempt,
+                        recovered_ts=int(time.time()),
+                        smart_url="",
+                        message="验证通过，已自动解封复权并更新配额！",
+                    )
                     logger.info(f"🎉 [后台监听解封成功] 账号 {email} 验证通过，已自动复权！")
                     break
-                if fresh_val and fresh_val != a_now.get("validation_url"):
-                    a_now["validation_url"] = fresh_val
-                    refreshed_now = True
-                if refreshed_now:
-                    self.save_accounts(d_now)
+
+                if triage and triage.get("kind") == "location_unsupported":
+                    reg_reason = triage.get("reason") or "UNSUPPORTED_LOCATION"
+                    reg_url = build_region_change_url(email)
+                    with self.lock:
+                        latest_data = self.load_accounts()
+                        target = latest_data.get("accounts", {}).get(email)
+                        if isinstance(target, dict):
+                            target["region_restricted"] = True
+                            target["region_reason"] = reg_reason
+                            target["region_change_url"] = reg_url
+                            target["_region_checked_ts"] = int(time.time())
+                            self.save_accounts(latest_data)
+                    self._set_unblock_state(
+                        email,
+                        status="region_restricted",
+                        reason=reg_reason,
+                        attempt=attempt,
+                        smart_url=reg_url,
+                        message=f"账号为地区受限 ({reg_reason})，已停止验证轮询",
+                    )
+                    break
+
+                if triage and triage.get("kind") == "tos_banned":
+                    ban_reason = triage.get("reason") or "TOS_VIOLATION"
+                    with self.lock:
+                        latest_data = self.load_accounts()
+                        target = latest_data.get("accounts", {}).get(email)
+                        if isinstance(target, dict):
+                            target["banned"] = True
+                            target["ban_reason"] = ban_reason
+                            self.save_accounts(latest_data)
+                    self._set_unblock_state(
+                        email,
+                        status="tos_banned",
+                        reason=ban_reason,
+                        attempt=attempt,
+                        message=f"Google 返回 TOS 封禁 ({ban_reason})，已停止轮询",
+                    )
+                    break
+
+                url_changed = bool(fresh_val and fresh_val != a_now.get("validation_url"))
+                if refreshed_now or url_changed:
+                    with self.lock:
+                        latest_data = self.load_accounts()
+                        target = latest_data.get("accounts", {}).get(email)
+                        if isinstance(target, dict):
+                            if refreshed_now and a_now.get("access_token"):
+                                target["access_token"] = a_now["access_token"]
+                                if a_now.get("expires_at"):
+                                    target["expires_at"] = a_now["expires_at"]
+                                if a_now.get("expiry_timestamp"):
+                                    target["expiry_timestamp"] = a_now["expiry_timestamp"]
+                            if url_changed:
+                                target["validation_url"] = fresh_val
+                            self.save_accounts(latest_data)
+
+                if not fixed_mode:
+                    upd_url = self._build_unblock_smart_url(email, fresh_val) if fresh_val else None
+                    patch_fields: Dict[str, Any] = {
+                        "status": "watching",
+                        "attempt": attempt,
+                        "last_probe_ts": int(time.time()),
+                        "reason": "VALIDATION_REQUIRED" if (fresh_val or (triage and triage.get("kind") == "validation_required")) else "WAITING",
+                    }
+                    if upd_url:
+                        patch_fields["smart_url"] = upd_url
+                    self._set_unblock_state(email, **patch_fields)
         finally:
             with self.lock:
-                getattr(self, "_active_unblock_watchers", set()).discard(email)
+                cur_gen = int(getattr(self, "_unblock_watcher_gen", {}).get(email, 0))
+                if cur_gen == watcher_gen:
+                    getattr(self, "_active_unblock_watchers", set()).discard(email)
 
     def ensure_fresh_token(self, acc: Dict[str, Any], force: bool = False) -> Tuple[Optional[str], bool]:
         """
@@ -2493,7 +2899,13 @@ class HubEngine:
 
             return at, True
 
-    def refresh_single_account_quota(self, email: str, acc: Dict[str, Any], probe_meta: bool = False) -> bool:
+    def refresh_single_account_quota(
+        self,
+        email: str,
+        acc: Dict[str, Any],
+        probe_meta: bool = False,
+        ignore_validation_cooldown: bool = False,
+    ) -> bool:
         acc_id = acc.get("id", "")
         rt = acc.get("refresh_token")
 
@@ -2502,7 +2914,7 @@ class HubEngine:
             logger.debug(f"账号 {email} 已禁用或封禁，跳过本次配额探测")
             return False
         val_cd = int(acc.get("validation_cooldown_until") or 0)
-        if val_cd > now_ts_chk:
+        if (not ignore_validation_cooldown) and val_cd > now_ts_chk:
             logger.debug(f"账号 {email} 处于临时验证冷却期 (剩余 {val_cd - now_ts_chk}s)，跳过本次配额探测")
             return False
 
@@ -2524,6 +2936,24 @@ class HubEngine:
             new_at, ok = self.ensure_fresh_token(acc, force=True)
             if ok and new_at:
                 at = new_at
+                was_refreshed = True
+                quotas, resets, val_url = (
+                    self.fetch_live_quota(at, proxy_url=proxy_url) if proxy_url else self.fetch_live_quota(at)
+                )
+                triage = self._pop_last_403(at)
+        elif (
+            ignore_validation_cooldown
+            and acc.get("validation_blocked")
+            and not quotas
+            and not was_refreshed
+            and rt
+            and (val_url is not None or (triage and triage.get("kind") == "validation_required"))
+        ):
+            # 手动刷新风控账号时，额外现签一次新 access_token 复测，防止旧 Token 缓存遮蔽刚完成的解封
+            new_at, ok = self.ensure_fresh_token(acc, force=True)
+            if ok and new_at:
+                at = new_at
+                was_refreshed = True
                 quotas, resets, val_url = (
                     self.fetch_live_quota(at, proxy_url=proxy_url) if proxy_url else self.fetch_live_quota(at)
                 )
@@ -2839,7 +3269,7 @@ class HubEngine:
         acc["last_refreshed_ts"] = int(time.time())
         return True
 
-    def refresh_all_quotas(self) -> int:
+    def refresh_all_quotas(self, ignore_validation_cooldown: bool = False) -> int:
         if self.refreshing_now:
             return 0
         self.refreshing_now = True
@@ -2848,6 +3278,7 @@ class HubEngine:
             accounts = data.get("accounts", {})
             success_count = 0
             items = list(accounts.items())
+            was_blocked_map = {em: bool(a.get("validation_blocked")) for em, a in items if isinstance(a, dict)}
             # 方案 A 防扫池关联：随机乱序 + 低并发(max_workers=2) + 按槽位错峰抖动，彻底消除瞬间齐射指纹
             random.shuffle(items)
             enable_jitter = (os.environ.get("ANTIGRAVITY_FAST_TEST", "") != "1")
@@ -2859,7 +3290,15 @@ class HubEngine:
                     delay_ms = delays_ms[idx] if idx < len(delays_ms) else 0
                     if enable_jitter and delay_ms > 0:
                         time.sleep(delay_ms / 1000.0)
-                    ok = self.refresh_single_account_quota(email, acc, probe_meta=True)
+                    if ignore_validation_cooldown:
+                        ok = self.refresh_single_account_quota(
+                            email,
+                            acc,
+                            probe_meta=True,
+                            ignore_validation_cooldown=True,
+                        )
+                    else:
+                        ok = self.refresh_single_account_quota(email, acc, probe_meta=True)
                     return (email, ok)
                 except Exception as e:
                     logger.error(f"错峰刷新账号 {email} 配额失败: {e}")
@@ -2870,6 +3309,24 @@ class HubEngine:
                 for email, ok in results:
                     if ok:
                         success_count += 1
+
+            still_blocked: List[str] = []
+            recovered: List[str] = []
+            for email, refreshed_acc in items:
+                if not isinstance(refreshed_acc, dict):
+                    continue
+                if refreshed_acc.get("validation_blocked"):
+                    still_blocked.append(email.split("@", 1)[0])
+                elif was_blocked_map.get(email):
+                    recovered.append(email.split("@", 1)[0])
+                    self._set_unblock_state(email, status="unblocked", reason="OK", recovered_ts=int(time.time()))
+
+            self._last_refresh_summary = {
+                "ok": success_count,
+                "total": len(accounts),
+                "blocked": sorted(still_blocked),
+                "recovered": sorted(recovered),
+            }
 
             with self.lock:
                 latest_data = self.load_accounts()
@@ -2884,7 +3341,12 @@ class HubEngine:
         finally:
             self.refreshing_now = False
 
-    def refresh_accounts_by_emails(self, emails: Any, probe_meta: bool = False) -> int:
+    def refresh_accounts_by_emails(
+        self,
+        emails: Any,
+        probe_meta: bool = False,
+        ignore_validation_cooldown: bool = False,
+    ) -> int:
         """仅针对指定邮箱子集执行低并发错峰配额刷新（例如预热完成后精准刷新实际预热账号）。"""
         if not emails:
             return 0
@@ -2917,10 +3379,18 @@ class HubEngine:
         delays_ms = compute_refresh_slot_delays_ms(len(targets), max_concurrency=2)
         success_count = 0
 
+        was_blocked_map = {em: bool(a.get("validation_blocked")) for em, a in targets}
         if len(targets) == 1:
             email, acc = targets[0]
             try:
-                if self.refresh_single_account_quota(email, acc, probe_meta=probe_meta):
+                ok_one = (
+                    self.refresh_single_account_quota(
+                        email, acc, probe_meta=probe_meta, ignore_validation_cooldown=True
+                    )
+                    if ignore_validation_cooldown
+                    else self.refresh_single_account_quota(email, acc, probe_meta=probe_meta)
+                )
+                if ok_one:
                     success_count = 1
             except Exception as e:
                 logger.error(f"按邮箱精准刷新账号 {email} 失败: {e}")
@@ -2931,7 +3401,14 @@ class HubEngine:
                     delay_ms = delays_ms[idx] if idx < len(delays_ms) else 0
                     if enable_jitter and delay_ms > 0:
                         time.sleep(delay_ms / 1000.0)
-                    return (email, self.refresh_single_account_quota(email, acc, probe_meta=probe_meta))
+                    ok_w = (
+                        self.refresh_single_account_quota(
+                            email, acc, probe_meta=probe_meta, ignore_validation_cooldown=True
+                        )
+                        if ignore_validation_cooldown
+                        else self.refresh_single_account_quota(email, acc, probe_meta=probe_meta)
+                    )
+                    return (email, ok_w)
                 except Exception as e:
                     logger.error(f"按邮箱精准刷新账号 {email} 失败: {e}")
                     return (email, False)
@@ -2940,6 +3417,19 @@ class HubEngine:
                 for _, ok in executor.map(_worker, enumerate(targets)):
                     if ok:
                         success_count += 1
+
+        still_blocked = sorted([em.split("@", 1)[0] for em, a in targets if a.get("validation_blocked")])
+        recovered = []
+        for em, a in targets:
+            if was_blocked_map.get(em) and not a.get("validation_blocked"):
+                recovered.append(em.split("@", 1)[0])
+                self._set_unblock_state(em, status="unblocked", reason="OK", recovered_ts=int(time.time()))
+        self._last_refresh_summary = {
+            "ok": success_count,
+            "total": len(targets),
+            "blocked": still_blocked,
+            "recovered": sorted(recovered),
+        }
 
         # 仅合并本次实际刷新的目标邮箱回最新账本，绝不覆盖并发切号或全池刷新对其他账号的改动
         with self.lock:
@@ -3821,7 +4311,16 @@ def render_table_rows(include_oob: bool = False) -> str:
                 f'onclick="event.stopPropagation();" title="关联地区受限，点击前往修改">解锁</a>'
             )
         elif is_blocked:
-            main_btn_html = '<button type="button" class="btn-act btn-unblock" onclick="doUnblock(this)" title="拉起独立浏览器解封">解封</button>'
+            if ENGINE.is_watching_unblock(email):
+                main_btn_html = (
+                    '<button type="button" class="btn-act btn-unblock is-watching" data-watching="1" '
+                    'onclick="doUnblock(this)" title="后台自动监听解封中（点击可重开验证页，右键可秒测或复制链接）">验证中</button>'
+                )
+            else:
+                main_btn_html = (
+                    '<button type="button" class="btn-act btn-unblock" '
+                    'onclick="doUnblock(this)" title="拉起独立浏览器解封（右键可秒测或复制解封链接）">解封</button>'
+                )
         elif bool(acc.get("refresh_token", "")):
             main_btn_html = '<button type="button" class="btn-act btn-switch" onclick="doSwitch(this)" title="切换为此账号">切换</button>'
         else:
@@ -4369,6 +4868,14 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.end_headers()
             self.wfile.write(json.dumps(data).encode("utf-8"))
+        elif parsed.path == "/api/unblock/status":
+            q_email = (urllib.parse.parse_qs(parsed.query).get("email", [""])[0] or "").strip()
+            st_obj = ENGINE.get_unblock_status(q_email)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(json.dumps(st_obj, ensure_ascii=False).encode("utf-8"))
+            return
         elif parsed.path == "/api/settings":
             cfg = get_hub_settings()
             rot_cfg = get_auto_rotation_config()
@@ -4575,17 +5082,22 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             except Exception:
                 pass
             if req_email:
-                ENGINE.refresh_accounts_by_emails([req_email], probe_meta=True)
+                ENGINE.refresh_accounts_by_emails([req_email], probe_meta=True, ignore_validation_cooldown=True)
             else:
                 try:
                     ENGINE.auto_ingest_system_account()
                 except Exception as e:
                     logger.warning(f"刷新前嗅探活跃账号异常: {e}")
-                # 手动点击刷新按钮时按需向 Google 同步最新配额，日常后台彻底静默零轮询
-                ENGINE.refresh_all_quotas()
+                # 手动点击刷新按钮时绕过 10 分钟临时验证冷却，按需向 Google 同步最新配额
+                ENGINE.refresh_all_quotas(ignore_validation_cooldown=True)
+            summary = getattr(ENGINE, "_last_refresh_summary", None) or {}
             html = render_table_rows(include_oob=True)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("X-Refresh-Ok", str(summary.get("ok", "")))
+            self.send_header("X-Refresh-Total", str(summary.get("total", "")))
+            self.send_header("X-Refresh-Blocked", urllib.parse.quote(",".join(summary.get("blocked") or [])))
+            self.send_header("X-Refresh-Recovered", urllib.parse.quote(",".join(summary.get("recovered") or [])))
             self.end_headers()
             self.wfile.write(html.encode("utf-8"))
 
@@ -4643,28 +5155,81 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                 self.send_response(500)
                 self.end_headers()
 
+        elif parsed.path == "/api/unblock/check":
+            req_email = ""
+            force_tok = True
+            try:
+                if post_data.strip().startswith("{"):
+                    req_j = json.loads(post_data)
+                    req_email = str(req_j.get("email") or "").strip()
+                    if "force_token" in req_j:
+                        force_tok = bool(req_j.get("force_token"))
+                else:
+                    req_email = (params.get("email", [""])[0] or "").strip()
+            except Exception:
+                pass
+            if not req_email:
+                res_obj: Dict[str, Any] = {"ok": False, "found": False, "unblocked": False, "status": "bad_request", "message": "缺少 email 参数"}
+            else:
+                prep = ENGINE.probe_and_prepare_unblock(req_email, force_token=force_tok)
+                res_obj = {"ok": bool(prep.get("found")), "email": req_email, **prep}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(json.dumps(res_obj, ensure_ascii=False).encode("utf-8"))
+            return
+
         elif parsed.path == "/api/unblock":
-            email = params.get("email", [""])[0]
+            email = ""
+            open_browser = True
+            try:
+                if post_data.strip().startswith("{"):
+                    req_j = json.loads(post_data)
+                    email = str(req_j.get("email") or "").strip()
+                    if "open_browser" in req_j:
+                        open_browser = bool(req_j.get("open_browser"))
+                else:
+                    email = (params.get("email", [""])[0] or "").strip()
+                    if params.get("open_browser", [""])[0].lower() in ("0", "false", "no"):
+                        open_browser = False
+            except Exception:
+                email = (params.get("email", [""])[0] or "").strip()
+
+            hdr_status = "not_found"
+            hdr_reason = ""
+            hdr_url = ""
             if email:
-                prep = ENGINE.probe_and_prepare_unblock(email)
-                if prep.get("found") and not prep.get("unblocked"):
+                prep = ENGINE.probe_and_prepare_unblock(email, force_token=False)
+                hdr_status = str(prep.get("status") or ("unblocked" if prep.get("unblocked") else "not_found"))
+                hdr_reason = str(prep.get("reason") or "")
+                hdr_url = str(prep.get("smart_url") or "")
+                if prep.get("found") and not prep.get("unblocked") and hdr_status not in ("tos_banned",):
                     smart_url = prep["smart_url"]
                     acc_id = prep.get("acc_id", "")
-                    profile_name = get_account_browser_profile(email)
+                    profile_name = prep.get("profile_name") or get_account_browser_profile(email)
 
-                    # 方案 A 强隔离：强制使用该账号专属独立浏览器容器 (--user-data-dir)，彻底杜绝 Cookie 串号
-                    launch_browser_for_auth(smart_url, isolated=True, profile_name=profile_name)
-                    logger.info(f"🚀 [一键解封·独立容器] 已为 {email} 拉起独立容器 ({profile_name}): {smart_url}")
+                    if open_browser and smart_url:
+                        # 方案 A 强隔离：强制使用该账号专属独立浏览器容器 (--user-data-dir)，彻底杜绝 Cookie 串号
+                        launch_browser_for_auth(smart_url, isolated=True, profile_name=profile_name)
+                        logger.info(f"🚀 [一键解封·独立容器] 已为 {email} 拉起独立容器 ({profile_name}): {smart_url}")
 
-                    threading.Thread(
-                        target=ENGINE.watch_unblock_recovery,
-                        args=(email, acc_id),
-                        daemon=True,
-                    ).start()
+                    if hdr_status in ("validation_required", "probe_error"):
+                        ENGINE.start_unblock_watcher(
+                            email,
+                            acc_id,
+                            smart_url=smart_url,
+                            profile_name=profile_name,
+                            max_duration_sec=600.0,
+                        )
+                        hdr_status = "watching"
 
             html = render_table_rows(include_oob=True)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("X-Unblock-Status", hdr_status)
+            self.send_header("X-Unblock-Reason", urllib.parse.quote(hdr_reason))
+            if hdr_url:
+                self.send_header("X-Unblock-Url", urllib.parse.quote(hdr_url, safe=":/?&=%"))
             self.end_headers()
             self.wfile.write(html.encode("utf-8"))
 

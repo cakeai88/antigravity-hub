@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Manage Antigravity Hub macOS background daemon inside the user's Aqua GUI launchd domain.
+# Running under gui/<uid> (LimitLoadToSessionType=Aqua) avoids SSH session Keychain -25308 errors.
+set -euo pipefail
+
+LABEL="com.dunova.antigravity-hub.daemon"
+REPO_DIR="$HOME/Projects/antigravity-hub"
+PORT="18088"
+NICE_LEVEL=""
+PY_BIN=""
+UNINSTALL="0"
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --repo) REPO_DIR="$2"; shift 2 ;;
+    --port) PORT="$2"; shift 2 ;;
+    --nice) NICE_LEVEL="$2"; shift 2 ;;
+    --python) PY_BIN="$2"; shift 2 ;;
+    --uninstall) UNINSTALL="1"; shift ;;
+    *) echo "Unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+UID_NUM="$(id -u)"
+DOMAIN="gui/${UID_NUM}"
+PLIST_DIR="$HOME/Library/LaunchAgents"
+PLIST_PATH="${PLIST_DIR}/${LABEL}.plist"
+LOG_DIR="$HOME/Library/Logs"
+LOG_PATH="${LOG_DIR}/antigravity-hub.log"
+START_SCRIPT="${REPO_DIR}/start_hub.py"
+
+if [ "$UNINSTALL" = "1" ]; then
+  launchctl bootout "${DOMAIN}/${LABEL}" 2>/dev/null || true
+  rm -f "$PLIST_PATH"
+  echo "UNINSTALLED=${PLIST_PATH}"
+  exit 0
+fi
+
+if [ ! -f "$START_SCRIPT" ]; then
+  echo "start_hub.py not found: $START_SCRIPT" >&2
+  exit 1
+fi
+
+if [ -z "$PY_BIN" ]; then
+  RUNNING_PY="$(ps -eo command= | awk '/[s]tart_hub\.py/{print $1; exit}' || true)"
+  for cand in \
+    "$RUNNING_PY" \
+    "$HOME/.local/bin/python3.14" \
+    "$HOME/.local/bin/python3" \
+    "/opt/homebrew/bin/python3" \
+    "/usr/local/bin/python3" \
+    "$(command -v python3 2>/dev/null || true)"; do
+    if [ -n "$cand" ] && [ -x "$cand" ]; then
+      PY_BIN="$cand"
+      break
+    fi
+  done
+fi
+
+if [ -z "$PY_BIN" ] || [ ! -x "$PY_BIN" ]; then
+  echo "No executable python3 binary found" >&2
+  exit 1
+fi
+
+mkdir -p "$PLIST_DIR" "$LOG_DIR"
+touch "$LOG_PATH"
+
+NICE_XML=""
+if [ -n "$NICE_LEVEL" ]; then
+  NICE_XML="    <key>Nice</key>
+    <integer>${NICE_LEVEL}</integer>
+"
+fi
+
+TMP_PLIST="${PLIST_PATH}.tmp.$$"
+cat >"$TMP_PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>${LABEL}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>${PY_BIN}</string>
+        <string>${START_SCRIPT}</string>
+        <string>--port</string>
+        <string>${PORT}</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>${REPO_DIR}</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PYTHONUNBUFFERED</key>
+        <string>1</string>
+        <key>ANTIGRAVITY_HUB_DIR</key>
+        <string>${HOME}/.antigravity_hub</string>
+        <key>PATH</key>
+        <string>${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    </dict>
+    <key>LimitLoadToSessionType</key>
+    <array>
+        <string>Aqua</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>3</integer>
+${NICE_XML}    <key>StandardOutPath</key>
+    <string>${LOG_PATH}</string>
+    <key>StandardErrorPath</key>
+    <string>${LOG_PATH}</string>
+</dict>
+</plist>
+EOF
+plutil -lint "$TMP_PLIST" >/dev/null
+mv -f "$TMP_PLIST" "$PLIST_PATH"
+chmod 644 "$PLIST_PATH"
+
+# Unload prior service definition cleanly so updated plist arguments always take effect.
+launchctl bootout "${DOMAIN}/${LABEL}" 2>/dev/null || true
+
+# Terminate ONLY stray legacy start_hub.py instances matching exact port (never broad pkill).
+LEGACY_PIDS="$(ps -eo pid=,command= | awk -v p="--port ${PORT}" '/[s]tart_hub\.py/ && (index($0, p) > 0 || index($0, "--port") == 0){print $1}' || true)"
+for pid in $LEGACY_PIDS; do
+  kill "$pid" 2>/dev/null || true
+done
+for _ in 1 2 3 4 5 6 7 8; do
+  STILL_ALIVE="$(ps -eo pid=,command= | awk -v p="--port ${PORT}" '/[s]tart_hub\.py/ && (index($0, p) > 0 || index($0, "--port") == 0){print $1}' || true)"
+  [ -z "$STILL_ALIVE" ] && break
+  sleep 0.3
+done
+
+if launchctl print "$DOMAIN" >/dev/null 2>&1; then
+  launchctl bootstrap "$DOMAIN" "$PLIST_PATH"
+  launchctl kickstart -k "${DOMAIN}/${LABEL}"
+  LAUNCH_MODE="launchd_aqua"
+else
+  if [ -n "$NICE_LEVEL" ]; then
+    nohup nice -n "$NICE_LEVEL" "$PY_BIN" "$START_SCRIPT" --port "$PORT" >>"$LOG_PATH" 2>&1 </dev/null &
+  else
+    nohup "$PY_BIN" "$START_SCRIPT" --port "$PORT" >>"$LOG_PATH" 2>&1 </dev/null &
+  fi
+  disown || true
+  LAUNCH_MODE="nohup_fallback"
+fi
+
+# Wait up to 8s for HTTP readiness on localhost.
+HTTP_CODE="000"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+  HTTP_CODE="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/api/status" || echo "000")"
+  [ "$HTTP_CODE" = "200" ] && break
+  sleep 0.5
+done
+
+NEW_PID="$(ps -eo pid=,command= | awk '/[s]tart_hub\.py/{print $1; exit}' || true)"
+echo "LAUNCH_MODE=${LAUNCH_MODE} PY_BIN=${PY_BIN} PID=${NEW_PID} HTTP=${HTTP_CODE} LOG=${LOG_PATH}"
+test "$HTTP_CODE" = "200"

@@ -2730,6 +2730,28 @@ Item {
         }
 
         MenuItem {
+            text: qsTr("Recheck Unblock")
+            visible: rowContextMenu.targetBlocked && !rowContextMenu.targetRegionRestricted
+            height: visible ? 28 : 0
+            onTriggered: {
+                if (backend && typeof backend.checkUnblockStatus === "function") {
+                    backend.checkUnblockStatus(rowContextMenu.targetEmail);
+                }
+            }
+        }
+
+        MenuItem {
+            text: qsTr("Copy Unblock URL")
+            visible: rowContextMenu.targetBlocked && !rowContextMenu.targetRegionRestricted
+            height: visible ? 28 : 0
+            onTriggered: {
+                if (backend && typeof backend.copyUnblockUrl === "function") {
+                    backend.copyUnblockUrl(rowContextMenu.targetEmail);
+                }
+            }
+        }
+
+        MenuItem {
             text: rowContextMenu.targetIsPro ? qsTr("Set Tier: FREE") : qsTr("Set Tier: PRO")
             visible: !rowContextMenu.targetIsUltra
             height: visible ? 28 : 0

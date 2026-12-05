@@ -162,6 +162,12 @@ void BackendController::executePost(const QString &path,
         setBusy(false);
         int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         QByteArray respBody = reply->readAll();
+        m_lastRespHeaders.clear();
+        const auto &rawPairs = reply->rawHeaderPairs();
+        for (const auto &pair : rawPairs) {
+            m_lastRespHeaders.insert(QString::fromLatin1(pair.first).toLower(),
+                                     QString::fromUtf8(pair.second));
+        }
 
         if (reply->error() == QNetworkReply::NoError && statusCode >= 200 && statusCode < 300) {
             if (onSuccess) {
@@ -274,13 +280,32 @@ void BackendController::setRotationMode(const QString &mode)
 void BackendController::refreshQuota(bool force)
 {
     Q_UNUSED(force);
-    // 契约: POST /api/refresh
+    // 契约: POST /api/refresh (手动刷新自动绕过 10 分钟临时验证冷却)
     executePost(QStringLiteral("/api/refresh"), QByteArray(), QString(),
                 tr("Refresh Quotas"), [this](const QByteArray &, int) {
         if (m_accountModel) m_accountModel->reload();
         emit accountsReloadRequested();
-        emit notificationRequested(tr("Refresh Quotas"),
-                                  tr("All accounts quota refreshed from Google"), false);
+
+        const QString okCnt = m_lastRespHeaders.value(QStringLiteral("x-refresh-ok"));
+        const QString totCnt = m_lastRespHeaders.value(QStringLiteral("x-refresh-total"));
+        const QString blockedRaw = QUrl::fromPercentEncoding(
+            m_lastRespHeaders.value(QStringLiteral("x-refresh-blocked")).toUtf8());
+        const QString recoveredRaw = QUrl::fromPercentEncoding(
+            m_lastRespHeaders.value(QStringLiteral("x-refresh-recovered")).toUtf8());
+
+        if (!recoveredRaw.isEmpty() && blockedRaw.isEmpty()) {
+            emit notificationRequested(tr("Refresh Quotas"),
+                                      tr("Refreshed (%1/%2), unblocked: %3").arg(okCnt, totCnt, recoveredRaw), false);
+        } else if (!blockedRaw.isEmpty() && !okCnt.isEmpty() && !totCnt.isEmpty()) {
+            const int bCount = blockedRaw.split(QLatin1Char(','), Qt::SkipEmptyParts).size();
+            emit notificationRequested(tr("Refresh Quotas"),
+                                      tr("Refreshed (%1/%2); %3 still require Google verification: %4")
+                                          .arg(okCnt, totCnt, QString::number(bCount), blockedRaw),
+                                      true);
+        } else {
+            emit notificationRequested(tr("Refresh Quotas"),
+                                      tr("All accounts quota refreshed from Google"), false);
+        }
     });
 }
 
@@ -303,9 +328,94 @@ void BackendController::unblockAccount(const QString &email)
     QByteArray body = "email=" + QUrl::toPercentEncoding(trimmed);
     executePost(QStringLiteral("/api/unblock"), body, QStringLiteral("application/x-www-form-urlencoded"),
                 tr("Unblock Account"), [this, trimmed](const QByteArray &, int) {
+        if (m_accountModel) m_accountModel->reload();
+        emit accountsReloadRequested();
         const QString disp = m_isMasked ? AccountModel::computeMaskedUsername(trimmed) : trimmed;
-        emit notificationRequested(tr("Unblock Wizard"),
-                                  tr("Unblock initiated for %1. Browser opened if puzzle required.").arg(disp), false);
+        const QString st = m_lastRespHeaders.value(QStringLiteral("x-unblock-status"));
+        if (st == QStringLiteral("unblocked")) {
+            emit notificationRequested(tr("Unblock Wizard"),
+                                      tr("%1 is already healthy and has been unlocked!").arg(disp), false);
+        } else if (st == QStringLiteral("region_restricted")) {
+            emit notificationRequested(tr("Unblock Wizard"),
+                                      tr("%1 is region-restricted; please update country association.").arg(disp), true);
+        } else if (st == QStringLiteral("tos_banned")) {
+            emit notificationRequested(tr("Unblock Wizard"),
+                                      tr("%1 returned TOS ban from Google and cannot be unlocked via verification.").arg(disp), true);
+        } else {
+            emit notificationRequested(tr("Unblock Wizard"),
+                                      tr("Unblock opened for %1 (auto-watching for 10 min).").arg(disp), false);
+        }
+    });
+}
+
+void BackendController::checkUnblockStatus(const QString &email)
+{
+    const QString trimmed = email.trimmed();
+    if (trimmed.isEmpty()) return;
+
+    QJsonObject payload;
+    payload.insert(QStringLiteral("email"), trimmed);
+    payload.insert(QStringLiteral("force_token"), true);
+    executePost(QStringLiteral("/api/unblock/check"),
+                QJsonDocument(payload).toJson(QJsonDocument::Compact),
+                QStringLiteral("application/json; charset=utf-8"),
+                tr("Recheck Unblock"), [this, trimmed](const QByteArray &respBody, int) {
+        const QString disp = m_isMasked ? AccountModel::computeMaskedUsername(trimmed) : trimmed;
+        const QJsonObject obj = QJsonDocument::fromJson(respBody).object();
+        const bool unblocked = obj.value(QStringLiteral("unblocked")).toBool();
+        const QString st = obj.value(QStringLiteral("status")).toString();
+        if (m_accountModel) m_accountModel->reload();
+        emit accountsReloadRequested();
+
+        if (unblocked || st == QStringLiteral("unblocked")) {
+            emit notificationRequested(tr("Recheck Unblock"),
+                                      tr("%1 verified and unlocked with live quotas!").arg(disp), false);
+        } else if (st == QStringLiteral("region_restricted")) {
+            emit notificationRequested(tr("Recheck Unblock"),
+                                      tr("%1 is region-restricted; please update country association.").arg(disp), true);
+        } else if (st == QStringLiteral("tos_banned")) {
+            emit notificationRequested(tr("Recheck Unblock"),
+                                      tr("%1 returned TOS ban from Google and cannot be unlocked via verification.").arg(disp), true);
+        } else if (st == QStringLiteral("probe_error")) {
+            emit notificationRequested(tr("Recheck Unblock"),
+                                      tr("Probe failed for %1 (network/SSL error). Try copying the unblock URL.").arg(disp), true);
+        } else {
+            emit notificationRequested(tr("Recheck Unblock"),
+                                      tr("Google still requires verification for %1 (complete auth_success_gemini).").arg(disp), true);
+        }
+    });
+}
+
+void BackendController::copyUnblockUrl(const QString &email)
+{
+    const QString trimmed = email.trimmed();
+    if (trimmed.isEmpty()) return;
+
+    QJsonObject payload;
+    payload.insert(QStringLiteral("email"), trimmed);
+    payload.insert(QStringLiteral("force_token"), false);
+    executePost(QStringLiteral("/api/unblock/check"),
+                QJsonDocument(payload).toJson(QJsonDocument::Compact),
+                QStringLiteral("application/json; charset=utf-8"),
+                tr("Copy Unblock URL"), [this, trimmed](const QByteArray &respBody, int) {
+        const QString disp = m_isMasked ? AccountModel::computeMaskedUsername(trimmed) : trimmed;
+        const QJsonObject obj = QJsonDocument::fromJson(respBody).object();
+        if (obj.value(QStringLiteral("unblocked")).toBool()) {
+            if (m_accountModel) m_accountModel->reload();
+            emit accountsReloadRequested();
+            emit notificationRequested(tr("Copy Unblock URL"),
+                                      tr("%1 is already healthy and has been unlocked!").arg(disp), false);
+            return;
+        }
+        const QString url = obj.value(QStringLiteral("smart_url")).toString().trimmed();
+        if (!url.isEmpty()) {
+            copyToClipboard(url);
+            emit notificationRequested(tr("Copy Unblock URL"),
+                                      tr("Fresh unblock link copied for %1").arg(disp), false);
+        } else {
+            emit notificationRequested(tr("Copy Unblock URL"),
+                                      tr("No unblock URL available for %1").arg(disp), true);
+        }
     });
 }
 

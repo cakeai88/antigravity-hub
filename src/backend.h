@@ -71,6 +71,8 @@ public:
     Q_INVOKABLE void refreshQuota(bool force = false);
     Q_INVOKABLE void triggerPrewarm();
     Q_INVOKABLE void unblockAccount(const QString &email);
+    Q_INVOKABLE void checkUnblockStatus(const QString &email);
+    Q_INVOKABLE void copyUnblockUrl(const QString &email);
     Q_INVOKABLE void openRegionChange(const QString &email, const QString &customUrl = QString());
     Q_INVOKABLE void setAccountTier(const QString &email, const QString &tierOverride);
     Q_INVOKABLE void saveSettings(const QJsonObject &settings);
@@ -164,6 +166,7 @@ private:
 
     // 模型引用
     AccountModel *m_accountModel = nullptr;
+    QMap<QString, QString> m_lastRespHeaders;
 };
 
 #endif // BACKEND_H

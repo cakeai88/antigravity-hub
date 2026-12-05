@@ -82,7 +82,18 @@
             ctxPin: '置顶账号',
             ctxRefresh: '单独刷新配额',
             ctxCopy: '复制邮箱',
-            ctxUnblock: '解除限制',
+            ctxUnblock: '打开解封页',
+            ctxRecheckUnblock: '立即复检解封 (秒测)',
+            ctxCopyUnblockUrl: '复制解封链接',
+            unblockWatching: '已打开独立浏览器，自动监听 10 分钟',
+            unblockAlreadyOk: '云端已恢复健康，已自动解锁！',
+            unblockChecking: '正在绕过冷却实时探测...',
+            unblockStillBlocked: 'Google 仍要求验证（请完成 auth_success_gemini 跳转）',
+            unblockUrlCopied: '已复制最新解封链接',
+            unblockUrlMissing: '暂无可用解封链接',
+            unblockRecoveredToast: '验证通过，已自动解封复权！',
+            unblockTimeoutToast: '10 分钟自动监听已结束，可右键立即复检',
+            unblockWatchingBtn: '验证中',
             ctxToggleTier: '切换类别 (PRO/FREE)',
             ctxExport: '导出 Token',
             ctxDelete: '删除账号',
@@ -166,7 +177,18 @@
             ctxPin: 'Pin to Top',
             ctxRefresh: 'Refresh Quota',
             ctxCopy: 'Copy Email',
-            ctxUnblock: 'Unblock Account',
+            ctxUnblock: 'Open Unblock Page',
+            ctxRecheckUnblock: 'Recheck Unblock (~1s)',
+            ctxCopyUnblockUrl: 'Copy Unblock Link',
+            unblockWatching: 'Unblock window launched (watching 10 min)',
+            unblockAlreadyOk: 'Already healthy and unlocked!',
+            unblockChecking: 'Probing Google live...',
+            unblockStillBlocked: 'Google still requires verification (complete auth_success_gemini)',
+            unblockUrlCopied: 'Fresh unblock link copied',
+            unblockUrlMissing: 'No unblock URL available',
+            unblockRecoveredToast: 'verified and unlocked!',
+            unblockTimeoutToast: '10 min auto-watch ended; right-click to recheck',
+            unblockWatchingBtn: 'Verify',
             ctxToggleTier: 'Toggle Tier (PRO/FREE)',
             ctxExport: 'Export Token',
             ctxDelete: 'Delete Account',
@@ -195,6 +217,8 @@
         refreshTimerId: null,
         countdownTimerId: null,
         oauthPollTimerId: null,
+        unblockPollTimerId: null,
+        watchedUnblockEmails: new Set(),
         currentOAuthUrl: '',
         currentOAuthState: '',
         pendingConfirmCb: null,
@@ -393,8 +417,9 @@
     /* ------------------------------------------------------------
      * 2. Toast & Non-blocking Modals
      * ------------------------------------------------------------ */
-    function showToast(msg, type) {
+    function showToast(msg, type, durationMs) {
         const kind = type || 'info';
+        const ttl = Number(durationMs) > 0 ? Number(durationMs) : (kind === 'error' ? 4200 : 2800);
         const container = document.getElementById('toast-container') || document.getElementById('toast');
         if (!container) return;
 
@@ -409,7 +434,7 @@
             state.toastTimerId = setTimeout(() => {
                 container.classList.remove('show');
                 container.innerHTML = '';
-            }, 2800);
+            }, ttl);
         } else {
             container.textContent = msg;
             container.className = 'toast font-mono toast-' + kind;
@@ -417,7 +442,7 @@
             clearTimeout(state.toastTimerId);
             state.toastTimerId = setTimeout(() => {
                 container.style.display = 'none';
-            }, 2800);
+            }, ttl);
         }
     }
 
@@ -1184,10 +1209,27 @@
         try {
             const resp = await fetch('/api/refresh', { method: 'POST' });
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const okCnt = resp.headers.get('X-Refresh-Ok') || '';
+            const totCnt = resp.headers.get('X-Refresh-Total') || '';
+            const blockedRaw = decodeURIComponent(resp.headers.get('X-Refresh-Blocked') || '');
+            const recRaw = decodeURIComponent(resp.headers.get('X-Refresh-Recovered') || '');
             const html = await resp.text();
             applyTbodyAndOOB(html);
             setOfflineState(false);
-            showToast(t('refreshDone'), 'success');
+            if (recRaw && !blockedRaw) {
+                const msg = state.lang === 'en'
+                    ? `Refreshed (${okCnt}/${totCnt}), unblocked: ${recRaw}`
+                    : `刷新完成 (${okCnt}/${totCnt})，已自动解封: ${recRaw}`;
+                showToast(msg, 'success', 4200);
+            } else if (blockedRaw && okCnt && totCnt) {
+                const cnt = blockedRaw.split(',').filter(Boolean).length;
+                const msg = state.lang === 'en'
+                    ? `Refreshed (${okCnt}/${totCnt}); ${cnt} still need verification: ${blockedRaw}`
+                    : `刷新完成 (${okCnt}/${totCnt})，${cnt} 个仍需 Google 验证: ${blockedRaw}`;
+                showToast(msg, 'error', 5200);
+            } else {
+                showToast(t('refreshDone'), 'success');
+            }
         } catch (err) {
             showToast('Refresh failed: ' + err.message, 'error');
         } finally {
@@ -1209,10 +1251,18 @@
                 body: JSON.stringify({ email: email })
             });
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const blockedRaw = decodeURIComponent(resp.headers.get('X-Refresh-Blocked') || '');
+            const recRaw = decodeURIComponent(resp.headers.get('X-Refresh-Recovered') || '');
             const html = await resp.text();
             if (!silent) {
                 applyTbodyAndOOB(html);
-                showToast(t('refreshRowDone'), 'success');
+                if (recRaw) {
+                    showToast(`${recRaw} ${t('unblockRecoveredToast')}`, 'success', 4200);
+                } else if (blockedRaw) {
+                    showToast(t('unblockStillBlocked'), 'error', 4800);
+                } else {
+                    showToast(t('refreshRowDone'), 'success');
+                }
             }
         } catch (err) {
             if (!silent) showToast('Refresh failed: ' + err.message, 'error');
@@ -1245,6 +1295,76 @@
         }
     }
 
+    async function reloadTableNow() {
+        try {
+            const resp = await fetch('/api/table', { cache: 'no-store' });
+            if (!resp.ok) return;
+            const html = await resp.text();
+            applyTbodyAndOOB(html);
+        } catch (e) { /* ignore transient poll failure */ }
+    }
+
+    function syncWatchingButtonBadges(watchingList) {
+        const setW = new Set(watchingList || []);
+        getRows().forEach(r => {
+            const em = r.getAttribute('data-email') || '';
+            const btn = r.querySelector('.btn-unblock');
+            if (!btn) return;
+            if (setW.has(em)) {
+                btn.classList.add('is-watching');
+                btn.setAttribute('data-watching', '1');
+                btn.textContent = t('unblockWatchingBtn');
+            } else if (btn.getAttribute('data-watching') === '1') {
+                btn.classList.remove('is-watching');
+                btn.removeAttribute('data-watching');
+                btn.textContent = t('unblockBtn');
+            }
+        });
+    }
+
+    function startUnblockStatusPoll() {
+        if (state.unblockPollTimerId) return;
+        state.unblockPollTimerId = setInterval(async () => {
+            try {
+                const resp = await fetch('/api/unblock/status', { cache: 'no-store' });
+                if (!resp.ok) return;
+                const data = await resp.json();
+                const items = data.items || {};
+                const activeList = Array.isArray(data.watching_emails) ? data.watching_emails : [];
+                let needTableReload = false;
+
+                Array.from(state.watchedUnblockEmails).forEach(em => {
+                    const st = items[em];
+                    if (!st) return;
+                    if (st.status === 'unblocked') {
+                        state.watchedUnblockEmails.delete(em);
+                        needTableReload = true;
+                        const label = em.split('@')[0];
+                        showToast(`🎉 ${label} ${t('unblockRecoveredToast')}`, 'success', 4800);
+                    } else if (st.status === 'timeout') {
+                        state.watchedUnblockEmails.delete(em);
+                        showToast(`${em.split('@')[0]}: ${t('unblockTimeoutToast')}`, 'error', 4800);
+                    } else if (st.status === 'region_restricted' || st.status === 'tos_banned') {
+                        state.watchedUnblockEmails.delete(em);
+                        needTableReload = true;
+                        showToast(st.message || st.reason || st.status, 'error', 5200);
+                    }
+                });
+
+                activeList.forEach(em => state.watchedUnblockEmails.add(em));
+                syncWatchingButtonBadges(activeList);
+
+                if (needTableReload) {
+                    await reloadTableNow();
+                }
+                if (activeList.length === 0 && state.watchedUnblockEmails.size === 0) {
+                    clearInterval(state.unblockPollTimerId);
+                    state.unblockPollTimerId = null;
+                }
+            } catch (e) { /* keep polling silently */ }
+        }, 3000);
+    }
+
     async function doUnblockAccount(emailOrBtn) {
         const email = typeof emailOrBtn === 'string'
             ? emailOrBtn
@@ -1258,11 +1378,74 @@
                 body: 'email=' + encodeURIComponent(email)
             });
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const st = (resp.headers.get('X-Unblock-Status') || '').trim();
             const html = await resp.text();
             applyTbodyAndOOB(html);
-            showToast(t('unblockDone'), 'success');
+            if (st === 'unblocked') {
+                state.watchedUnblockEmails.delete(email);
+                showToast(`🎉 ${email.split('@')[0]}: ${t('unblockAlreadyOk')}`, 'success', 4200);
+            } else if (st === 'tos_banned' || st === 'region_restricted') {
+                const reason = decodeURIComponent(resp.headers.get('X-Unblock-Reason') || st);
+                showToast(`${email.split('@')[0]}: ${reason}`, 'error', 5200);
+            } else {
+                state.watchedUnblockEmails.add(email);
+                startUnblockStatusPoll();
+                showToast(t('unblockWatching'), 'success', 4000);
+            }
         } catch (err) {
             showToast('Unblock failed: ' + err.message, 'error');
+        }
+    }
+
+    async function recheckUnblockAccount(email) {
+        if (!email) return;
+        showToast(t('unblockChecking'), 'info');
+        try {
+            const resp = await fetch('/api/unblock/check', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email: email, force_token: true })
+            });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const res = await resp.json();
+            await reloadTableNow();
+            if (res.unblocked || res.status === 'unblocked') {
+                state.watchedUnblockEmails.delete(email);
+                showToast(`🎉 ${email.split('@')[0]} ${t('unblockRecoveredToast')}`, 'success', 4600);
+            } else if (res.message) {
+                showToast(res.message, 'error', 5200);
+            } else {
+                showToast(t('unblockStillBlocked'), 'error', 4800);
+            }
+        } catch (err) {
+            showToast('Recheck failed: ' + err.message, 'error');
+        }
+    }
+
+    async function copyUnblockUrl(email) {
+        if (!email) return;
+        showToast(t('unblockChecking'), 'info');
+        try {
+            const resp = await fetch('/api/unblock/check', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email: email, force_token: false })
+            });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const res = await resp.json();
+            if (res.unblocked) {
+                await reloadTableNow();
+                showToast(`🎉 ${email.split('@')[0]}: ${t('unblockAlreadyOk')}`, 'success', 4200);
+                return;
+            }
+            if (res.smart_url) {
+                await copyText(res.smart_url, null);
+                showToast(t('unblockUrlCopied'), 'success', 3200);
+            } else {
+                showToast(t('unblockUrlMissing'), 'error', 3600);
+            }
+        } catch (err) {
+            showToast('Copy failed: ' + err.message, 'error');
         }
     }
 
@@ -1332,18 +1515,47 @@
         }
     }
 
+    function renderContextMenuItems(menu) {
+        if (!menu) return;
+        const rows = [
+            { act: 'switch', label: t('ctxSwitch') },
+            { act: 'pin', label: t('ctxPin') },
+            { act: 'refresh', label: t('ctxRefresh') },
+            { act: 'copy', label: t('ctxCopy') },
+            { sep: true, blockedOnly: true },
+            { act: 'unblock', label: t('ctxUnblock'), blockedOnly: true },
+            { act: 'recheck-unblock', label: t('ctxRecheckUnblock'), blockedOnly: true },
+            { act: 'copy-unblock-url', label: t('ctxCopyUnblockUrl'), blockedOnly: true },
+            { sep: true },
+            { act: 'tier', label: t('ctxToggleTier') },
+            { act: 'export', label: t('ctxExport') },
+            { act: 'delete', label: t('ctxDelete'), danger: true }
+        ];
+        menu.innerHTML = rows.map(item => {
+            const bAttr = item.blockedOnly ? ' data-blocked-only="1"' : '';
+            if (item.sep) return `<div class="ctx-sep"${bAttr}></div>`;
+            const cls = 'ctx-item' + (item.danger ? ' ctx-item-danger' : '');
+            return `<button type="button" class="${cls}" data-ctx="${item.act}"${bAttr}>${item.label}</button>`;
+        }).join('');
+        menu.setAttribute('data-lang', state.lang);
+    }
+
     function openContextMenu(e, row) {
         const menu = document.getElementById('row-context-menu');
         if (!menu || !row) return;
         e.preventDefault();
+        if (!menu.children.length || menu.getAttribute('data-lang') !== state.lang) {
+            renderContextMenuItems(menu);
+        }
         state.ctxTargetEmail = row.getAttribute('data-email') || '';
         const isBlocked = row.getAttribute('data-blocked') === '1';
 
-        const unblockItem = menu.querySelector('[data-ctx="unblock"]');
-        if (unblockItem) unblockItem.hidden = !isBlocked;
+        menu.querySelectorAll('[data-blocked-only="1"]').forEach(el => {
+            el.hidden = !isBlocked;
+        });
 
-        menu.style.left = Math.min(e.clientX, window.innerWidth - 190) + 'px';
-        menu.style.top = Math.min(e.clientY, window.innerHeight - 240) + 'px';
+        menu.style.left = Math.min(e.clientX, window.innerWidth - 200) + 'px';
+        menu.style.top = Math.min(e.clientY, window.innerHeight - (isBlocked ? 300 : 230)) + 'px';
         menu.classList.add('show');
         menu.hidden = false;
     }
@@ -1365,6 +1577,8 @@
         else if (act === 'refresh') refreshSingleAccount(email, false);
         else if (act === 'copy') copyText(email, null);
         else if (act === 'unblock') doUnblockAccount(email);
+        else if (act === 'recheck-unblock') recheckUnblockAccount(email);
+        else if (act === 'copy-unblock-url') copyUnblockUrl(email);
         else if (act === 'tier') {
             const row = getRows().find(r => r.getAttribute('data-email') === email);
             const cur = row ? (row.getAttribute('data-tier') || 'FREE').toUpperCase() : 'FREE';
@@ -2097,6 +2311,13 @@
      * 12. DOM Event Delegation & Bootstrap
      * ------------------------------------------------------------ */
     function bindDelegatedEvents() {
+        document.querySelectorAll('.btn-unblock[data-watching="1"]').forEach(btn => {
+            const row = btn.closest('tr[data-email]');
+            if (row) state.watchedUnblockEmails.add(row.getAttribute('data-email') || '');
+        });
+        if (state.watchedUnblockEmails.size > 0) {
+            startUnblockStatusPoll();
+        }
         document.addEventListener('click', (e) => {
             const menu = document.getElementById('row-context-menu');
             if (menu && menu.classList.contains('show') && !menu.contains(e.target)) {
@@ -2239,6 +2460,8 @@
     window.doSwitchAccount = doSwitchAccount;
     window.doUnblock = doUnblockAccount;
     window.doUnblockAccount = doUnblockAccount;
+    window.recheckUnblock = recheckUnblockAccount;
+    window.copyUnblockUrl = copyUnblockUrl;
     window.doCycleTier = doCycleTier;
     window.clearManualLock = clearManualLock;
     window.doUnlockProtection = clearManualLock;
