@@ -16,15 +16,12 @@
         <file alias="assets/icons/eye.svg">assets/icons/eye.svg</file>
         <file alias="assets/icons/eye-off.svg">assets/icons/eye-off.svg</file>
         <file alias="assets/icons/bolt.svg">assets/icons/bolt.svg</file>
-        <file alias="assets/icons/sparkle.svg">assets/icons/sparkle.svg</file>
         <file alias="assets/icons/search.svg">assets/icons/search.svg</file>
         <file alias="assets/icons/close.svg">assets/icons/close.svg</file>
-        <file alias="assets/icons/lock.svg">assets/icons/lock.svg</file>
         <file alias="assets/icons/refresh.svg">assets/icons/refresh.svg</file>
         <file alias="assets/icons/check.svg">assets/icons/check.svg</file>
         <file alias="assets/icons/warning.svg">assets/icons/warning.svg</file>
         <file alias="assets/icons/shield.svg">assets/icons/shield.svg</file>
-        <file alias="assets/icons/help.svg">assets/icons/help.svg</file>
         <file alias="assets/icons/clipboard.svg">assets/icons/clipboard.svg</file>
         <file alias="assets/icons/flag-cn.svg">assets/icons/flag-cn.svg</file>
 

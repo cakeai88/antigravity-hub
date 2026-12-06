@@ -452,22 +452,23 @@ def run_studio(skip_capture: bool = False) -> None:
             qt_env["QT_QPA_PLATFORM"] = "offscreen"
             qt_env["QT_SCALE_FACTOR"] = "2"
 
+            preview_dark_tmp = os.path.join(tmp_root, "preview-dark.png")
+            preview_light_tmp = os.path.join(tmp_root, "preview-light.png")
             qt_jobs = [
-                ("preview-dark.png", ["--theme", "dark", "--lang", "en"], False),
-                ("preview-light.png", ["--theme", "light", "--lang", "zh-CN"], False),
-                ("preview-masked.png", ["--theme", "dark", "--lang", "en", "--masked"], True),
-                ("preview-settings.png", ["--theme", "dark", "--lang", "en", "--dialog", "settings"], False),
-                ("preview-add-account.png", ["--theme", "dark", "--lang", "en", "--dialog", "add"], False),
-                ("preview-help.png", ["--theme", "dark", "--lang", "en", "--dialog", "help"], False),
+                (preview_dark_tmp, ["--theme", "dark", "--lang", "en"], False),
+                (preview_light_tmp, ["--theme", "light", "--lang", "zh-CN"], False),
+                (os.path.join(ASSETS_DIR, "preview-masked.png"), ["--theme", "dark", "--lang", "en", "--masked"], True),
+                (os.path.join(ASSETS_DIR, "preview-settings.png"), ["--theme", "dark", "--lang", "en", "--dialog", "settings"], False),
+                (os.path.join(ASSETS_DIR, "preview-add-account.png"), ["--theme", "dark", "--lang", "en", "--dialog", "add"], False),
+                (os.path.join(ASSETS_DIR, "preview-help.png"), ["--theme", "dark", "--lang", "en", "--dialog", "help"], False),
             ]
             settings_path = os.path.join(data_dir, "hub_settings.json")
-            for filename, extra_args, mask_on in qt_jobs:
+            for out_file, extra_args, mask_on in qt_jobs:
                 settings["account_mask"] = mask_on
                 settings["theme_mode"] = "light" if ("--theme" in extra_args and "light" in extra_args) else "dark"
                 settings["language"] = "zh-CN" if ("--lang" in extra_args and "zh-CN" in extra_args) else "en"
                 with open(settings_path, "w", encoding="utf-8") as fh:
                     json.dump(settings, fh, ensure_ascii=False, indent=2)
-                out_file = os.path.join(ASSETS_DIR, filename)
                 cmd = [QT_BIN, "--screenshot", out_file] + extra_args
                 subprocess.run(cmd, env=qt_env, check=True, timeout=25)
                 print(f"Captured Qt6: {out_file}")
@@ -519,13 +520,13 @@ def run_studio(skip_capture: bool = False) -> None:
             print(f"Captured Web: {web_dark_tmp}")
 
             generate_platform_showcase(
-                os.path.join(ASSETS_DIR, "preview-dark.png"),
+                preview_dark_tmp,
                 web_dark_tmp,
                 os.path.join(ASSETS_DIR, "showcase-platforms.png"),
             )
             generate_hero_banner(
-                os.path.join(ASSETS_DIR, "preview-dark.png"),
-                os.path.join(ASSETS_DIR, "preview-light.png"),
+                preview_dark_tmp,
+                preview_light_tmp,
                 os.path.join(ASSETS_DIR, "hero-dark.png"),
                 bg_rgb=(13, 17, 23),
                 shadow_alpha=140,
@@ -533,8 +534,8 @@ def run_studio(skip_capture: bool = False) -> None:
                 border_right=(255, 255, 255, 36),
             )
             generate_hero_banner(
-                os.path.join(ASSETS_DIR, "preview-light.png"),
-                os.path.join(ASSETS_DIR, "preview-dark.png"),
+                preview_light_tmp,
+                preview_dark_tmp,
                 os.path.join(ASSETS_DIR, "hero-light.png"),
                 bg_rgb=(246, 248, 250),
                 shadow_alpha=55,
@@ -542,7 +543,7 @@ def run_studio(skip_capture: bool = False) -> None:
                 border_right=(15, 23, 42, 40),
             )
             generate_social_preview(
-                os.path.join(ASSETS_DIR, "preview-dark.png"),
+                preview_dark_tmp,
                 os.path.join(ASSETS_DIR, "social-preview.png"),
             )
             print("Generated showcase-platforms.png, hero-dark.png, hero-light.png, social-preview.png")

@@ -166,5 +166,14 @@ class RepoHygieneAndPrivacyTests(unittest.TestCase):
             self.assertGreaterEqual(height, 200, f"PNG height too small ({height}): {png.name}")
 
 
+    def test_zero_backup_or_obsolete_tracked_files(self):
+        bad = []
+        for path in _git_tracked_files():
+            rel = str(path.relative_to(ROOT))
+            if ".bak" in path.name or rel.startswith("backups/"):
+                bad.append(rel)
+        self.assertEqual(bad, [], f"Obsolete backup files tracked in git: {bad}")
+
+
 if __name__ == "__main__":
     unittest.main()

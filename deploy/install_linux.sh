@@ -14,8 +14,10 @@ mkdir -p "${HOME}/.antigravity_hub/browser_profiles"
 mkdir -p "${SERVICE_DIR}"
 mkdir -p "${APP_DIR}"
 
-# 2. 生成并安装专属优化 Logo 图标套件
-python3 "${HUB_DIR}/scripts/generate_hub_logo.py" || true
+# 2. 安装高对比矢量应用图标
+ICON_DIR="${HOME}/.local/share/icons/hicolor/scalable/apps"
+mkdir -p "${ICON_DIR}"
+cp "${HUB_DIR}/pkgbuild/antigravity-hub.svg" "${ICON_DIR}/antigravity-hub.svg"
 gtk-update-icon-cache -f -t "${HOME}/.local/share/icons/hicolor" 2>/dev/null || true
 
 # 3. 安装 systemd user service
@@ -25,8 +27,8 @@ systemctl --user enable antigravity-hub.service
 systemctl --user restart antigravity-hub.service
 echo "✅ systemd user 守护服务已安装并启动: antigravity-hub.service"
 
-# 4. 安装桌面图标
-cp "${HUB_DIR}/deploy/antigravity-hub.desktop" "${APP_DIR}/antigravity-hub.desktop"
+# 4. 安装桌面启动器入口
+cp "${HUB_DIR}/pkgbuild/antigravity-hub.desktop" "${APP_DIR}/antigravity-hub.desktop"
 update-desktop-database "${APP_DIR}" 2>/dev/null || true
 echo "✅ 桌面启动器已注册: ${APP_DIR}/antigravity-hub.desktop"
 
