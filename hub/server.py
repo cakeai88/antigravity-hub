@@ -36,10 +36,10 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "5.5.4"
-__canonical_version_tag__ = "20261206-v5.5.4-UNIVERSAL_UI_AND_QUOTA_HUB"
-__last_updated__ = "2026-12-06 12:30:00"
-__canonical_doctrine__ = "Antigravity Hub v5.5.4: Zero-proxy multi-account manager, dual-window quota monitor, and auto-rotator for Linux and macOS"
+__version__ = "5.5.5"
+__canonical_version_tag__ = "20261206-v5.5.5-COOLDOWN_SELF_HEAL_AND_429_GUARD"
+__last_updated__ = "2026-12-06 16:20:00"
+__canonical_doctrine__ = "Antigravity Hub v5.5.5: Zero-proxy multi-account manager, dual-window quota monitor, and auto-rotator for Linux and macOS"
 
 # 纳管并注册导入引擎兼容别名，彻底根除跨平台模块丢失隐患
 from hub import importer as import_accounts_hub
@@ -552,6 +552,17 @@ def set_auto_rotation_config(mode: str = "gemini", enabled: Optional[bool] = Non
         "updated_by": "hub_ui"
     }
     atomic_write_json(AUTO_ROTATION_CONFIG_PATH, cfg)
+    # 清理 hub_settings.json 中历史残留的 mode / rotation_mode 副本，确保 auto_rotation_config.json 为唯一真源
+    if os.path.isfile(HUB_SETTINGS_PATH):
+        try:
+            with open(HUB_SETTINGS_PATH, "r", encoding="utf-8") as sf:
+                saved_s = json.load(sf)
+            if isinstance(saved_s, dict) and ("mode" in saved_s or "rotation_mode" in saved_s):
+                saved_s.pop("mode", None)
+                saved_s.pop("rotation_mode", None)
+                atomic_write_json(HUB_SETTINGS_PATH, saved_s)
+        except Exception:
+            pass
     logger.info(f"💾 [轮换配置持久化] 七态模式已保存: mode={norm_mode} (enabled={cfg['enabled']}, policy={cfg['policy']}) -> {AUTO_ROTATION_CONFIG_PATH}")
     return cfg
 
@@ -596,6 +607,9 @@ def save_hub_settings(new_cfg: Dict[str, Any]) -> Dict[str, Any]:
     """
     cfg = get_hub_settings()
     cfg.update(new_cfg)
+    # 轮换模式唯一真源为 auto_rotation_config.json，避免在 hub_settings.json 残留漂移副本
+    cfg.pop("mode", None)
+    cfg.pop("rotation_mode", None)
     try:
         q_stale = int(cfg.get("quota_stale_refresh_sec", 7200) or 0)
         cfg["quota_stale_refresh_sec"] = max(1800, q_stale) if q_stale > 0 else 0
@@ -801,6 +815,58 @@ class HubEngine:
         else:
             bkt_dict["reset_time_5h"] = ""
             bkt_dict["warmup_active"] = False
+
+    @staticmethod
+    def _heal_bucket_cooldown_if_healthy(
+        email: str,
+        acc: Dict[str, Any],
+        bucket_name: str,
+        now_ts: Optional[int] = None,
+        source: str = "live_api",
+        force_fresh: bool = False,
+    ) -> bool:
+        """
+        权威配额同步后的冷却自愈清理：
+        - 冷却已过期 (cooldown_until <= now_ts) 直接归零；
+        - 权威接口实证该桶已恢复健康 (周额度 >= 1% 且 5H > 5% 或无 5H 桶)，且满足防旧缓存宽限期
+          （历史无 cooldown_set_ts 僵尸冷却立即清零；live_api >= 30s；local_ls 强制刷新或 >= 90s），
+          自动清除残留 cooldown_until，杜绝全局重置或 5H 自然恢复后满额账号仍被长期拉黑。
+        """
+        if not isinstance(acc, dict):
+            return False
+        b_d = acc.get(bucket_name)
+        if not isinstance(b_d, dict):
+            return False
+        cd_until = _safe_float(b_d.get("cooldown_until"), 0.0)
+        if cd_until <= 0.0:
+            if "cooldown_set_ts" in b_d:
+                b_d.pop("cooldown_set_ts", None)
+                return True
+            return False
+
+        now_ep = int(time.time() if now_ts is None else now_ts)
+        if cd_until <= now_ep:
+            b_d["cooldown_until"] = 0
+            b_d.pop("cooldown_set_ts", None)
+            return True
+
+        has_5h = bool(acc.get("has_5h", True)) and (b_d.get("quota_5h") is not None)
+        q_5h = _safe_float(b_d.get("quota_5h"), 0.0) if has_5h else 1.0
+        q_wk = _safe_float(b_d.get("quota_weekly"), 0.0)
+        if q_wk < 0.01 or (has_5h and q_5h <= 0.05):
+            return False
+
+        set_ts = int(_safe_float(b_d.get("cooldown_set_ts"), 0.0))
+        min_age = 30 if source == "live_api" else (0 if force_fresh else 90)
+        if set_ts <= 0 or force_fresh or (now_ep - set_ts) >= min_age:
+            b_d["cooldown_until"] = 0
+            b_d.pop("cooldown_set_ts", None)
+            logger.info(
+                f"🩹 [冷却自愈清除] 账号 {email} ({bucket_name}) 实证已恢复健康 "
+                f"(5h={round(q_5h * 100, 1)}%, 周={round(q_wk * 100, 1)}%, src={source})，清除残留冷却"
+            )
+            return True
+        return False
 
     def _apply_gemini_model_fallback(
         self,
@@ -1326,6 +1392,8 @@ class HubEngine:
                 g4_from_ls_summary = False
                 ls_has_gemini_group = False
                 ls_has_gemini_5h = False
+                ls_saw_claude_weekly = False
+                do_ls_force = False
                 ls_pending_5h: Dict[str, Tuple[float, str]] = {}
                 try:
                     q_url = f"http://127.0.0.1:{http_port}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
@@ -1425,6 +1493,7 @@ class HubEngine:
                                         if _accept_ls_val(bid, rem, val, g_prev5):
                                             ls_pending_5h["gemini"] = (val, str(rst or ""))
                                     elif bid == "3p-weekly":
+                                        ls_saw_claude_weekly = True
                                         c_d = acc.setdefault("claude", {})
                                         if _accept_ls_val(bid, rem, val, c_d.get("quota_weekly")):
                                             if _num_changed(c_d.get("quota_weekly"), val):
@@ -1496,6 +1565,17 @@ class HubEngine:
                                     self._record_5h_clock_state(email, "claude", c_val, c_rst, c_d)
                                     if _num_changed(old_c5, c_val) or c_d.get("reset_time_5h") != old_cr:
                                         updated_any = True
+                            now_ls_sum = int(time.time())
+                            if ls_has_gemini_group:
+                                if self._heal_bucket_cooldown_if_healthy(
+                                    email, acc, "gemini", now_ts=now_ls_sum, source="local_ls", force_fresh=do_ls_force
+                                ):
+                                    updated_any = True
+                            if ls_saw_claude_weekly or "claude" in ls_pending_5h:
+                                if self._heal_bucket_cooldown_if_healthy(
+                                    email, acc, "claude", now_ts=now_ls_sum, source="local_ls", force_fresh=do_ls_force
+                                ):
+                                    updated_any = True
                 except Exception as qe:
                     logger.debug(f"本地 language_server RetrieveUserQuotaSummary 直连探测跳过: {qe}")
 
@@ -1639,6 +1719,11 @@ class HubEngine:
                         acc["gemini4"] = None
                         updated_any = True
                 now_ls_end = int(time.time())
+                if not ls_has_gemini_group and effective_g_pairs:
+                    if self._heal_bucket_cooldown_if_healthy(
+                        email, acc, "gemini", now_ts=now_ls_end, source="local_ls", force_fresh=do_ls_force
+                    ):
+                        updated_any = True
                 if ls_seen_any_bucket or updated_any:
                     acc["last_refreshed_ts"] = now_ls_end
                     acc["last_quota_source"] = "local_ls"
@@ -3361,6 +3446,16 @@ class HubEngine:
                     if g4_weekly_reset:
                         acc["gemini4"]["reset_time_weekly"] = g4_weekly_reset
 
+            # 权威 live_api 配额回包后，自动清除已恢复健康桶的僵尸/过期 cooldown_until
+            if has_gemini_group or g_model_rem is not None:
+                self._heal_bucket_cooldown_if_healthy(
+                    email, acc, "gemini", now_ts=now_ep, source="live_api"
+                )
+            if "3p-weekly" in quotas or "3p-5h" in quotas or (c_model_rem is not None and has_5h_bucket):
+                self._heal_bucket_cooldown_if_healthy(
+                    email, acc, "claude", now_ts=now_ep, source="live_api"
+                )
+
         # 3. 更新模型矩阵与四档/仅 HDY 天蓝/Ultra 黄金分层判定
         def _sync_tier_fields() -> None:
             tier_c, tier_disp_c, is_pro_c, has_5h_c = classify_account_tier(acc)
@@ -3897,7 +3992,13 @@ class HubEngine:
         收到运行中 agy CLI / IDE 的 429 耗尽信号后，直接基于本地配额状态标记耗尽并切往下一顺位可用账号，
         同时持久化冷却时间戳彻底杜绝跨进程乒乓回切。
         """
-        from core.rotator import AntigravityQuotaRotator
+        from core.rotator import (
+            AntigravityQuotaRotator,
+            IMMINENT_RESET_HOLD_SEC,
+            MAX_COOLDOWN_SEC,
+            MIN_USABLE_WEEKLY,
+            _parse_reset_ts,
+        )
         data = self.load_accounts()
         accounts = data.get("accounts", {}) or {}
         active_email = str(data.get("active_email") or "").strip()
@@ -3912,31 +4013,75 @@ class HubEngine:
         bkt = "claude" if str(bucket or "").strip().lower() == "claude" else "gemini"
         now_ep_pre = int(time.time())
         rst_s = max(0, int(reset_sec or 0))
-        cooldown_until = now_ep_pre + max(1800, rst_s)
+
+        rotator = AntigravityQuotaRotator(data_dir=BASE_DATA_DIR)
+        rot_mode, depletion_thresh, rot_strategy = rotator._load_runtime_settings()
+        primary_bkt = "claude" if rot_mode == "opus_55" else "gemini"
+        is_cross_bucket = (bkt != primary_bkt)
+
         pre_bkt_5h = 1.0
         pre_bkt_wk = 1.0
         pre_bkt_cd = 0.0
+        effective_rst_s = rst_s
         if isinstance(cur_acc, dict):
             has_5h = bool(cur_acc.get("has_5h", True))
             b_dict = cur_acc.setdefault(bkt, {})
             if isinstance(b_dict, dict):
-                prev_5h = float(b_dict.get("quota_5h", 1.0) if b_dict.get("quota_5h") is not None else 1.0)
-                prev_wk = float(b_dict.get("quota_weekly", 1.0) if b_dict.get("quota_weekly") is not None else 1.0)
-                pre_bkt_5h = prev_5h
-                pre_bkt_wk = prev_wk
+                pre_bkt_5h = float(b_dict.get("quota_5h", 1.0) if b_dict.get("quota_5h") is not None else 1.0)
+                pre_bkt_wk = float(b_dict.get("quota_weekly", 1.0) if b_dict.get("quota_weekly") is not None else 1.0)
                 pre_bkt_cd = float(b_dict.get("cooldown_until") or 0.0)
+                if effective_rst_s <= 0 and has_5h and pre_bkt_wk >= MIN_USABLE_WEEKLY:
+                    r5_known = _parse_reset_ts(b_dict.get("reset_time_5h"), now_ts=0.0)
+                    if r5_known < float("inf") and 0 < (r5_known - now_ep_pre) <= 6 * 3600:
+                        effective_rst_s = int(r5_known - now_ep_pre)
+
+        # 临门短重置免切保护：主监控桶触发 429 但仅剩 <= 120s 即满血重置且周额度健康时，
+        # 不清零 quota_5h、不加 30 分钟冷却惩罚、不中断运行中会话切号，待即将到来的自然重置恢复。
+        if (
+            not is_cross_bucket
+            and rot_mode != "off"
+            and 0 < effective_rst_s <= IMMINENT_RESET_HOLD_SEC
+            and pre_bkt_wk >= MIN_USABLE_WEEKLY
+        ):
+            logger.info(
+                f"⏳ [临门重置免切保护] 账号 {cur_email} ({bkt}) 429 仅剩 {effective_rst_s}s 即满血重置 "
+                f"(周={round(pre_bkt_wk * 100, 1)}%)，暂不中断会话切号"
+            )
+            return {
+                "ok": True,
+                "rotated": False,
+                "from": cur_email,
+                "to": cur_email,
+                "reason": "imminent_reset_hold",
+                "reset_sec": effective_rst_s,
+            }
+
+        # 精准冷却对齐：已知 Google 重置倒计时或 5H 锚点时按真实倒计时 + 15s 冷却，绝不无脑罚 30 分钟；
+        # 仅在完全无重置倒计时时兜底 1800s 防乒乓。
+        cooldown_dur = (
+            min(MAX_COOLDOWN_SEC, max(60, effective_rst_s + 15))
+            if effective_rst_s > 0
+            else 1800
+        )
+        cooldown_until = now_ep_pre + cooldown_dur
+
+        if isinstance(cur_acc, dict):
+            has_5h = bool(cur_acc.get("has_5h", True))
+            b_dict = cur_acc.setdefault(bkt, {})
+            if isinstance(b_dict, dict):
+                prev_5h = pre_bkt_5h
+                prev_wk = pre_bkt_wk
                 b_dict["cooldown_until"] = cooldown_until
+                b_dict["cooldown_set_ts"] = now_ep_pre
                 if has_5h:
                     b_dict["quota_5h"] = 0.0
                     # 仅当明确跨 5h 周重置级 429、5H 尚充沛却撞 429 且周额度近底 (<=2.5%) 或本身 <=0.5% 时归零周额度
-                    if rst_s > 18000 or (prev_5h >= 0.05 and prev_wk <= 0.025) or prev_wk <= 0.005:
+                    if effective_rst_s > 18000 or (prev_5h >= 0.05 and prev_wk <= 0.025) or prev_wk <= 0.005:
                         b_dict["quota_weekly"] = 0.0
                 else:
                     b_dict["quota_weekly"] = 0.0
             self.save_accounts(data)
 
-        rotator = AntigravityQuotaRotator(data_dir=BASE_DATA_DIR)
-        rot_mode, depletion_thresh, rot_strategy = rotator._load_runtime_settings()
         if rot_mode == "off":
             logger.info(f"🛡️ [429 被动轮换跳过] 当前轮换模式为 off，不自动切离 {cur_email}")
             return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": "rotation_off"}
@@ -3955,10 +4100,7 @@ class HubEngine:
         # 2) 当触发 429 的是非监控桶 (如 Gemini 模式下遇 Claude 429，或 opus_55 模式下遇 Gemini 429)，
         #    只要主监控桶仍健康可用 (含重置点已自然过期恢复)，仅记录该非监控桶耗尽状态，绝不中断当前会话切号。
         # 3) 仅当主监控桶也已耗尽时才允许进入跨桶切号，且目标必须双桶均健康且不在冷却期，杜绝乒乓回切。
-        primary_bkt = "claude" if rot_mode == "opus_55" else "gemini"
-        is_cross_bucket = (bkt != primary_bkt)
         if is_cross_bucket and isinstance(cur_acc, dict):
-            from core.rotator import _parse_reset_ts
             primary_dict = cur_acc.get(primary_bkt) if isinstance(cur_acc.get(primary_bkt), dict) else {}
             p_has_5h = bool(cur_acc.get("has_5h", True))
             p_raw_5h = primary_dict.get("quota_5h")

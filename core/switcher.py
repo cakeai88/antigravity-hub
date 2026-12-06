@@ -1540,6 +1540,9 @@ class AntigravityPhysicalManager:
                 g_d["reset_time_5h"] = g_iso
                 g_d["warmup_ts"] = now_sec
                 g_d["warmup_active"] = True
+                # 真实 1-token 生成成功直接证明该桶未处于限流冷却，自愈清除残留冷却
+                g_d["cooldown_until"] = 0
+                g_d.pop("cooldown_set_ts", None)
             if "3p-weekly" in live_quotas:
                 c_d["quota_weekly"] = live_quotas["3p-weekly"]
             if live_resets.get("3p-weekly"):
@@ -1553,6 +1556,8 @@ class AntigravityPhysicalManager:
                 c_d["reset_time_5h"] = c_iso
                 c_d["warmup_ts"] = now_sec
                 c_d["warmup_active"] = True
+                c_d["cooldown_until"] = 0
+                c_d.pop("cooldown_set_ts", None)
             acc_entry["last_warmup_ts"] = now_sec
             next_ts = self._compute_next_staggered_renewal(acc_entry, now_sec, stagger_sec=stagger_sec)
             acc_entry["next_warmup_ts"] = next_ts
@@ -1711,7 +1716,13 @@ class AntigravityPhysicalManager:
                         if isinstance(acc_cal, dict):
                             bd_cal = acc_cal.setdefault(bkt, {})
                             bd_cal["quota_5h"] = 0.0
-                            bd_cal["cooldown_until"] = until_ts
+                            rot_cd_sec = (
+                                min(7 * 86400 + 300, max(60, reset_sec + 15))
+                                if reset_sec > 0
+                                else 1800
+                            )
+                            bd_cal["cooldown_until"] = now_sec + rot_cd_sec
+                            bd_cal["cooldown_set_ts"] = now_sec
                             self.save_hub_accounts(hd_cal)
                     break
                 last_error = str(res.get("error") or st or "failed")

@@ -36,6 +36,8 @@ MIN_USABLE_WEEKLY = 0.01        # 备用选号池最低可见周额度 (UI < 1% 
 LOW_WEEKLY_SWEEP_MAX = 0.025    # 1% 至 2% 周残余清零优先阈值 (< 2.5% 即 UI 显示 <= 2%)
 SWEEP_MIN_5H = 0.15             # 扫尾清零所需最低 5H (>= 15%)，确保切换过去即可一次烧至 0%
 HEALTHY_5H_MIN = 0.015          # >= 1.5% 避免残丝 5H 抢占健康候选
+IMMINENT_RESET_HOLD_SEC = 120   # 5H 仅剩 <= 120s 即满血自动重置且周额度健康时，暂不强杀会话切号
+MAX_COOLDOWN_SEC = 7 * 86400 + 300  # 冷却上限（7 天 + 5 分钟），防止异常大值永久拉黑账号
 
 _LOG_429_RE = re.compile(
     r"(?:"
@@ -127,11 +129,16 @@ class PassiveLog429Watcher:
             return None
 
         matched_line = ""
-        for line in reversed(chunk.splitlines()):
+        next_line = ""
+        lines = chunk.splitlines()
+        for idx in range(len(lines) - 1, -1, -1):
+            line = lines[idx]
             if _LOG_429_NOISE_RE.search(line):
                 continue
             if _LOG_429_RE.search(line):
                 matched_line = line.strip()
+                if idx + 1 < len(lines):
+                    next_line = lines[idx + 1].strip()
                 break
 
         if not matched_line:
@@ -143,6 +150,8 @@ class PassiveLog429Watcher:
         self._last_trigger_ts = now
         bucket = "claude" if _CLAUDE_429_HINT_RE.search(matched_line) else "gemini"
         reset_sec = parse_reset_duration_sec(matched_line)
+        if reset_sec <= 0 and next_line:
+            reset_sec = parse_reset_duration_sec(next_line)
         return {"bucket": bucket, "reset_sec": reset_sec, "line": matched_line[:240]}
 
 
@@ -661,13 +670,37 @@ class AntigravityQuotaRotator:
                         return True
                 else:
                     # 独立运行模式：仅记录触发 429 桶的耗尽与冷却，非主监控桶绝不污染全账号冷却表
+                    now_ev = time.time()
                     bkt_obj = accounts[active_email].setdefault(ev_bkt, {})
-                    bkt_obj["quota_5h"] = 0.0
-                    until_ts = time.time() + max(1800, ev_rst)
-                    bkt_obj["cooldown_until"] = until_ts
-                    if ev_rst > 18000:
-                        bkt_obj["quota_weekly"] = 0.0
                     primary_bkt = "claude" if rot_mode == "opus_55" else "gemini"
+                    prev_wk_ev = _safe_float(bkt_obj.get("quota_weekly", 1.0), 1.0)
+                    has_5h_ev = bool(accounts[active_email].get("has_5h", True))
+                    eff_rst_ev = max(0, int(ev_rst or 0))
+                    if eff_rst_ev <= 0 and has_5h_ev and prev_wk_ev >= MIN_USABLE_WEEKLY:
+                        r5_ev = _parse_reset_ts(bkt_obj.get("reset_time_5h"), now_ts=0.0)
+                        if r5_ev < float("inf") and 0 < (r5_ev - now_ev) <= 6 * 3600:
+                            eff_rst_ev = int(r5_ev - now_ev)
+                    if (
+                        ev_bkt == primary_bkt
+                        and 0 < eff_rst_ev <= IMMINENT_RESET_HOLD_SEC
+                        and prev_wk_ev >= MIN_USABLE_WEEKLY
+                    ):
+                        logger.info(
+                            f"⏳ [临门重置免切保护] 账号 {active_email} ({ev_bkt}) 仅剩 {eff_rst_ev}s 即满血重置 "
+                            f"(周={round(prev_wk_ev * 100, 1)}%)，暂不中断会话切号"
+                        )
+                        return False
+                    bkt_obj["quota_5h"] = 0.0
+                    cd_dur = (
+                        min(MAX_COOLDOWN_SEC, max(60, eff_rst_ev + 15))
+                        if eff_rst_ev > 0
+                        else 1800
+                    )
+                    until_ts = now_ev + cd_dur
+                    bkt_obj["cooldown_until"] = until_ts
+                    bkt_obj["cooldown_set_ts"] = int(now_ev)
+                    if eff_rst_ev > 18000:
+                        bkt_obj["quota_weekly"] = 0.0
                     if ev_bkt == primary_bkt:
                         self.exhausted_cooldown_map[active_email] = until_ts
                     self.switcher.save_hub_accounts(hub_data)
@@ -788,6 +821,31 @@ class AntigravityQuotaRotator:
             and not tier_mismatch_pro_only
         ):
             return False
+
+        # 2.3 临门 5H 重置免切保护：仅因 5H 触底（周额度仍健康 >= 1%）且 5H 重置点距今 <= 120s 时，
+        #     暂不中断运行中会话与子代理切号，等待即将到来的 100% 自动重置。
+        if (
+            is_depleted
+            and not active_acc.get("validation_blocked")
+            and not tier_mismatch_ultra_only
+            and not tier_mismatch_free_only
+            and not tier_mismatch_pro_only
+            and check_wk >= MIN_USABLE_WEEKLY
+        ):
+            raw_h5_rst = _parse_reset_ts(bucket_info.get("reset_time_5h", ""), now_ts=0.0)
+            rem_h5_sec = (raw_h5_rst - now_ts) if raw_h5_rst < float("inf") else -1.0
+            if 0 < rem_h5_sec <= IMMINENT_RESET_HOLD_SEC:
+                hold_map = getattr(self, "_last_imminent_hold_log_ts", None)
+                if hold_map is None:
+                    hold_map = {}
+                    self._last_imminent_hold_log_ts = hold_map
+                if (now_ts - float(hold_map.get(bkt_track_key, 0.0))) >= 30.0:
+                    hold_map[bkt_track_key] = now_ts
+                    logger.info(
+                        f"⏳ [临门重置免切保护] 账号 {active_email} ({bucket_label}) 仅剩 {int(rem_h5_sec)}s "
+                        f"即满血重置 (5h={round(check_5h * 100, 1)}%, 周={round(check_wk * 100, 1)}%)，暂不切号"
+                    )
+                return False
 
         # 2.5 单帧断崖归零防抖：若上一轮采样周额度 >= 5% 却单帧骤降至 0%（或 5H >= 15% 骤降至 0%），
         #     必须连续 2 轮独立采样均确认归零才允许热切，防止本地 language_server 瞬时毛刺误杀会话

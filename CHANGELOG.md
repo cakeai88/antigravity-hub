@@ -4,6 +4,13 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.5.5] - 2026-12-06
+
+### Fixed
+- **Zombie Cooldown Self-Healing**: Authoritative live API quota refreshes, local language server quota syncs, and successful 1-token warmups now automatically clear stale or post-global-reset `cooldown_until` locks once a bucket is verified healthy (`quota_weekly >= 1%` and `quota_5h > 5%`), while strictly preserving cooldowns on genuinely exhausted buckets and guarding against stale local caches.
+- **Imminent-Reset 429 Hold & Exact Cooldown Alignment**: Primary-bucket `429` events or `5H` depletion checks with `<= 120s` remaining until automatic `5H` reset (when weekly quota is healthy) now hold instead of killing `language_server` and interrupting active sessions; longer `429` cooldowns now align precisely to Google's reported reset duration (`reset_sec + 15s`) or known `reset_time_5h` instead of imposing a hardcoded 30-minute penalty.
+- **Single-Source Rotation Config**: `set_auto_rotation_config` and `save_hub_settings` now strip legacy duplicate `mode` / `rotation_mode` keys from `hub_settings.json`, keeping `auto_rotation_config.json` as the sole authoritative source of truth.
+
 ## [5.5.4] - 2026-12-06
 
 ### Changed
@@ -74,6 +81,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - Initial v4 release featuring the tight-fit adaptive window, three-tier quota matrix UI, and automated quota-aware account rotation daemon.
 
+[5.5.5]: https://github.com/dunova/antigravity-hub/compare/v5.5.4...v5.5.5
 [5.5.4]: https://github.com/dunova/antigravity-hub/compare/v5.5.3...v5.5.4
 [5.5.3]: https://github.com/dunova/antigravity-hub/compare/v5.5.2...v5.5.3
 [5.5.2]: https://github.com/dunova/antigravity-hub/compare/v5.5.1...v5.5.2
