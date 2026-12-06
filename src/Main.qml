@@ -284,13 +284,410 @@ ApplicationWindow {
     }
 
     // =========================================================================
+    // GLOBAL ZERO-RADIUS OMARCHY HUD TOOLTIP SYSTEM (100x Structured Card + Pill)
+    // =========================================================================
+    Component {
+        id: hubToolTipBgComponent
+        Rectangle {
+            id: tipBgRect
+            objectName: "hubGlobalToolTipBg"
+            property var ownerTip: null
+            readonly property string rawTipText: ownerTip ? String(ownerTip.text || "") : ""
+            readonly property bool hasAlert: rawTipText.indexOf("\t!CN") >= 0 || rawTipText.indexOf("\t!Capped") >= 0
+            readonly property bool hasWarning: rawTipText.indexOf("\n!") >= 0
+            readonly property bool isLight: Boolean(theme && theme.mode === "light")
+
+            radius: 0
+            color: isLight ? "#FAFDFB" : "#0A1713"
+            border.width: 1
+            border.color: isLight ? "#B3C7BD" : "#2D5245"
+
+            // Subtle 1px top inner specular highlight
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.leftMargin: 1
+                anchors.rightMargin: 1
+                anchors.topMargin: 1
+                height: 1
+                color: tipBgRect.isLight ? "#FFFFFF" : "#1B362C"
+            }
+
+            // Signature 2px architectural left accent stripe (semantic: crimson / amber / emerald)
+            Rectangle {
+                objectName: "hubGlobalToolTipAccent"
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.leftMargin: 1
+                anchors.topMargin: 1
+                anchors.bottomMargin: 1
+                width: 2
+                color: tipBgRect.hasAlert ?
+                       (tipBgRect.isLight ? "#C92A2A" : "#E05252") :
+                       (tipBgRect.hasWarning ?
+                           (tipBgRect.isLight ? "#C27803" : "#E2A238") :
+                           (tipBgRect.isLight ? "#1E6B52" : "#58A887"))
+            }
+        }
+    }
+
+    Component {
+        id: hubToolTipContentComponent
+        Item {
+            id: tipContentRoot
+            objectName: "hubGlobalToolTipContent"
+            property var ownerTip: null
+            property alias font: headerTitleText.font
+            property alias text: headerTitleText.text
+            readonly property bool isLight: Boolean(theme && theme.mode === "light")
+            readonly property string rawText: ownerTip ? String(ownerTip.text || "") : ""
+
+            readonly property var parsed: {
+                var src = rawText;
+                var rawLines = src.length > 0 ? src.split("\n") : [];
+                var cleanLines = [];
+                for (var i = 0; i < rawLines.length; ++i) {
+                    if (rawLines[i].length > 0) cleanLines.push(rawLines[i]);
+                }
+                var first = cleanLines.length > 0 ? cleanLines[0] : "";
+                var hTab = first.indexOf("\t");
+                var title = hTab >= 0 ? first.slice(0, hTab) : first;
+                var badge = hTab >= 0 ? first.slice(hTab + 1) : "";
+                var bodyRows = [];
+                for (var j = 1; j < cleanLines.length; ++j) {
+                    var ln = cleanLines[j];
+                    if (ln.charAt(0) === "!") {
+                        bodyRows.push({ kind: "warn", key: "", val: ln.slice(1) });
+                    } else {
+                        var tIdx = ln.indexOf("\t");
+                        if (tIdx >= 0) {
+                            bodyRows.push({ kind: "kv", key: ln.slice(0, tIdx), val: ln.slice(tIdx + 1) });
+                        } else {
+                            bodyRows.push({ kind: "note", key: "", val: ln });
+                        }
+                    }
+                }
+                return {
+                    isCard: bodyRows.length > 0,
+                    title: title,
+                    badge: badge,
+                    rows: bodyRows
+                };
+            }
+
+            readonly property string badgeKind: {
+                var b = parsed.badge;
+                if (!b || b.length === 0) return "none";
+                if (b.charAt(0) === "[" && b.charAt(b.length - 1) === "]") return "keycap";
+                if (b === "ULTRA" || b === "PRO" || b === "FREE") return "tier";
+                if (b.charAt(0) === "!") return "alert";
+                if (b.charAt(b.length - 1) === "%") return "pct";
+                return "mono";
+            }
+
+            readonly property string badgeDisplay: {
+                var b = parsed.badge;
+                if (badgeKind === "keycap") return b.slice(1, b.length - 1);
+                if (badgeKind === "alert") return b.slice(1);
+                return b;
+            }
+
+            function badgePctColor(bText) {
+                var num = parseInt(bText, 10);
+                if (isNaN(num)) return isLight ? "#154235" : "#8BCBB1";
+                if (num <= 0 || num < 15) return isLight ? "#DC2626" : "#F87171";
+                if (num < 50) return isLight ? "#B45309" : "#F0B24C";
+                return isLight ? "#154235" : "#7DC4A7";
+            }
+
+            implicitWidth: Math.min(264, Math.max(parsed.isCard ? 176 : 0, Math.ceil(cardCol.implicitWidth)))
+            implicitHeight: Math.ceil(cardCol.implicitHeight)
+
+            ColumnLayout {
+                id: cardCol
+                anchors.fill: parent
+                spacing: tipContentRoot.parsed.isCard ? 5 : 0
+
+                // Row 0: Primary Header (Title + Optional Keycap / Tier Pill / Semantic Metric)
+                RowLayout {
+                    id: headerRow
+                    Layout.fillWidth: true
+                    spacing: 12
+
+                    Text {
+                        id: headerTitleText
+                        objectName: "hubGlobalToolTipText"
+                        Layout.fillWidth: true
+                        Layout.maximumWidth: tipContentRoot.badgeKind === "none" ? 244 : 186
+                        text: tipContentRoot.parsed.title
+                        font.family: (theme && theme.uiFont) ? theme.uiFont : "sans-serif"
+                        font.pixelSize: tipContentRoot.parsed.isCard ? 11 : 10
+                        font.weight: tipContentRoot.parsed.isCard ? Font.DemiBold : Font.Medium
+                        renderType: Text.NativeRendering
+                        color: tipContentRoot.isLight ? "#13261E" : "#EAF3EE"
+                        elide: Text.ElideRight
+                        wrapMode: tipContentRoot.parsed.isCard ? Text.NoWrap : Text.WordWrap
+                        maximumLineCount: tipContentRoot.parsed.isCard ? 1 : 2
+                        verticalAlignment: Text.AlignVCenter
+                    }
+
+                    // Keycap / Tier Micro-Pill Badge
+                    Rectangle {
+                        visible: tipContentRoot.badgeKind === "keycap" || tipContentRoot.badgeKind === "tier"
+                        Layout.alignment: Qt.AlignVCenter | Qt.AlignRight
+                        implicitWidth: pillBadgeText.implicitWidth + 8
+                        implicitHeight: 15
+                        radius: 0
+                        color: {
+                            if (tipContentRoot.badgeKind === "keycap") {
+                                return tipContentRoot.isLight ? "#E8F0EC" : "#142921";
+                            }
+                            if (tipContentRoot.parsed.badge === "ULTRA") {
+                                return tipContentRoot.isLight ? "#FDF4E3" : "#221B0D";
+                            }
+                            if (tipContentRoot.parsed.badge === "PRO") {
+                                return tipContentRoot.isLight ? "#E8F4EE" : "#12261F";
+                            }
+                            return tipContentRoot.isLight ? "#EEF2F0" : "#16241F";
+                        }
+                        border.width: 1
+                        border.color: {
+                            if (tipContentRoot.badgeKind === "keycap") {
+                                return tipContentRoot.isLight ? "#B7C9C0" : "#2D5043";
+                            }
+                            if (tipContentRoot.parsed.badge === "ULTRA") {
+                                return tipContentRoot.isLight ? "#D29B32" : "#74571B";
+                            }
+                            if (tipContentRoot.parsed.badge === "PRO") {
+                                return tipContentRoot.isLight ? "#7EB39E" : "#2E5B4B";
+                            }
+                            return tipContentRoot.isLight ? "#C5D2CC" : "#2B4038";
+                        }
+
+                        Text {
+                            id: pillBadgeText
+                            anchors.centerIn: parent
+                            text: tipContentRoot.badgeDisplay
+                            font.family: theme.monoFont
+                            font.pixelSize: 9
+                            font.weight: Font.Bold
+                            font.letterSpacing: 0.3
+                            renderType: Text.NativeRendering
+                            color: {
+                                if (tipContentRoot.badgeKind === "keycap") {
+                                    return tipContentRoot.isLight ? "#2A473B" : "#B9D5C8";
+                                }
+                                if (tipContentRoot.parsed.badge === "ULTRA") {
+                                    return tipContentRoot.isLight ? "#8A5600" : "#F3C669";
+                                }
+                                if (tipContentRoot.parsed.badge === "PRO") {
+                                    return tipContentRoot.isLight ? "#154235" : "#8BCBB1";
+                                }
+                                return tipContentRoot.isLight ? "#5B7267" : "#8FA59A";
+                            }
+                        }
+                    }
+
+                    // Inline Semantic Metric / Alert Badge (%, Capped, CN, Mode)
+                    Text {
+                        visible: tipContentRoot.badgeKind === "alert" ||
+                                 tipContentRoot.badgeKind === "pct" ||
+                                 tipContentRoot.badgeKind === "mono"
+                        Layout.alignment: Qt.AlignVCenter | Qt.AlignRight
+                        text: tipContentRoot.badgeDisplay
+                        font.family: theme.monoFont
+                        font.pixelSize: 10
+                        font.weight: (tipContentRoot.badgeKind === "mono") ? Font.Medium : Font.Bold
+                        renderType: Text.NativeRendering
+                        color: {
+                            if (tipContentRoot.badgeKind === "alert") {
+                                return tipContentRoot.isLight ? "#DC2626" : "#F87171";
+                            }
+                            if (tipContentRoot.badgeKind === "pct") {
+                                return tipContentRoot.badgePctColor(tipContentRoot.badgeDisplay);
+                            }
+                            return tipContentRoot.isLight ? "#1E5B47" : "#8BCBB1";
+                        }
+                    }
+                }
+
+                // Hairline Separator (only for structured multi-row cards)
+                Rectangle {
+                    visible: tipContentRoot.parsed.isCard
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 1
+                    color: tipContentRoot.isLight ? "#DCE8E2" : "#1C352C"
+                }
+
+                // Structured Body Rows (Key-Value Grid / Secondary Note / Semantic Amber Notice)
+                ColumnLayout {
+                    visible: tipContentRoot.parsed.isCard
+                    Layout.fillWidth: true
+                    spacing: 3
+
+                    Repeater {
+                        model: tipContentRoot.parsed.rows
+                        delegate: Item {
+                            id: bodyRowItem
+                            readonly property var rowData: modelData
+                            Layout.fillWidth: true
+                            implicitWidth: rowData.kind === "kv" ? kvRow.implicitWidth :
+                                           (rowData.kind === "warn" ? warnRow.implicitWidth : noteText.implicitWidth)
+                            implicitHeight: rowData.kind === "kv" ? kvRow.implicitHeight :
+                                            (rowData.kind === "warn" ? warnRow.implicitHeight : noteText.implicitHeight)
+
+                            // Key-Value Aligned Row
+                            RowLayout {
+                                id: kvRow
+                                visible: bodyRowItem.rowData.kind === "kv"
+                                anchors.fill: parent
+                                spacing: 14
+
+                                Text {
+                                    text: bodyRowItem.rowData.key
+                                    font.family: (theme && theme.uiFont) ? theme.uiFont : "sans-serif"
+                                    font.pixelSize: 10
+                                    font.weight: Font.Normal
+                                    renderType: Text.NativeRendering
+                                    color: tipContentRoot.isLight ? "#5B7267" : "#7F998E"
+                                    Layout.alignment: Qt.AlignVCenter
+                                }
+
+                                Item { Layout.fillWidth: true }
+
+                                Text {
+                                    text: bodyRowItem.rowData.val
+                                    font.family: theme.monoFont
+                                    font.pixelSize: 10
+                                    font.weight: Font.Medium
+                                    renderType: Text.NativeRendering
+                                    color: tipContentRoot.isLight ? "#1E352B" : "#D3E3DC"
+                                    Layout.alignment: Qt.AlignVCenter | Qt.AlignRight
+                                    elide: Text.ElideRight
+                                    Layout.maximumWidth: 176
+                                }
+                            }
+
+                            // Amber Warning / Action Notice Row (with 4px square Omarchy pip)
+                            RowLayout {
+                                id: warnRow
+                                visible: bodyRowItem.rowData.kind === "warn"
+                                anchors.fill: parent
+                                spacing: 6
+
+                                Rectangle {
+                                    width: 4
+                                    height: 4
+                                    radius: 0
+                                    Layout.alignment: Qt.AlignVCenter
+                                    color: tipContentRoot.isLight ? "#C27803" : "#EAB348"
+                                }
+
+                                Text {
+                                    text: bodyRowItem.rowData.val
+                                    Layout.fillWidth: true
+                                    Layout.maximumWidth: 234
+                                    font.family: (theme && theme.uiFont) ? theme.uiFont : "sans-serif"
+                                    font.pixelSize: 10
+                                    font.weight: Font.Medium
+                                    lineHeight: 1.2
+                                    renderType: Text.NativeRendering
+                                    color: tipContentRoot.isLight ? "#9A5B00" : "#F3C669"
+                                    wrapMode: Text.WordWrap
+                                    maximumLineCount: 2
+                                    elide: Text.ElideRight
+                                    Layout.alignment: Qt.AlignVCenter
+                                }
+                            }
+
+                            // Plain Secondary Note Row
+                            Text {
+                                id: noteText
+                                visible: bodyRowItem.rowData.kind === "note"
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                text: bodyRowItem.rowData.val
+                                font.family: (theme && theme.uiFont) ? theme.uiFont : "sans-serif"
+                                font.pixelSize: 10
+                                font.weight: Font.Normal
+                                lineHeight: 1.2
+                                renderType: Text.NativeRendering
+                                color: tipContentRoot.isLight ? "#445D52" : "#A4BCB0"
+                                wrapMode: Text.WordWrap
+                                maximumLineCount: 2
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Component {
+        id: hubToolTipEnterComponent
+        Transition {
+            NumberAnimation { property: "opacity"; from: 0.0; to: 1.0; easing.type: Easing.OutQuad; duration: 85 }
+        }
+    }
+
+    Component {
+        id: hubToolTipExitComponent
+        Transition {
+            NumberAnimation { property: "opacity"; from: 1.0; to: 0.0; easing.type: Easing.InQuad; duration: 65 }
+        }
+    }
+
+    function getGlobalToolTip() {
+        return rootContainer.ToolTip.toolTip;
+    }
+
+    function applyHubToolTipStyle() {
+        var tt = rootContainer.ToolTip.toolTip;
+        if (!tt) return;
+        tt.objectName = "hubGlobalToolTip";
+        tt.leftInset = 0;
+        tt.rightInset = 0;
+        tt.topInset = 0;
+        tt.bottomInset = 0;
+        tt.leftPadding = Qt.binding(function() { return String(tt.text || "").indexOf("\n") >= 0 ? 11 : 10; });
+        tt.rightPadding = Qt.binding(function() { return String(tt.text || "").indexOf("\n") >= 0 ? 9 : 8; });
+        tt.topPadding = Qt.binding(function() { return String(tt.text || "").indexOf("\n") >= 0 ? 6 : 4; });
+        tt.bottomPadding = Qt.binding(function() { return String(tt.text || "").indexOf("\n") >= 0 ? 6 : 4; });
+        tt.margins = 6;
+        tt.y = Qt.binding(function() {
+            var h = tt.implicitHeight > 0 ? tt.implicitHeight : 24;
+            if (tt.parent && typeof tt.parent.mapToItem === "function" && rootContainer) {
+                var pos = tt.parent.mapToItem(rootContainer, 0, 0);
+                if (pos && pos.y < h + 14) {
+                    return (tt.parent.height || 26) + 6;
+                }
+            }
+            return -h - 8;
+        });
+        tt.font.family = (theme && theme.uiFont) ? theme.uiFont : "sans-serif";
+        tt.font.pixelSize = 10;
+        var hostItem = (tt.contentItem && tt.contentItem.parent) ? tt.contentItem.parent : rootContainer;
+        tt.background = hubToolTipBgComponent.createObject(hostItem, { ownerTip: tt });
+        tt.contentItem = hubToolTipContentComponent.createObject(hostItem, { ownerTip: tt });
+        var enterTr = hubToolTipEnterComponent.createObject(tt);
+        var exitTr = hubToolTipExitComponent.createObject(tt);
+        if (enterTr) tt.enter = enterTr;
+        if (exitTr) tt.exit = exitTr;
+    }
+
+    // =========================================================================
     // ROOT MIRRORED CONTAINER (RTL Internationalization Support)
     // =========================================================================
     Item {
         id: rootContainer
+        objectName: "rootContainer"
         anchors.fill: parent
         LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
         LayoutMirroring.childrenInherit: true
+        Component.onCompleted: appWindow.applyHubToolTipStyle()
 
         ColumnLayout {
             id: mainColumn

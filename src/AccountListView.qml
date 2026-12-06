@@ -453,13 +453,25 @@ Item {
         return qsTr("Synced %1h ago").arg(Math.floor(diff / 3600));
     }
 
-    function buildQuotaTooltip(label, rawVal, quotaW, is5h, resetTs, syncAgeStr, isOptimistic, scopeMissing) {
-        var base = "";
+    function formatSyncShort(ts) {
+        if (!ts || ts <= 0) return qsTr("Never");
+        var diff = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+        if (diff < 60) return qsTr("Just now");
+        if (diff < 3600) return qsTr("%1m ago").arg(Math.floor(diff / 60));
+        if (diff < 86400) return qsTr("%1h ago").arg(Math.floor(diff / 3600));
+        return qsTr("%1d ago").arg(Math.floor(diff / 86400));
+    }
+
+    function buildQuotaTooltip(label, rawVal, quotaVal, quotaW, is5h, resetTs, syncShortStr, isOptimistic, scopeMissing, isWeeklyEst) {
+        var headerBadge = "";
+        var lines = [];
         if (is5h && quotaW < 0.01) {
-            base = label + ": Capped";
+            headerBadge = "!Capped";
         } else if (!is5h && isOptimistic) {
-            base = label + ": " + qsTr("Pending");
+            headerBadge = qsTr("Pending");
         } else {
+            var pctVal = Math.round(Math.max(0, Math.min(1, Number(quotaVal || 0))) * 100);
+            headerBadge = pctVal + "%";
             var epoch = (resetTs && resetTs > 0) ? resetTs : 0;
             if (epoch <= 0) {
                 var sec = parseCountdownSeconds(rawVal);
@@ -468,16 +480,16 @@ Item {
                 }
             }
             if (epoch > 0) {
-                base = label + ": " + qsTr("Resets %1").arg(formatWallClockFromEpoch(epoch));
+                lines.push(qsTr("Resets") + "\t" + formatWallClockFromEpoch(epoch));
             }
         }
-        if (syncAgeStr && String(syncAgeStr).length > 0) {
-            base = (base ? base + " · " : "") + qsTr("Last sync: %1").arg(syncAgeStr);
+        if (syncShortStr && String(syncShortStr).length > 0) {
+            lines.push(qsTr("Synced") + "\t" + syncShortStr);
         }
-        if (scopeMissing) {
-            base = (base ? base + " · " : "") + qsTr("Re-login unlocks exact cloud weekly quota");
+        if (!is5h && scopeMissing && isWeeklyEst) {
+            lines.push("!" + qsTr("Re-login via + Add for cloud W"));
         }
-        return base;
+        return label + "\t" + headerBadge + (lines.length > 0 ? ("\n" + lines.join("\n")) : "");
     }
 
     ColumnLayout {
@@ -1528,12 +1540,12 @@ Item {
                                         ToolTip.delay: 450
                                         ToolTip.text: {
                                             if (tierBadge.isUltraBadge) {
-                                                return qsTr("Google AI Ultra (Gemini 4 Neon + Claude 5.5)");
+                                                return "20x ULTRA\tULTRA\n" + qsTr("Models") + "\tGemini 4 · Claude 5.5";
                                             }
                                             if (tierBadge.isProBadge) {
-                                                return qsTr("PRO (Claude capable, click to switch to FREE)");
+                                                return "PRO\tPRO\n" + qsTr("Models") + "\tGemini 4 · Claude 5.5\n" + qsTr("Click") + "\t" + qsTr("Switch to FREE");
                                             }
-                                            return qsTr("FREE (Weekly quota / no Claude, click to switch to PRO)");
+                                            return "FREE\tFREE\n" + qsTr("Models") + "\tGemini 4\n" + qsTr("Click") + "\t" + qsTr("Switch to PRO");
                                         }
                                         onClicked: {
                                             listView.currentIndex = index;
@@ -1679,11 +1691,12 @@ Item {
                                             var baseName = accountListView.isPrivacyMasked ?
                                                 (model.maskedDisplayName || model.displayUsername || "") :
                                                 (model.email || "");
-                                            var syncAge = accountListView.formatSyncAgeText(model.lastRefreshedTs || 0, model.lastSyncAgeStr || "");
-                                            var srcTag = (model.lastQuotaSource && String(model.lastQuotaSource).length > 0) ? (" · " + model.lastQuotaSource) : "";
-                                            var tip = baseName + " · " + qsTr("Last sync: %1").arg(syncAge) + srcTag;
-                                            if (model.aicodeScopeMissing) {
-                                                tip += " · " + qsTr("Re-login unlocks exact cloud weekly quota");
+                                            var tierTag = rowDelegate.isUltraRow ? "ULTRA" :
+                                                          (String(model.tier || "").toUpperCase() === "FREE" ? "FREE" : "PRO");
+                                            var tip = baseName + "\t" + tierTag + "\n" +
+                                                      qsTr("Synced") + "\t" + accountListView.formatSyncShort(model.lastRefreshedTs || 0);
+                                            if (model.aicodeScopeMissing && model.weeklyEstimated) {
+                                                tip += "\n!" + qsTr("Re-login via + Add for cloud W");
                                             }
                                             return tip;
                                         }
@@ -1716,7 +1729,7 @@ Item {
                                             cursorShape: Qt.PointingHandCursor
                                             ToolTip.visible: containsMouse
                                             ToolTip.delay: 450
-                                            ToolTip.text: qsTr("Associated region restricted (CN). Click Unlock to open Google country association form.")
+                                            ToolTip.text: qsTr("Region Restricted") + "\t!CN\n!" + qsTr("Click Unlock to open Google region form")
                                             onClicked: {
                                                 if (backend && typeof backend.openRegionChange === "function") {
                                                     backend.openRegionChange(model.email, model.regionChangeUrl || "");
@@ -1959,12 +1972,14 @@ Item {
                                                 property string tip: accountListView.buildQuotaTooltip(
                                                     "Gemini 5H",
                                                     model.gemini38Reset5h,
+                                                    model.gemini38Quota5h,
                                                     model.gemini38QuotaW,
                                                     true,
                                                     model.gemini38Reset5hTs || 0,
-                                                    accountListView.formatSyncAgeText(model.lastRefreshedTs || 0, model.lastSyncAgeStr || ""),
+                                                    accountListView.formatSyncShort(model.lastRefreshedTs || 0),
                                                     false,
-                                                    Boolean(model.aicodeScopeMissing)
+                                                    Boolean(model.aicodeScopeMissing),
+                                                    Boolean(model.weeklyEstimated)
                                                 )
                                                 ToolTip.visible: containsMouse && tip !== ""
                                                 ToolTip.delay: 350
@@ -2069,11 +2084,13 @@ Item {
                                                     "Gemini W",
                                                     model.gemini38ResetW,
                                                     model.gemini38QuotaW,
+                                                    model.gemini38QuotaW,
                                                     false,
                                                     model.gemini38ResetWTs || 0,
-                                                    accountListView.formatSyncAgeText(model.lastRefreshedTs || 0, model.lastSyncAgeStr || ""),
+                                                    accountListView.formatSyncShort(model.lastRefreshedTs || 0),
                                                     Boolean(model.quotaOptimistic),
-                                                    Boolean(model.aicodeScopeMissing)
+                                                    Boolean(model.aicodeScopeMissing),
+                                                    Boolean(model.weeklyEstimated)
                                                 )
                                                 ToolTip.visible: containsMouse && tip !== ""
                                                 ToolTip.delay: 350
@@ -2223,12 +2240,14 @@ Item {
                                                 property string tip: accountListView.buildQuotaTooltip(
                                                     "Claude 5H",
                                                     model.claudeReset5h,
+                                                    model.claudeQuota5h,
                                                     model.claudeQuotaW,
                                                     true,
                                                     model.claudeReset5hTs || 0,
-                                                    accountListView.formatSyncAgeText(model.lastRefreshedTs || 0, model.lastSyncAgeStr || ""),
+                                                    accountListView.formatSyncShort(model.lastRefreshedTs || 0),
                                                     false,
-                                                    Boolean(model.aicodeScopeMissing)
+                                                    Boolean(model.aicodeScopeMissing),
+                                                    Boolean(model.weeklyEstimated)
                                                 )
                                                 ToolTip.visible: containsMouse && tip !== ""
                                                 ToolTip.delay: 350
@@ -2333,11 +2352,13 @@ Item {
                                                     "Claude W",
                                                     model.claudeResetW,
                                                     model.claudeQuotaW,
+                                                    model.claudeQuotaW,
                                                     false,
                                                     model.claudeResetWTs || 0,
-                                                    accountListView.formatSyncAgeText(model.lastRefreshedTs || 0, model.lastSyncAgeStr || ""),
+                                                    accountListView.formatSyncShort(model.lastRefreshedTs || 0),
                                                     Boolean(model.quotaOptimistic),
-                                                    Boolean(model.aicodeScopeMissing)
+                                                    Boolean(model.aicodeScopeMissing),
+                                                    Boolean(model.weeklyEstimated)
                                                 )
                                                 ToolTip.visible: containsMouse && tip !== ""
                                                 ToolTip.delay: 350

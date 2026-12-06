@@ -51,7 +51,7 @@ Create `${APP_DIR}/Contents/Info.plist`:
     <key>CFBundleName</key>
     <string>Antigravity Hub</string>
     <key>CFBundleShortVersionString</key>
-    <string>5.5.6</string>
+    <string>5.5.7</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>LSMinimumSystemVersion</key>

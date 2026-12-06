@@ -36,10 +36,10 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "5.5.6"
-__canonical_version_tag__ = "20261206-v5.5.6-ZERO_429_PREEMPTIVE_CUTOVER"
-__last_updated__ = "2026-12-06 17:25:00"
-__canonical_doctrine__ = "Antigravity Hub v5.5.6: Zero-proxy multi-account manager, dual-window quota monitor, and auto-rotator for Linux and macOS"
+__version__ = "5.5.7"
+__canonical_version_tag__ = "20261206-v5.5.7-OMARCHY_ZERO_RADIUS_TOOLTIP"
+__last_updated__ = "2026-12-07 00:05:00"
+__canonical_doctrine__ = "Antigravity Hub v5.5.7: Zero-proxy multi-account manager, dual-window quota monitor, and auto-rotator for Linux and macOS"
 
 # 纳管并注册导入引擎兼容别名，彻底根除跨平台模块丢失隐患
 from hub import importer as import_accounts_hub

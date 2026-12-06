@@ -185,6 +185,16 @@ Rectangle {
             Layout.alignment: Qt.AlignVCenter
             activeFocusOnTab: true
 
+            function formatLastSyncShort() {
+                var ts = (backend && backend.lastPoolSyncTs) ? Number(backend.lastPoolSyncTs) : 0;
+                if (!ts || ts <= 0) return qsTr("Never");
+                var diff = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+                if (diff < 60) return qsTr("Just now");
+                if (diff < 3600) return qsTr("%1m ago").arg(Math.floor(diff / 60));
+                if (diff < 86400) return qsTr("%1h ago").arg(Math.floor(diff / 3600));
+                return qsTr("%1d ago").arg(Math.floor(diff / 86400));
+            }
+
             function formatLastSync() {
                 var ts = (backend && backend.lastPoolSyncTs) ? Number(backend.lastPoolSyncTs) : 0;
                 if (!ts || ts <= 0) return qsTr("Never synced");
@@ -254,8 +264,8 @@ Rectangle {
                 hoverEnabled: true
                 ToolTip.visible: containsMouse
                 ToolTip.text: (refreshCapsule.isRefreshing && backend && backend.refreshTotal > 0) ?
-                              qsTr("Refresh in progress (%1/%2)").arg(backend.refreshDone).arg(backend.refreshTotal) :
-                              (qsTr("Refresh All") + " (R) · " + qsTr("Last sync: %1").arg(refreshCapsule.formatLastSync()))
+                              (qsTr("Refreshing") + "\t" + backend.refreshDone + "/" + backend.refreshTotal) :
+                              (qsTr("Refresh All") + "\t[R]\n" + qsTr("Synced") + "\t" + refreshCapsule.formatLastSyncShort())
                 onClicked: {
                     if (backend && !backend.isRefreshing) {
                         backend.refreshQuota(true);
@@ -308,8 +318,8 @@ Rectangle {
                 hoverEnabled: true
                 ToolTip.visible: containsMouse
                 ToolTip.text: (backend && backend.masked) ?
-                              (qsTr("Unmask") + " (M)") :
-                              qsTr("Toggle masking (M)")
+                              (qsTr("Unmask") + "\t[M]") :
+                              (qsTr("Mask emails") + "\t[M]")
                 onClicked: {
                     if (backend) backend.masked = !backend.masked;
                 }
@@ -364,7 +374,7 @@ Rectangle {
                 cursorShape: Qt.PointingHandCursor
                 hoverEnabled: true
                 ToolTip.visible: containsMouse
-                ToolTip.text: qsTr("Theme: %1").arg(themeCapsule.currentThemeMode)
+                ToolTip.text: qsTr("Theme") + "\t" + themeCapsule.currentThemeMode
                 onClicked: themeCapsule.cycleTheme()
             }
         }
@@ -406,7 +416,7 @@ Rectangle {
                 cursorShape: Qt.PointingHandCursor
                 hoverEnabled: true
                 ToolTip.visible: containsMouse
-                ToolTip.text: qsTr("Console settings (S)")
+                ToolTip.text: qsTr("Console settings") + "\t[S]"
                 onClicked: headerBarRoot.openSettings()
             }
         }

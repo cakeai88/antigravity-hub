@@ -95,6 +95,9 @@ private slots:
     // v5.5.4 Language Switch Non-Reset, Icon-Only Header, Unified Capped & Tier Spacing Invariants
     void v554LanguageSwitchAndIconHeaderInvariants();
 
+    // v5.5.7 Global Zero-Radius Compact Omarchy ToolTip & Denoised Hover Copy Invariants
+    void v557GlobalToolTipOmarchyStyleInvariants();
+
     void cleanupTestCase();
 };
 
@@ -3111,6 +3114,125 @@ void AntigravityHubTests::v554LanguageSwitchAndIconHeaderInvariants() {
     QCOMPARE(translator.overrideLanguage(), QStringLiteral("en"));
 
     QCoreApplication::removeTranslator(&translator);
+    if (prevHubDir.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_DIR");
+    else qputenv("ANTIGRAVITY_HUB_DIR", prevHubDir.toLocal8Bit());
+}
+
+void AntigravityHubTests::v557GlobalToolTipOmarchyStyleInvariants() {
+    const QString prevHubDir = qEnvironmentVariable("ANTIGRAVITY_HUB_DIR");
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    QDir(tempDir.path()).mkpath("data");
+    {
+        QFile f(tempDir.filePath("data/accounts_hub.json"));
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        const qint64 nowTs = QDateTime::currentSecsSinceEpoch();
+        const QString h5Iso = QDateTime::fromSecsSinceEpoch(nowTs + 2 * 3600 + 7 * 60, QTimeZone::utc()).toString(Qt::ISODate);
+        const QString wIso = QDateTime::fromSecsSinceEpoch(nowTs + 6 * 86400 + 6 * 3600, QTimeZone::utc()).toString(Qt::ISODate);
+        const QByteArray payload = QStringLiteral(
+            "{\"active_email\":\"demo_ultra@example.com\","
+            "\"account_order\":[\"demo_ultra@example.com\",\"demo_standby@example.com\",\"demo_pro@example.com\"],"
+            "\"accounts\":{"
+            "\"demo_ultra@example.com\":{\"id\":\"d1\",\"email\":\"demo_ultra@example.com\",\"name\":\"demo_ultra\",\"tier\":\"PRO\",\"is_ultra\":true,\"paid_tier_id\":\"g1-ultra-tier\",\"has_5h\":true,\"has_neon\":true,\"claude_disabled\":false,\"last_refreshed_ts\":%1,\"last_quota_source\":\"local_ls\",\"aicode_scope_missing\":true,\"weekly_estimated\":false,\"gemini\":{\"quota_5h\":0.71,\"quota_weekly\":0.48,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"},\"claude\":{\"quota_5h\":1.0,\"quota_weekly\":0.04,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"}},"
+            "\"demo_standby@example.com\":{\"id\":\"d2\",\"email\":\"demo_standby@example.com\",\"name\":\"demo_standby\",\"tier\":\"PRO\",\"is_ultra\":true,\"paid_tier_id\":\"g1-ultra-tier\",\"has_5h\":true,\"has_neon\":true,\"claude_disabled\":false,\"last_refreshed_ts\":%1,\"last_quota_source\":\"live_api\",\"aicode_scope_missing\":true,\"weekly_estimated\":true,\"gemini\":{\"quota_5h\":0.84,\"quota_weekly\":1.0,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"},\"claude\":{\"quota_5h\":0.0,\"quota_weekly\":0.0,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"}},"
+            "\"demo_pro@example.com\":{\"id\":\"d3\",\"email\":\"demo_pro@example.com\",\"name\":\"demo_pro\",\"tier\":\"PRO\",\"is_ultra\":false,\"paid_tier_id\":\"g1-pro-tier\",\"has_5h\":true,\"has_neon\":true,\"claude_disabled\":false,\"last_refreshed_ts\":%1,\"last_quota_source\":\"live_api\",\"aicode_scope_missing\":false,\"weekly_estimated\":false,\"gemini\":{\"quota_5h\":1.0,\"quota_weekly\":0.92,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"},\"claude\":{\"quota_5h\":1.0,\"quota_weekly\":0.50,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"}}"
+            "}}"
+        ).arg(nowTs).arg(h5Iso, wIso).toUtf8();
+        f.write(payload);
+        f.close();
+    }
+    qputenv("ANTIGRAVITY_HUB_DIR", tempDir.path().toLocal8Bit());
+
+    QQmlEngine engine;
+    engine.addImageProvider(QStringLiteral("icons"), new IconProvider());
+
+    Theme theme(tempDir.path());
+    Translator translator(tempDir.filePath("lang"), ":/i18n");
+    AccountModel accountModel;
+    AccountFilterProxyModel proxyModel;
+    proxyModel.setSourceModel(&accountModel);
+    BackendController backend;
+
+    QQmlContext *ctx = engine.rootContext();
+    ctx->setContextProperty(QStringLiteral("theme"), &theme);
+    ctx->setContextProperty(QStringLiteral("translator"), &translator);
+    ctx->setContextProperty(QStringLiteral("backend"), &backend);
+    ctx->setContextProperty(QStringLiteral("backendController"), &backend);
+    ctx->setContextProperty(QStringLiteral("accountModel"), &accountModel);
+    ctx->setContextProperty(QStringLiteral("proxyModel"), &proxyModel);
+    ctx->setContextProperty(QStringLiteral("accountFilterProxyModel"), &proxyModel);
+    ctx->setContextProperty(QStringLiteral("cliStartupDialog"), QString());
+    ctx->setContextProperty(QStringLiteral("cliHeightLocked"), true);
+
+    QQmlComponent comp(&engine, QUrl(QStringLiteral("qrc:/Main.qml")));
+    QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+    QScopedPointer<QObject> rootObj(comp.create());
+    QVERIFY(rootObj != nullptr);
+    QQuickWindow *win = qobject_cast<QQuickWindow *>(rootObj.data());
+    QVERIFY(win != nullptr);
+    win->show();
+    QCoreApplication::processEvents();
+
+    QVariant ttVar;
+    QVERIFY(QMetaObject::invokeMethod(rootObj.data(), "getGlobalToolTip", Q_RETURN_ARG(QVariant, ttVar)));
+    QObject *tt = ttVar.value<QObject *>();
+    QVERIFY2(tt != nullptr, "Main.qml must configure shared hubGlobalToolTip singleton");
+
+    QObject *ttBg = tt->property("background").value<QObject *>();
+    QVERIFY2(ttBg != nullptr, "hubGlobalToolTip must use custom zero-radius background");
+    QCOMPARE(ttBg->property("radius").toInt(), 0);
+    QObject *ttAccent = ttBg->findChild<QObject *>(QStringLiteral("hubGlobalToolTipAccent"));
+    QVERIFY2(ttAccent != nullptr, "hubGlobalToolTip must render 2px architectural left accent stripe");
+    QObject *ttContent = tt->property("contentItem").value<QObject *>();
+    QVERIFY2(ttContent != nullptr, "hubGlobalToolTip must use custom structured HUD contentItem");
+
+    // 1. Verify structured multi-row Account HUD card (Title + Tier Pill + Hairline + Key-Value + Amber Notice)
+    tt->setProperty("parent", QVariant::fromValue<QObject *>(win->contentItem()));
+    tt->setProperty("text", QStringLiteral("demo_standby@example.com\tULTRA\nSynced\tJust now\n!Re-login via + Add for cloud W"));
+    QMetaObject::invokeMethod(tt, "open");
+    QTest::qWait(30);
+    QCOMPARE(ttContent->property("font").value<QFont>().pixelSize(), 11);
+    QCOMPARE(tt->property("leftPadding").toInt(), 11);
+    QCOMPARE(tt->property("topPadding").toInt(), 6);
+    QVERIFY2(ttContent->property("implicitWidth").toReal() <= 265.0,
+             qPrintable(QStringLiteral("HUD card content implicitWidth too wide: ") +
+                        QString::number(ttContent->property("implicitWidth").toReal())));
+    QVERIFY2(tt->property("width").toReal() <= 286.0,
+             qPrintable(QStringLiteral("HUD card popup width too wide: ") +
+                        QString::number(tt->property("width").toReal())));
+    QVERIFY2(tt->property("height").toReal() <= 84.0,
+             qPrintable(QStringLiteral("HUD card popup height too tall: ") +
+                        QString::number(tt->property("height").toReal())));
+
+    // 2. Verify structured Quota HUD card (Metric badge + Monospace tabular key-value grid)
+    tt->setProperty("text", QStringLiteral("Gemini W\t48%\nResets\t12-13 00:05\nSynced\tJust now"));
+    QTest::qWait(30);
+    QVERIFY2(tt->property("width").toReal() <= 240.0,
+             qPrintable(QStringLiteral("Quota HUD card width too wide: ") +
+                        QString::number(tt->property("width").toReal())));
+
+    // 3. Verify compact single-line pill + micro-keycap dynamic shrink
+    tt->setProperty("text", QStringLiteral("Console settings\t[S]"));
+    QTest::qWait(30);
+    QCOMPARE(ttContent->property("font").value<QFont>().pixelSize(), 10);
+    QCOMPARE(tt->property("topPadding").toInt(), 4);
+    QVERIFY2(tt->property("width").toReal() <= 176.0,
+             qPrintable(QStringLiteral("Single-line keycap pill did not shrink: ") +
+                        QString::number(tt->property("width").toReal())));
+    QVERIFY2(tt->property("height").toReal() <= 30.0,
+             qPrintable(QStringLiteral("Single-line keycap pill too tall: ") +
+                        QString::number(tt->property("height").toReal())));
+    tt->setProperty("visible", false);
+    QCoreApplication::processEvents();
+
+    // Verify AccountListView.qml no longer leaks raw internal lastQuotaSource ("local_ls") into hover tooltip
+    QFile listFile(QStringLiteral(":/AccountListView.qml"));
+    QVERIFY(listFile.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QString listText = QString::fromUtf8(listFile.readAll());
+    listFile.close();
+    QVERIFY2(!listText.contains(QStringLiteral("model.lastQuotaSource")),
+             "Account hover tooltip must not leak raw internal source identifiers like local_ls");
+
     if (prevHubDir.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_DIR");
     else qputenv("ANTIGRAVITY_HUB_DIR", prevHubDir.toLocal8Bit());
 }

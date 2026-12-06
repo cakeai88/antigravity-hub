@@ -4,6 +4,12 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.5.7] - 2026-12-07
+
+### Fixed
+- **Structured Omarchy HUD Tooltip Engine (Linux Qt6)**: Replaced Qt6 Material's oversized, rounded, translucent grey default `ToolTip` across all 19 header, table, quota, tier, and action hover hints with a crisp `0px`-radius, `1px`-bordered, theme-aware (`Dark` / `Light`) structured HUD micro-card featuring a semantic `2px` architectural left accent stripe, `11px` SemiBold header with right-aligned tier/metric/keycap micro-badges, `1px` hairline divider, `10px` aligned key-value monospace rows, compact single-line shortcut keycap pills (`[R]`, `[M]`, `[S]`), top-edge smart auto-flip positioning, and snappy `85ms`/`65ms` transitions.
+- **Denoised Hover Copy**: Removed raw internal source identifiers (`local_ls`, `live_api`) and redundant `Last sync:` prefixes across all tooltips, showing the concise amber `Re-login via + Add for cloud W` notice strictly when an account lacks the `auth/aicode` OAuth scope and its weekly quota is currently estimated.
+
 ## [5.5.6] - 2026-12-06
 
 ### Changed
@@ -89,6 +95,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - Initial v4 release featuring the tight-fit adaptive window, three-tier quota matrix UI, and automated quota-aware account rotation daemon.
 
+[5.5.7]: https://github.com/dunova/antigravity-hub/compare/v5.5.6...v5.5.7
 [5.5.6]: https://github.com/dunova/antigravity-hub/compare/v5.5.5...v5.5.6
 [5.5.5]: https://github.com/dunova/antigravity-hub/compare/v5.5.4...v5.5.5
 [5.5.4]: https://github.com/dunova/antigravity-hub/compare/v5.5.3...v5.5.4
