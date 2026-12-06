@@ -543,6 +543,155 @@ class TestV555CooldownAnd429Guard(unittest.TestCase):
         sched = mgr.load_warmup_schedule()
         self.assertGreaterEqual(sched[em]["gemini_cooldown_until"], now_ep + 3590)
 
+    def test_v558_multiline_json_claude_429_and_transient_capacity_filter(self):
+        """v5.5.8 多行 JSON 429 上下文解析：不将多行 Claude 429 误判为 Gemini，且直接过滤服务端瞬时算力过载 429"""
+        log_path = os.path.join(self.data_dir, "ls_v558.log")
+        with open(log_path, "w", encoding="utf-8") as f:
+            f.write("I1207 00:00:00.000 1 server.go:1] boot\n")
+        watcher = PassiveLog429Watcher(log_path=log_path, debounce_sec=10.0)
+        self.assertIsNone(watcher.poll(now_ts=1000.0))
+
+        # 1. 服务端瞬时算力过载 MODEL_CAPACITY_EXHAUSTED（无配额耗尽倒计时）-> 必须忽略不触发切号
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(
+                'E1207 00:37:30.100 10 stream.go:99] transport error (ResourceExhausted, HTTP 429): {\n'
+                '  "error": {\n'
+                '    "code": 429,\n'
+                '    "message": "No capacity available for model gemini-4-neon-high on the server",\n'
+                '    "status": "RESOURCE_EXHAUSTED",\n'
+                '    "details": [{"reason": "MODEL_CAPACITY_EXHAUSTED"}]\n'
+                '  }\n'
+                '}\n'
+            )
+        self.assertIsNone(watcher.poll(now_ts=1020.0))
+
+        # 2. 多行 JSON Claude 429（"status": "RESOURCE_EXHAUSTED" 单独成行）-> 必须从上下文准确识别 claude 桶与 quotaResetDelay
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(
+                'E1207 00:38:00.100 10 stream.go:99] HTTP 429 error body:\n'
+                '{\n'
+                '  "error": {\n'
+                '    "code": 429,\n'
+                '    "message": "You have exhausted your capacity on this model (claude-opus-5-5-high).",\n'
+                '    "status": "RESOURCE_EXHAUSTED",\n'
+                '    "details": [{"reason": "QUOTA_EXHAUSTED", "metadata": {"quotaResetDelay": "2h30m0s"}}]\n'
+                '  }\n'
+                '}\n'
+            )
+        ev = watcher.poll(now_ts=1040.0)
+        self.assertIsNotNone(ev)
+        self.assertEqual(ev["bucket"], "claude")
+        self.assertEqual(ev["reset_sec"], 2 * 3600 + 30 * 60)
+        self.assertTrue(ev["quota_confirmed"])
+
+        # 3. anchor_eof 后旧 429 残留不再触发
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write('E1207 00:38:02.100 10 stream.go:99] transport error (ResourceExhausted, HTTP 429): dying old ls\n')
+        watcher.anchor_eof()
+        self.assertIsNone(watcher.poll(now_ts=1100.0))
+
+    def test_v558_rotate_on_429_blocks_false_switch_when_live_ls_healthy(self):
+        """v5.5.8 复现 03 事故：16-Agent Swarm 瞬时并发 429，但本地 LS 实证 5H=65.6%/周=46.6% -> 必须拦截误切且保留原额度与零冷却"""
+        now_ep = int(time.time())
+        accounts = {
+            "ultra_healthy@example.com": {
+                "email": "ultra_healthy@example.com",
+                "is_ultra": True,
+                "tier": "PRO",
+                "has_5h": True,
+                "refresh_token": "rt_h",
+                "last_refreshed_ts": now_ep - 5,
+                "last_quota_source": "local_ls",
+                "gemini": {
+                    "quota_5h": 0.656,
+                    "quota_weekly": 0.466,
+                    "reset_time_5h": _iso_after(4200, now_ep),
+                    "cooldown_until": 0,
+                },
+                "claude": {"quota_5h": 1.0, "quota_weekly": 0.04, "cooldown_until": 0},
+            },
+            "ultra_standby@example.com": {
+                "email": "ultra_standby@example.com",
+                "is_ultra": True,
+                "tier": "PRO",
+                "has_5h": True,
+                "refresh_token": "rt_s",
+                "gemini": {"quota_5h": 0.99, "quota_weekly": 0.99, "reset_time_5h": _iso_after(5000, now_ep)},
+                "claude": {"quota_5h": 1.0, "quota_weekly": 0.9},
+            },
+        }
+        loaded_state = {"active_email": "ultra_healthy@example.com", "accounts": accounts}
+        eng = hub_server.HubEngine()
+
+        def _fake_ls_sync(d):
+            d["accounts"]["ultra_healthy@example.com"]["last_refreshed_ts"] = int(time.time())
+            d["accounts"]["ultra_healthy@example.com"]["last_quota_source"] = "local_ls"
+            return True
+
+        with patch.object(eng, "load_accounts", return_value=loaded_state), \
+             patch.object(eng, "save_accounts") as mock_save, \
+             patch.object(eng, "sync_from_local_language_server", side_effect=_fake_ls_sync), \
+             patch("core.switcher.AntigravityPhysicalManager.switch_account", return_value=(True, "ok")) as mock_sw, \
+             patch("core.rotator.BASE_DATA_DIR", self.data_dir), \
+             patch("core.switcher.BASE_DATA_DIR", self.data_dir), \
+             patch("hub.server.BASE_DATA_DIR", self.data_dir):
+            # Case A: 本地 LS 实证 5H=65.6%, W=46.6% -> 无论是否带 reset_sec，均拒绝误切且绝不归零/不写冷却
+            res = eng.rotate_on_429(
+                exhausted_email="ultra_healthy@example.com",
+                bucket="gemini",
+                reset_sec=0,
+                quota_confirmed=False,
+                raw_line="Resource has been exhausted (e.g. check quota).",
+            )
+            self.assertFalse(res["rotated"])
+            self.assertEqual(res["reason"], "transient_429_quota_healthy")
+            mock_sw.assert_not_called()
+            mock_save.assert_not_called()
+            self.assertAlmostEqual(accounts["ultra_healthy@example.com"]["gemini"]["quota_5h"], 0.656, places=3)
+            self.assertEqual(accounts["ultra_healthy@example.com"]["gemini"]["cooldown_until"], 0)
+
+        # Case B: 本地 LS 不可达但近 30s 刚实测 5H=96.2%/W=99.3% 且无明确配额耗尽倒计时（复现 02 事故）-> 同样拒绝误切
+        accounts["ultra_healthy@example.com"]["gemini"]["quota_5h"] = 0.962
+        accounts["ultra_healthy@example.com"]["gemini"]["quota_weekly"] = 0.993
+        accounts["ultra_healthy@example.com"]["last_refreshed_ts"] = int(time.time()) - 30
+        accounts["ultra_healthy@example.com"]["last_quota_source"] = "live_api"
+        with patch.object(eng, "load_accounts", return_value=loaded_state), \
+             patch.object(eng, "save_accounts") as mock_save_b, \
+             patch.object(eng, "sync_from_local_language_server", return_value=False), \
+             patch("core.switcher.AntigravityPhysicalManager.switch_account", return_value=(True, "ok")) as mock_sw_b, \
+             patch("core.rotator.BASE_DATA_DIR", self.data_dir), \
+             patch("core.switcher.BASE_DATA_DIR", self.data_dir), \
+             patch("hub.server.BASE_DATA_DIR", self.data_dir):
+            res_b = eng.rotate_on_429(
+                exhausted_email="ultra_healthy@example.com",
+                bucket="gemini",
+                reset_sec=0,
+                quota_confirmed=False,
+            )
+            self.assertFalse(res_b["rotated"])
+            self.assertEqual(res_b["reason"], "transient_429_unconfirmed_healthy")
+            mock_sw_b.assert_not_called()
+            mock_save_b.assert_not_called()
+
+        # Case C: 本地 LS 实证 5H 已跌至 1.2% (< 5%) 后真撞 429 -> 立刻放行切离止血！
+        accounts["ultra_healthy@example.com"]["gemini"]["quota_5h"] = 0.012
+        with patch.object(eng, "load_accounts", return_value=loaded_state), \
+             patch.object(eng, "save_accounts"), \
+             patch.object(eng, "sync_from_local_language_server", side_effect=_fake_ls_sync), \
+             patch("core.switcher.AntigravityPhysicalManager.switch_account", return_value=(True, "ok")) as mock_sw_c, \
+             patch("core.rotator.BASE_DATA_DIR", self.data_dir), \
+             patch("core.switcher.BASE_DATA_DIR", self.data_dir), \
+             patch("hub.server.BASE_DATA_DIR", self.data_dir):
+            res_c = eng.rotate_on_429(
+                exhausted_email="ultra_healthy@example.com",
+                bucket="gemini",
+                reset_sec=0,
+                quota_confirmed=False,
+            )
+            self.assertTrue(res_c["rotated"])
+            self.assertEqual(res_c["to"], "ultra_standby@example.com")
+            mock_sw_c.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

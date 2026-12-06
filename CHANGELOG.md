@@ -4,6 +4,13 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.5.8] - 2026-12-07
+
+### Fixed
+- **Live Local-LS Truth Gate Against False 429 Rotations**: `rotate_on_429` now performs an instant zero-external-HTTP local loopback cross-check (`sync_from_local_language_server`, `<30ms`) before mutating quota, writing cooldowns, or killing `language_server`. When the active account's live bucket still has `5H >= 5%` and `Weekly >= 1%` (or fresh `<90s` cache shows `5H >= 10%` on a generic `429` lacking reset duration), transient concurrent burst / server capacity `429` errors are intercepted without aborting active sessions or polluting cooldown state.
+- **Multi-Line JSON 429 Context Parsing & Capacity Filter**: `PassiveLog429Watcher` now inspects the full `[-8, +12]` line context window around every matched `429` / `RESOURCE_EXHAUSTED` line instead of a single isolated line, preventing multi-line Claude `429` JSON payloads from being misclassified as Gemini, parsing `quotaResetDelay` / `reset after` accurately, and filtering out transient `MODEL_CAPACITY_EXHAUSTED` / `No capacity available` / per-minute RPM rate limits.
+- **Post-Switch Log EOF Re-Anchor**: Re-anchors `PassiveLog429Watcher` to EOF immediately after every successful rotation so dying old-account `language_server` log lines cannot cascade-trigger false switches on the newly activated account.
+
 ## [5.5.7] - 2026-12-07
 
 ### Fixed
@@ -95,6 +102,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - Initial v4 release featuring the tight-fit adaptive window, three-tier quota matrix UI, and automated quota-aware account rotation daemon.
 
+[5.5.8]: https://github.com/dunova/antigravity-hub/compare/v5.5.7...v5.5.8
 [5.5.7]: https://github.com/dunova/antigravity-hub/compare/v5.5.6...v5.5.7
 [5.5.6]: https://github.com/dunova/antigravity-hub/compare/v5.5.5...v5.5.6
 [5.5.5]: https://github.com/dunova/antigravity-hub/compare/v5.5.4...v5.5.5

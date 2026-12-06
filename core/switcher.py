@@ -70,17 +70,22 @@ def get_app_storage_path() -> str:
 
 
 def parse_reset_duration_sec(err_text: str) -> int:
-    """解析 Google 429 响应中的 'Resets in XhYmZs' 倒计时并转为秒数，解析失败返回 0"""
+    """解析 Google 429 响应中的 'Resets in XhYmZs' / 'reset after XhYmZs' / 'quotaResetDelay' 倒计时并转为秒数"""
     if not err_text:
         return 0
     import re
-    m = re.search(r"Resets?\s+in\s+((?:\d+\s*d)?(?:\s*\d+\s*h)?(?:\s*\d+\s*m)?(?:\s*\d+\s*s)?)", str(err_text), re.I)
-    if not m:
+    s = str(err_text)
+    m = re.search(
+        r"(?:Resets?\s+(?:in|after)|quotaResetDelay[\"'\s:=]+)\s*\"?((?:\d+\s*d)?(?:\s*\d+\s*h)?(?:\s*\d+\s*m)?(?:\s*\d+(?:\.\d+)?\s*s)?)",
+        s,
+        re.I,
+    )
+    if not m or not m.group(1).strip():
         return 0
     chunk = m.group(1)
     total = 0
-    for val, unit in re.findall(r"(\d+)\s*([dhms])", chunk, re.I):
-        n = int(val)
+    for val, unit in re.findall(r"(\d+(?:\.\d+)?)\s*([dhms])", chunk, re.I):
+        n = int(float(val))
         u = unit.lower()
         if u == "d":
             total += n * 86400

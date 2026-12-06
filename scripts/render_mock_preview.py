@@ -337,7 +337,7 @@ def generate_social_preview(preview_dark_path: str, out_path: str) -> None:
 
     # Version pill
     draw.rectangle([72, 204, 154, 234], fill=(22, 41, 34, 255), outline=(139, 203, 177, 110), width=1)
-    draw.text((84, 209), "v5.5.7", fill=(167, 223, 197, 255), font=font_ver)
+    draw.text((84, 209), "v5.5.8", fill=(167, 223, 197, 255), font=font_ver)
     draw.text((170, 207), "MIT Open Source  |  Linux & macOS", fill=(145, 173, 159, 255), font=font_ver)
 
     # Subtitle

@@ -36,10 +36,10 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "5.5.7"
-__canonical_version_tag__ = "20261206-v5.5.7-OMARCHY_ZERO_RADIUS_TOOLTIP"
-__last_updated__ = "2026-12-07 00:05:00"
-__canonical_doctrine__ = "Antigravity Hub v5.5.7: Zero-proxy multi-account manager, dual-window quota monitor, and auto-rotator for Linux and macOS"
+__version__ = "5.5.8"
+__canonical_version_tag__ = "20261207-v5.5.8-TRANSIENT_429_TRUTH_GATE"
+__last_updated__ = "2026-12-07 00:50:00"
+__canonical_doctrine__ = "Antigravity Hub v5.5.8: Zero-proxy multi-account manager, dual-window quota monitor, and auto-rotator for Linux and macOS"
 
 # 纳管并注册导入引擎兼容别名，彻底根除跨平台模块丢失隐患
 from hub import importer as import_accounts_hub
@@ -3986,16 +3986,26 @@ class HubEngine:
             logger.error(f"❌ 随机错峰预热调度异常: {e}")
             return 0
 
-    def rotate_on_429(self, exhausted_email: str = "", bucket: str = "", reset_sec: int = 0) -> Dict[str, Any]:
+    def rotate_on_429(
+        self,
+        exhausted_email: str = "",
+        bucket: str = "",
+        reset_sec: int = 0,
+        quota_confirmed: bool = False,
+        raw_line: str = "",
+    ) -> Dict[str, Any]:
         """
-        无额外 usage checking HTTP 的 429 事件被动切号入口：
-        收到运行中 agy CLI / IDE 的 429 耗尽信号后，直接基于本地配额状态标记耗尽并切往下一顺位可用账号，
-        同时持久化冷却时间戳彻底杜绝跨进程乒乓回切。
+        无额外外部 usage checking HTTP 的 429 事件被动切号入口：
+        1. 先执行 0 外部网络的本地 language_server (127.0.0.1) 实时回环交叉核验：
+           若触发桶本地实时 5H >= 5% 且周额 >= 1%，判定为 Google 瞬时并发/容量过载 429，
+           直接拦截，绝不归零额度、绝不写冷却、绝不误杀运行中会话；
+        2. 确认为真实配额耗尽后，精准按重置倒计时写入冷却并切换至下一顺位可用账号。
         """
         from core.rotator import (
             AntigravityQuotaRotator,
             MAX_COOLDOWN_SEC,
             MIN_USABLE_WEEKLY,
+            TRANSIENT_429_HEALTHY_5H_FLOOR,
             _parse_reset_ts,
         )
         data = self.load_accounts()
@@ -4012,6 +4022,25 @@ class HubEngine:
         bkt = "claude" if str(bucket or "").strip().lower() == "claude" else "gemini"
         now_ep_pre = int(time.time())
         rst_s = max(0, int(reset_sec or 0))
+        q_confirmed = bool(quota_confirmed) or (rst_s >= 60)
+
+        # 0. 本地回环真相交叉核验 (127.0.0.1, <30ms, 0 外部 Google HTTP)：
+        # 防止多 Agent 并发突发或服务端瞬时容量 429 误杀仍有 5H >= 5% 与周额 >= 1% 的健康账号。
+        live_ls_confirmed = False
+        if isinstance(cur_acc, dict):
+            prev_ls_ts = int(cur_acc.get("last_refreshed_ts") or 0)
+            try:
+                self.sync_from_local_language_server(data)
+            except Exception:
+                pass
+            cur_acc = accounts.get(cur_email)
+            new_ls_ts = int(cur_acc.get("last_refreshed_ts") or 0) if isinstance(cur_acc, dict) else 0
+            live_ls_confirmed = bool(
+                isinstance(cur_acc, dict)
+                and str(cur_acc.get("last_quota_source") or "") == "local_ls"
+                and new_ls_ts >= max(prev_ls_ts, now_ep_pre - 10)
+                and (int(time.time()) - new_ls_ts) <= 10
+            )
 
         rotator = AntigravityQuotaRotator(data_dir=BASE_DATA_DIR)
         rot_mode, depletion_thresh, rot_strategy = rotator._load_runtime_settings()
@@ -4033,6 +4062,54 @@ class HubEngine:
                     r5_known = _parse_reset_ts(b_dict.get("reset_time_5h"), now_ts=0.0)
                     if r5_known < float("inf") and 0 < (r5_known - now_ep_pre) <= 6 * 3600:
                         effective_rst_s = int(r5_known - now_ep_pre)
+
+            # 门禁 A：本地 language_server 实时确认当前桶配额仍充沛 -> 100% 判定为瞬时并发/算力 429，拒切且不污染状态
+            bkt_live_healthy = (
+                (pre_bkt_5h >= TRANSIENT_429_HEALTHY_5H_FLOOR and pre_bkt_wk >= MIN_USABLE_WEEKLY)
+                if has_5h
+                else (pre_bkt_wk >= TRANSIENT_429_HEALTHY_5H_FLOOR)
+            )
+            if live_ls_confirmed and bkt_live_healthy:
+                snippet = (f", snippet={raw_line[:120]}" if raw_line else "")
+                logger.warning(
+                    f"🛡️ [429 瞬时限流拦截] 账号 {cur_email} ({bkt}) 本地 language_server 实时确认配额充沛 "
+                    f"(5h={round(pre_bkt_5h * 100, 1)}%, 周={round(pre_bkt_wk * 100, 1)}%, reset_sec={rst_s}, "
+                    f"quota_confirmed={q_confirmed}{snippet})，判定为瞬时并发/容量 429，拒绝误切！"
+                )
+                return {
+                    "ok": False,
+                    "rotated": False,
+                    "from": cur_email,
+                    "to": cur_email,
+                    "reason": "transient_429_quota_healthy",
+                    "live_5h": round(pre_bkt_5h, 4),
+                    "live_weekly": round(pre_bkt_wk, 4),
+                }
+
+            # 门禁 B：即使本地 LS 暂不可达，若近 90s 内有实测充沛配额且 429 日志缺少明确配额耗尽/重置时长证据，同样拦截误切
+            last_ref_ts = int(cur_acc.get("last_refreshed_ts") or 0)
+            fresh_cache_healthy = (
+                not live_ls_confirmed
+                and not q_confirmed
+                and rst_s <= 0
+                and last_ref_ts > 0
+                and (now_ep_pre - last_ref_ts) <= 90
+                and ((pre_bkt_5h >= 0.10 and pre_bkt_wk >= 0.05) if has_5h else (pre_bkt_wk >= 0.10))
+            )
+            if fresh_cache_healthy:
+                logger.warning(
+                    f"🛡️ [429 瞬时限流拦截] 账号 {cur_email} ({bkt}) 近 90s 实测配额充沛 "
+                    f"(5h={round(pre_bkt_5h * 100, 1)}%, 周={round(pre_bkt_wk * 100, 1)}%) 且 429 无明确耗尽重置倒计时，拒绝误切！"
+                )
+                return {
+                    "ok": False,
+                    "rotated": False,
+                    "from": cur_email,
+                    "to": cur_email,
+                    "reason": "transient_429_unconfirmed_healthy",
+                    "live_5h": round(pre_bkt_5h, 4),
+                    "live_weekly": round(pre_bkt_wk, 4),
+                }
 
         # 精准冷却对齐（防连续 429 优先）：只要已撞 429 立即切离止血，绝不滞留空桶继续刷 429；
         # 但冷却终点严格紧贴 Google 重置倒计时 (reset_sec + 15s) 或已知 reset_time_5h，绝不无脑罚 30 分钟；
@@ -4181,7 +4258,11 @@ class HubEngine:
             logger.warning(f"⛔ [429 被动轮换] 账号 {cur_email} 触及 429，但本地候选池无可用备用账号")
             return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": "pool_exhausted"}
 
-        logger.warning(f"⚡ [429 事件驱动切号] 账号 {cur_email} ({bkt}) 触及 429，0 额外探测直切 -> {next_email}")
+        snip = f", snippet={raw_line[:120]}" if raw_line else ""
+        logger.warning(
+            f"⚡ [429 事件驱动切号] 账号 {cur_email} ({bkt}) 触及 429 "
+            f"(5h={round(pre_bkt_5h * 100, 1)}%, 周={round(pre_bkt_wk * 100, 1)}%, reset_sec={effective_rst_s}{snip})，0 额外探测直切 -> {next_email}"
+        )
         self._last_429_rotate_ts = time.time()
         ok, msg = rotator.switcher.switch_account(next_email, force_hot_switch=True, inject_recovery=True)
         if not ok:

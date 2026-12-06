@@ -39,6 +39,7 @@ SWEEP_MIN_5H = 0.15             # 扫尾清零所需最低 5H (>= 15%)，确保�
 HEALTHY_5H_MIN = 0.015          # >= 1.5% 避免残丝 5H 抢占健康候选
 LOW_5H_FAST_POLL_THRESH = 0.05  # 活跃账号 5H < 5% 时进入 3s 本地回环高敏巡检 (0 外部 HTTP)，防止并发突发击穿 0.5% 撞 429
 LOW_5H_FAST_POLL_SEC = 3        # 危险区本地回环巡检间隔 (秒)
+TRANSIENT_429_HEALTHY_5H_FLOOR = 0.05  # 429 核验安全底线：本地 LS 实证 5H >= 5% 且周额 >= 1% 时判定为瞬时并发/容量 429，拒绝误切
 MAX_COOLDOWN_SEC = 7 * 86400 + 300  # 冷却上限（7 天 + 5 分钟），防止异常大值永久拉黑账号
 
 _LOG_429_RE = re.compile(
@@ -62,6 +63,36 @@ _LOG_429_NOISE_RE = re.compile(
     r"|tool_safety"
     r"|csrf_interceptor\.go:"
     r"|run_command"
+    r")",
+    re.I,
+)
+
+
+# Google 服务端瞬时算力过载 / 并发 RPM 限流特征（账号自身 5H 与周额度依然充沛，切号只会打断 Swarm 且无法解决服务端拥塞）
+_LOG_429_TRANSIENT_CAPACITY_RE = re.compile(
+    r"(?:"
+    r"MODEL_CAPACITY_EXHAUSTED"
+    r"|No capacity available"
+    r"|currently overloaded"
+    r"|high demand"
+    r"|requests?\s+per\s+minute"
+    r"|rate\s*limit\s*exceeded"
+    r"|\b(?:RPM|QPM|TPM)\b"
+    r"|too\s+many\s+concurrent"
+    r")",
+    re.I,
+)
+
+
+# 明确指向账号配额真正耗尽的强特征（区分于通用瞬时 "Resource has been exhausted (e.g. check quota)."）
+_LOG_429_QUOTA_CONFIRMED_RE = re.compile(
+    r"(?:"
+    r"QUOTA_EXHAUSTED"
+    r"|quotaResetDelay"
+    r"|quotaResetTimeStamp"
+    r"|exhausted\s+your\s+capacity\s+on\s+this\s+model"
+    r"|(?:Third[-_\s]party|Individual|User)\s+quota\s+reached"
+    r"|Resets?\s+(?:in|after)\s+\d+"
     r")",
     re.I,
 )
@@ -92,6 +123,10 @@ class PassiveLog429Watcher:
         self._inode: Optional[int] = None
         self._offset: int = 0
         self._last_trigger_ts: float = 0.0
+        self._anchor_eof()
+
+    def anchor_eof(self) -> None:
+        """切号后重新锚定日志末尾，避免旧 language_server 临终残留 429 误伤新账号"""
         self._anchor_eof()
 
     def _anchor_eof(self) -> None:
@@ -131,16 +166,32 @@ class PassiveLog429Watcher:
             return None
 
         matched_line = ""
-        next_line = ""
+        context_block = ""
         lines = chunk.splitlines()
         for idx in range(len(lines) - 1, -1, -1):
             line = lines[idx]
             if _LOG_429_NOISE_RE.search(line):
                 continue
             if _LOG_429_RE.search(line):
+                # 关联上下多行 JSON 响应上下文（[-8, +12] 行），解决多行 JSON 中
+                # "status": "RESOURCE_EXHAUSTED" 单独成行导致漏判 Claude 桶、漏判瞬时算力过载与漏读 reset_sec 的根因
+                ctx_lo = max(0, idx - 8)
+                ctx_hi = min(len(lines), idx + 13)
+                ctx_lines = [
+                    ln.strip()
+                    for ln in lines[ctx_lo:ctx_hi]
+                    if ln.strip() and not _LOG_429_NOISE_RE.search(ln)
+                ]
+                cand_block = "\n".join(ctx_lines)
+                cand_rst = parse_reset_duration_sec(cand_block)
+                cand_quota_confirmed = bool(_LOG_429_QUOTA_CONFIRMED_RE.search(cand_block)) or (cand_rst >= 60)
+                if _LOG_429_TRANSIENT_CAPACITY_RE.search(cand_block) and not cand_quota_confirmed:
+                    logger.info(
+                        f"🛡️ [429 日志瞬时容量过载忽略] 检测到服务端算力/并发瞬时限流，不触发切号: {line.strip()[:160]}"
+                    )
+                    continue
                 matched_line = line.strip()
-                if idx + 1 < len(lines):
-                    next_line = lines[idx + 1].strip()
+                context_block = cand_block
                 break
 
         if not matched_line:
@@ -150,11 +201,15 @@ class PassiveLog429Watcher:
             return None
 
         self._last_trigger_ts = now
-        bucket = "claude" if _CLAUDE_429_HINT_RE.search(matched_line) else "gemini"
-        reset_sec = parse_reset_duration_sec(matched_line)
-        if reset_sec <= 0 and next_line:
-            reset_sec = parse_reset_duration_sec(next_line)
-        return {"bucket": bucket, "reset_sec": reset_sec, "line": matched_line[:240]}
+        bucket = "claude" if _CLAUDE_429_HINT_RE.search(context_block or matched_line) else "gemini"
+        reset_sec = parse_reset_duration_sec(context_block or matched_line)
+        quota_confirmed = bool(_LOG_429_QUOTA_CONFIRMED_RE.search(context_block or matched_line)) or (reset_sec >= 60)
+        return {
+            "bucket": bucket,
+            "reset_sec": reset_sec,
+            "quota_confirmed": quota_confirmed,
+            "line": matched_line[:240],
+        }
 
 
 def _has_usable_refresh_token(acc: Dict[str, Any]) -> bool:
@@ -661,42 +716,66 @@ class AntigravityQuotaRotator:
         if not active_email or active_email not in accounts:
             return False
 
-        # 0.5 零网络开销 IDE 429 日志增量被动嗅探：发现真实 429 立即触发被动切号
+        # 0.5 零网络开销 IDE 429 日志增量被动嗅探：发现真实配额耗尽 429 才触发被动切号（先经本地 LS 真相核验，拦截瞬时并发 429）
         if getattr(self, "log_watcher", None) is not None:
             ev429 = self.log_watcher.poll(now_ts=time.time())
             if ev429:
                 ev_bkt = ev429["bucket"]
                 ev_rst = int(ev429.get("reset_sec") or 0)
+                ev_confirmed = bool(ev429.get("quota_confirmed", False))
+                ev_line = str(ev429.get("line") or "")
                 if ENGINE is not None:
-                    res429 = ENGINE.rotate_on_429(exhausted_email=active_email, bucket=ev_bkt, reset_sec=ev_rst)
+                    res429 = ENGINE.rotate_on_429(
+                        exhausted_email=active_email,
+                        bucket=ev_bkt,
+                        reset_sec=ev_rst,
+                        quota_confirmed=ev_confirmed,
+                        raw_line=ev_line,
+                    )
                     if res429.get("rotated"):
+                        self.log_watcher.anchor_eof()
                         return True
                 else:
-                    # 独立运行模式：仅记录触发 429 桶的耗尽与精准冷却，绝不滞留空桶继续撞 429，非主监控桶绝不污染全账号冷却表
+                    # 独立运行模式：先检查最近缓存是否明确健康且无配额耗尽证据，拦截瞬时并发 429
                     now_ev = time.time()
                     bkt_obj = accounts[active_email].setdefault(ev_bkt, {})
                     primary_bkt = "claude" if rot_mode == "opus_55" else "gemini"
+                    prev_5h_ev = _safe_float(bkt_obj.get("quota_5h", 1.0), 1.0)
                     prev_wk_ev = _safe_float(bkt_obj.get("quota_weekly", 1.0), 1.0)
                     has_5h_ev = bool(accounts[active_email].get("has_5h", True))
-                    eff_rst_ev = max(0, int(ev_rst or 0))
-                    if eff_rst_ev <= 0 and has_5h_ev and prev_wk_ev >= MIN_USABLE_WEEKLY:
-                        r5_ev = _parse_reset_ts(bkt_obj.get("reset_time_5h"), now_ts=0.0)
-                        if r5_ev < float("inf") and 0 < (r5_ev - now_ev) <= 6 * 3600:
-                            eff_rst_ev = int(r5_ev - now_ev)
-                    bkt_obj["quota_5h"] = 0.0
-                    cd_dur = (
-                        min(MAX_COOLDOWN_SEC, max(60, eff_rst_ev + 15))
-                        if eff_rst_ev > 0
-                        else 1800
+                    last_ref_ev = int(accounts[active_email].get("last_refreshed_ts") or 0)
+                    fresh_healthy_ev = (
+                        not ev_confirmed
+                        and ev_rst <= 0
+                        and last_ref_ev > 0
+                        and (now_ev - last_ref_ev) <= 90
+                        and ((prev_5h_ev >= 0.10 and prev_wk_ev >= 0.05) if has_5h_ev else (prev_wk_ev >= 0.10))
                     )
-                    until_ts = now_ev + cd_dur
-                    bkt_obj["cooldown_until"] = until_ts
-                    bkt_obj["cooldown_set_ts"] = int(now_ev)
-                    if eff_rst_ev > 18000:
-                        bkt_obj["quota_weekly"] = 0.0
-                    if ev_bkt == primary_bkt:
-                        self.exhausted_cooldown_map[active_email] = until_ts
-                    self.switcher.save_hub_accounts(hub_data)
+                    if fresh_healthy_ev:
+                        logger.warning(
+                            f"🛡️ [429 瞬时限流拦截] 账号 {active_email} ({ev_bkt}) 近期实测配额充沛 "
+                            f"(5h={round(prev_5h_ev * 100, 1)}%, 周={round(prev_wk_ev * 100, 1)}%) 且无耗尽重置时长，拒绝误切"
+                        )
+                    else:
+                        eff_rst_ev = max(0, int(ev_rst or 0))
+                        if eff_rst_ev <= 0 and has_5h_ev and prev_wk_ev >= MIN_USABLE_WEEKLY:
+                            r5_ev = _parse_reset_ts(bkt_obj.get("reset_time_5h"), now_ts=0.0)
+                            if r5_ev < float("inf") and 0 < (r5_ev - now_ev) <= 6 * 3600:
+                                eff_rst_ev = int(r5_ev - now_ev)
+                        bkt_obj["quota_5h"] = 0.0
+                        cd_dur = (
+                            min(MAX_COOLDOWN_SEC, max(60, eff_rst_ev + 15))
+                            if eff_rst_ev > 0
+                            else 1800
+                        )
+                        until_ts = now_ev + cd_dur
+                        bkt_obj["cooldown_until"] = until_ts
+                        bkt_obj["cooldown_set_ts"] = int(now_ev)
+                        if eff_rst_ev > 18000:
+                            bkt_obj["quota_weekly"] = 0.0
+                        if ev_bkt == primary_bkt:
+                            self.exhausted_cooldown_map[active_email] = until_ts
+                        self.switcher.save_hub_accounts(hub_data)
 
         # 1. 优先从运行中的本地 language_server 实时同步当前活跃账号配额 (0 外部 HTTP 开销)
         # 即使静默模式关闭了 Google usage checking，仍每 60s 检查活跃账号 OAuth2 access_token 临期自动续签，绝不让令牌挂掉导致掉登录页
@@ -905,6 +984,8 @@ class AntigravityQuotaRotator:
                 if raw_h5_rst < float("inf") and 0 < (raw_h5_rst - now_post) <= 6 * 3600:
                     cd_sec = float(max(60, int(raw_h5_rst - now_post) + 15))
             self.exhausted_cooldown_map[active_email] = now_post + cd_sec
+            if getattr(self, "log_watcher", None) is not None:
+                self.log_watcher.anchor_eof()
             logger.info(f"✅ {msg}")
             return True
         else:
