@@ -41,6 +41,11 @@ class BackendController : public QObject
     Q_PROPERTY(int manualLockRemaining READ manualLockRemaining NOTIFY manualLockRemainingChanged)
     Q_PROPERTY(QJsonObject settings READ settings NOTIFY settingsChanged)
     Q_PROPERTY(AccountModel* accountModel READ accountModel WRITE setAccountModel NOTIFY accountModelChanged)
+    Q_PROPERTY(bool isRefreshing READ isRefreshing NOTIFY refreshStateChanged)
+    Q_PROPERTY(int refreshDone READ refreshDone NOTIFY refreshStateChanged)
+    Q_PROPERTY(int refreshTotal READ refreshTotal NOTIFY refreshStateChanged)
+    Q_PROPERTY(QString refreshingEmail READ refreshingEmail NOTIFY refreshStateChanged)
+    Q_PROPERTY(qint64 lastPoolSyncTs READ lastPoolSyncTs NOTIFY refreshStateChanged)
 
 public:
     explicit BackendController(QObject *parent = nullptr);
@@ -57,6 +62,11 @@ public:
     int manualLockRemaining() const { return m_manualLockRemaining; }
     QJsonObject settings() const { return m_settings; }
     AccountModel* accountModel() const { return m_accountModel; }
+    bool isRefreshing() const { return m_isRefreshing; }
+    int refreshDone() const { return m_refreshDone; }
+    int refreshTotal() const { return m_refreshTotal; }
+    QString refreshingEmail() const { return m_refreshingEmail; }
+    qint64 lastPoolSyncTs() const { return m_lastPoolSyncTs; }
 
     // 属性写入器
     Q_INVOKABLE void setMasked(bool masked);
@@ -69,6 +79,7 @@ public:
     Q_INVOKABLE void toggleRotation();
     Q_INVOKABLE void setRotationMode(const QString &mode);
     Q_INVOKABLE void refreshQuota(bool force = false);
+    Q_INVOKABLE void refreshAccount(const QString &email);
     Q_INVOKABLE void triggerPrewarm();
     Q_INVOKABLE void unblockAccount(const QString &email);
     Q_INVOKABLE void checkUnblockStatus(const QString &email);
@@ -117,15 +128,20 @@ signals:
     void accountsExported(const QString &json);
     void accountsReordered(const QStringList &orderedEmails);
     void accountModelChanged();
+    void refreshStateChanged();
 
 private slots:
     void onLockDirectoryChanged(const QString &path);
     void onLockFileChanged(const QString &path);
     void onCountdownTimerTick();
     void onLivenessTimerTick();
+    void onRefreshPollTick();
+    void onRefreshWatchdogTimeout();
 
 private:
     void setBusy(bool busy);
+    void finishRefreshCycle(const QString &summaryTitle, const QString &summaryMsg, bool isError);
+    void runLegacyRefreshPost(const QString &singleEmail = QString());
     void checkManualLockState();
     void loadInitialState();
     void fetchSettings();
@@ -145,6 +161,8 @@ private:
     QFileSystemWatcher *m_lockWatcher = nullptr;
     QTimer *m_countdownTimer = nullptr;
     QTimer *m_livenessTimer = nullptr;
+    QTimer *m_refreshPollTimer = nullptr;
+    QTimer *m_refreshWatchdogTimer = nullptr;
     QProcess *m_livenessProc = nullptr;
 
     // 内部状态字
@@ -167,6 +185,14 @@ private:
     // 模型引用
     AccountModel *m_accountModel = nullptr;
     QMap<QString, QString> m_lastRespHeaders;
+
+    // 异步单飞刷新状态
+    bool m_isRefreshing = false;
+    int m_refreshDone = 0;
+    int m_refreshTotal = 0;
+    int m_lastRefreshVersion = -1;
+    QString m_refreshingEmail;
+    qint64 m_lastPoolSyncTs = 0;
 };
 
 #endif // BACKEND_H

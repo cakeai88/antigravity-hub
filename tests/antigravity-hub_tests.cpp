@@ -89,6 +89,9 @@ private slots:
     // v4.4.0 Four-Tier (Paid/Student/FreePro/Free) Gold Neon & Scheme A Isolation Invariants
     void v440FourTierGoldNeonAndIsolationInvariants();
 
+    // v5.5.0 Quota Refresh Progress, Freshness Roles & Single-Row Refresh Invariants
+    void v550QuotaRefreshAndFreshnessInvariants();
+
     void cleanupTestCase();
 };
 
@@ -2835,6 +2838,116 @@ void AntigravityHubTests::v440FourTierGoldNeonAndIsolationInvariants() {
     QVERIFY2(filterText.contains(QStringLiteral("20x_ultra")), "FilterBar.qml missing 20x_ultra filter option");
     QVERIFY2(filterText.contains(QStringLiteral("\"PRO\"")), "FilterBar.qml missing PRO filter option");
     QVERIFY2(filterText.contains(QStringLiteral("\"FREE\"")), "FilterBar.qml missing FREE filter option");
+
+    if (prevHubDir.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_DIR");
+    else qputenv("ANTIGRAVITY_HUB_DIR", prevHubDir.toLocal8Bit());
+}
+
+void AntigravityHubTests::v550QuotaRefreshAndFreshnessInvariants() {
+    const QString prevHubDir = qEnvironmentVariable("ANTIGRAVITY_HUB_DIR");
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    QDir(tempDir.path()).mkpath("data");
+    qputenv("ANTIGRAVITY_HUB_DIR", tempDir.path().toLocal8Bit());
+
+    const qint64 nowEpoch = QDateTime::currentSecsSinceEpoch();
+    const QString pastIso = QDateTime::fromSecsSinceEpoch(nowEpoch - 600, QTimeZone::utc()).toString(Qt::ISODate);
+    const QString futureIso = QDateTime::fromSecsSinceEpoch(nowEpoch + 86400 * 3, QTimeZone::utc()).toString(Qt::ISODate);
+
+    QJsonObject accs;
+    QJsonObject aFresh;
+    aFresh["email"] = "fresh@example.com";
+    aFresh["tier"] = "PRO";
+    aFresh["has_5h"] = true;
+    aFresh["last_refreshed_ts"] = nowEpoch - 20;
+    aFresh["last_quota_source"] = "live_api";
+    aFresh["aicode_scope_missing"] = false;
+    QJsonObject fg; fg["quota_5h"] = 0.9; fg["quota_weekly"] = 0.8; fg["reset_time_5h"] = futureIso; fg["reset_time_weekly"] = futureIso;
+    aFresh["gemini"] = fg;
+    accs["fresh@example.com"] = aFresh;
+
+    QJsonObject aStale;
+    aStale["email"] = "stale@example.com";
+    aStale["tier"] = "PRO";
+    aStale["has_5h"] = true;
+    aStale["last_refreshed_ts"] = nowEpoch - 3600;
+    aStale["last_quota_source"] = "live_api";
+    aStale["weekly_estimated"] = true;
+    aStale["aicode_scope_missing"] = true;
+    QJsonObject sg; sg["quota_5h"] = 0.0; sg["quota_weekly"] = 0.0; sg["reset_time_5h"] = pastIso; sg["reset_time_weekly"] = pastIso;
+    aStale["gemini"] = sg;
+    accs["stale@example.com"] = aStale;
+
+    QJsonObject rootDoc;
+    rootDoc["active_email"] = "fresh@example.com";
+    rootDoc["accounts"] = accs;
+
+    QFile f(tempDir.filePath("data/accounts_hub.json"));
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write(QJsonDocument(rootDoc).toJson());
+    f.close();
+
+    AccountModel model;
+    QCOMPARE(model.rowCount(), 2);
+    const int rFresh = model.findIndexByEmail("fresh@example.com");
+    const int rStale = model.findIndexByEmail("stale@example.com");
+    QVERIFY(rFresh >= 0 && rStale >= 0);
+
+    QCOMPARE(model.data(model.index(rFresh, 0), AccountModel::QuotaStaleRole).toBool(), false);
+    QCOMPARE(model.data(model.index(rFresh, 0), AccountModel::LastQuotaSourceRole).toString(), QStringLiteral("live_api"));
+    QCOMPARE(model.data(model.index(rStale, 0), AccountModel::QuotaStaleRole).toBool(), true);
+    QCOMPARE(model.data(model.index(rStale, 0), AccountModel::QuotaOptimisticRole).toBool(), true);
+    QCOMPARE(model.data(model.index(rStale, 0), AccountModel::WeeklyEstimatedRole).toBool(), true);
+    QCOMPARE(model.data(model.index(rStale, 0), AccountModel::AicodeScopeMissingRole).toBool(), true);
+    QVERIFY(!model.data(model.index(rStale, 0), AccountModel::LastSyncAgeStrRole).toString().isEmpty());
+
+    BackendController backend;
+    const QMetaObject *mo = backend.metaObject();
+    QVERIFY(mo->indexOfProperty("isRefreshing") != -1);
+    QVERIFY(mo->indexOfProperty("refreshDone") != -1);
+    QVERIFY(mo->indexOfProperty("refreshTotal") != -1);
+    QVERIFY(mo->indexOfProperty("refreshingEmail") != -1);
+    QVERIFY(mo->indexOfProperty("lastPoolSyncTs") != -1);
+    QVERIFY(mo->indexOfMethod("refreshAccount(QString)") != -1);
+
+    // Check QML bindings and symmetric i18n keys
+    QFile hdrFile(QStringLiteral(":/HeaderBar.qml"));
+    QVERIFY(hdrFile.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QString hdrText = QString::fromUtf8(hdrFile.readAll());
+    hdrFile.close();
+    QVERIFY(hdrText.contains(QStringLiteral("backend.isRefreshing")));
+
+    QFile listFile(QStringLiteral(":/AccountListView.qml"));
+    QVERIFY(listFile.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QString listText = QString::fromUtf8(listFile.readAll());
+    listFile.close();
+    QVERIFY(listText.contains(QStringLiteral("backend.refreshAccount")));
+
+    QFile settingsFile(QStringLiteral(":/SettingsDialog.qml"));
+    QVERIFY(settingsFile.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QString settingsText = QString::fromUtf8(settingsFile.readAll());
+    settingsFile.close();
+    QVERIFY(settingsText.contains(QStringLiteral("quota_stale_refresh_sec")));
+
+    QFile enFile(QStringLiteral(":/i18n/en.json"));
+    QFile zhFile(QStringLiteral(":/i18n/zh-CN.json"));
+    QVERIFY(enFile.open(QIODevice::ReadOnly) && zhFile.open(QIODevice::ReadOnly));
+    const QJsonObject enObj = QJsonDocument::fromJson(enFile.readAll()).object();
+    const QJsonObject zhObj = QJsonDocument::fromJson(zhFile.readAll()).object();
+    const QStringList v550Keys = {
+        QStringLiteral("Refresh Account"), QStringLiteral("Refresh All"), QStringLiteral("Pending"),
+        QStringLiteral("Synced just now"), QStringLiteral("Synced %1m ago"), QStringLiteral("Synced %1h ago"),
+        QStringLiteral("Never synced"), QStringLiteral("Global reset detected"), QStringLiteral("Auto Refresh Policy"),
+        QStringLiteral("Manual only"), QStringLiteral("Every 30 min"), QStringLiteral("Every 1 hour"),
+        QStringLiteral("Every 2 hours (Recommended)"), QStringLiteral("Every 4 hours"),
+        QStringLiteral("Re-login unlocks exact cloud weekly quota"),
+        QStringLiteral("Refresh in progress (%1/%2)"), QStringLiteral("Refreshed (%1/%2)"),
+        QStringLiteral("Last sync: %1")
+    };
+    for (const QString &k : v550Keys) {
+        QVERIFY2(enObj.contains(k), qPrintable(QStringLiteral("Missing v5.5.0 key in en.json: ") + k));
+        QVERIFY2(zhObj.contains(k), qPrintable(QStringLiteral("Missing v5.5.0 key in zh-CN.json: ") + k));
+    }
 
     if (prevHubDir.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_DIR");
     else qputenv("ANTIGRAVITY_HUB_DIR", prevHubDir.toLocal8Bit());

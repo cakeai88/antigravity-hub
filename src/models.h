@@ -66,6 +66,11 @@ struct AccountItem {
     qint64 claudeReset5hTs = 0;
     qint64 claudeResetWTs = 0;
     qint64 manualLockUntilTs = 0;
+    qint64 lastRefreshedTs = 0;
+    QString lastQuotaSource;
+    bool quotaOptimistic = false;
+    bool weeklyEstimated = false;
+    bool aicodeScopeMissing = false;
 };
 
 class AccountModel : public QAbstractListModel {
@@ -82,6 +87,7 @@ class AccountModel : public QAbstractListModel {
     Q_PROPERTY(int freeCount READ freeCount NOTIFY countChanged)
     Q_PROPERTY(int geminiReadyCount READ geminiReadyCount NOTIFY countChanged)
     Q_PROPERTY(int claudeReadyCount READ claudeReadyCount NOTIFY countChanged)
+    Q_PROPERTY(qint64 lastPoolSyncTs READ lastPoolSyncTs NOTIFY lastPoolSyncTsChanged)
     Q_PROPERTY(bool isMasked READ isMasked WRITE setIsMasked NOTIFY isMaskedChanged)
 
 public:
@@ -135,6 +141,13 @@ public:
         HasNeonRole,
         IsUltraRole,
         ClaudeDisabledRole,
+        LastRefreshedTsRole,
+        LastQuotaSourceRole,
+        QuotaStaleRole,
+        QuotaOptimisticRole,
+        WeeklyEstimatedRole,
+        AicodeScopeMissingRole,
+        LastSyncAgeStrRole,
         IdRole
     };
     Q_ENUM(AccountRoles)
@@ -150,6 +163,7 @@ public:
     int freeCount() const;
     int geminiReadyCount() const;
     int claudeReadyCount() const;
+    qint64 lastPoolSyncTs() const { return m_lastPoolSyncTs; }
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
 
@@ -177,11 +191,13 @@ public:
     static qint64 parseIsoTimestamp(const QString &isoStr);
     static QString formatCountdown(qint64 targetEpoch, qint64 nowEpoch);
     Q_INVOKABLE static QString formatWallClock(qint64 epochSec);
+    Q_INVOKABLE static QString formatSyncAge(qint64 refreshedTs, qint64 nowEpoch);
 
 signals:
     void activeEmailChanged(const QString &email);
     void isMaskedChanged(bool masked);
     void countChanged();
+    void lastPoolSyncTsChanged();
     void dataRefreshed();
 
 private slots:
@@ -198,6 +214,7 @@ private:
     QList<AccountItem> m_accounts;
     QString m_activeEmail;
     bool m_isMasked = false;
+    qint64 m_lastPoolSyncTs = 0;
 
     QString m_baseDir;
     QString m_hubAccountsPath;

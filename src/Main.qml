@@ -189,7 +189,7 @@ ApplicationWindow {
         enabled: !appWindow.isInputFocused && !appWindow.isModalOpen
         context: Qt.ApplicationShortcut
         onActivated: {
-            if (backend) backend.refreshQuota(true);
+            if (backend && !backend.isRefreshing) backend.refreshQuota(true);
         }
     }
     Shortcut {
@@ -197,7 +197,7 @@ ApplicationWindow {
         enabled: !appWindow.isModalOpen
         context: Qt.ApplicationShortcut
         onActivated: {
-            if (backend) backend.refreshQuota(true);
+            if (backend && !backend.isRefreshing) backend.refreshQuota(true);
         }
     }
 

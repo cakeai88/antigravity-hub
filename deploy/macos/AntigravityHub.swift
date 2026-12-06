@@ -101,10 +101,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let viewItem = NSMenuItem()
         mainMenu.addItem(viewItem)
         let viewMenu = NSMenu(title: "View")
-        viewMenu.addItem(withTitle: "Reload Page", action: #selector(reloadWeb), keyEquivalent: "r")
-        let forceRefreshItem = NSMenuItem(title: "Refresh All Quotas", action: #selector(forceRefreshQuotas), keyEquivalent: "R")
-        forceRefreshItem.keyEquivalentModifierMask = [.command, .shift]
-        viewMenu.addItem(forceRefreshItem)
+        viewMenu.addItem(withTitle: "Refresh Quotas", action: #selector(forceRefreshQuotas), keyEquivalent: "r")
+        let reloadPageItem = NSMenuItem(title: "Reload Page", action: #selector(reloadWeb), keyEquivalent: "R")
+        reloadPageItem.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(reloadPageItem)
         viewMenu.addItem(withTitle: "Toggle Privacy Mask", action: #selector(toggleMask), keyEquivalent: "d")
         viewMenu.addItem(NSMenuItem.separator())
         viewMenu.addItem(withTitle: "Actual Size", action: #selector(zoomReset), keyEquivalent: "0")
@@ -255,8 +255,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
     }
 
+    private func clearWebCacheAndRun(_ completion: @escaping () -> Void) {
+        let cacheTypes: Set<String> = [
+            WKWebsiteDataTypeDiskCache,
+            WKWebsiteDataTypeMemoryCache
+        ]
+        WKWebsiteDataStore.default().removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) {
+            DispatchQueue.main.async {
+                completion()
+            }
+        }
+    }
+
     @objc private func reloadWeb() {
-        webView.reloadFromOrigin()
+        clearWebCacheAndRun {
+            self.webView.reloadFromOrigin()
+        }
     }
 
     @objc private func forceRefreshQuotas() {
@@ -575,7 +589,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                     cachePolicy: .reloadIgnoringLocalCacheData,
                     timeoutInterval: 15.0
                 )
-                self.webView.load(req)
+                self.clearWebCacheAndRun {
+                    self.webView.load(req)
+                }
             }
         }
     }

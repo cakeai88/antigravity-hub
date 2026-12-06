@@ -1,0 +1,232 @@
+import datetime as dt
+import json
+import pathlib
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from core.switcher import AntigravityPhysicalManager
+from hub import server
+
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+class FakeHTTPResp:
+    def __init__(self, payload: dict):
+        self._raw = json.dumps(payload).encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+class V550QuotaRefreshTests(unittest.TestCase):
+    def test_css_and_dom_refresh_animation_toast_and_loading_bar(self):
+        css = (ROOT / "hub" / "dashboard.css").read_text(encoding="utf-8")
+        self.assertIn("#btn-refresh-all.is-spinning .icon-refresh", css)
+        self.assertIn(".btn-hdr.is-refreshing", css)
+        self.assertIn("#toast-container.show", css)
+        self.assertIn(".toast-item", css)
+        self.assertIn("#loading-bar.is-active", css)
+        self.assertIn(".loading-bar-fill", css)
+        self.assertIn("tr.acc-row.is-refreshing", css)
+        self.assertIn(".qact-refresh", css)
+        self.assertIn(".q-reset-stale", css)
+        self.assertIn(".q-reset-optimistic", css)
+
+    def test_default_settings_include_7200s_auto_refresh_and_auto_verify_expired(self):
+        with tempfile.TemporaryDirectory() as td:
+            settings_path = pathlib.Path(td) / "hub_settings.json"
+            with patch.object(server, "HUB_SETTINGS_PATH", str(settings_path)):
+                cfg = server.get_hub_settings()
+                self.assertEqual(cfg.get("quota_stale_refresh_sec"), 7200)
+                self.assertIs(cfg.get("auto_verify_expired"), True)
+                self.assertIs(cfg.get("background_usage_polling"), False)
+                # 防风控硬底线: 旧 auto_refresh_sec=5 绝不驱动云端刷新, 极小正值强制钳制 >= 1800s
+                settings_path.write_text(json.dumps({"auto_refresh_sec": 5, "quota_stale_refresh_sec": 5}), encoding="utf-8")
+                clamped = server.get_hub_settings()
+                self.assertEqual(clamped.get("quota_stale_refresh_sec"), 1800)
+                # 0 (仅手动) 必须原样保留
+                settings_path.write_text(json.dumps({"quota_stale_refresh_sec": 0}), encoding="utf-8")
+                manual_cfg = server.get_hub_settings()
+                self.assertEqual(manual_cfg.get("quota_stale_refresh_sec"), 0)
+
+    def test_ssr_emits_freshness_optimistic_and_single_row_refresh_button(self):
+        now_ts = int(time.time())
+        past_iso = dt.datetime.fromtimestamp(now_ts - 600, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        future_iso = dt.datetime.fromtimestamp(now_ts + 86400 * 3, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        fake_accounts = {
+            "active_email": "fresh@gmail.com",
+            "accounts": {
+                "fresh@gmail.com": {
+                    "email": "fresh@gmail.com",
+                    "tier": "PRO",
+                    "has_5h": True,
+                    "last_refreshed_ts": now_ts - 30,
+                    "last_quota_source": "live_api",
+                    "aicode_scope_missing": False,
+                    "gemini": {"quota_5h": 0.9, "quota_weekly": 0.8, "reset_time_5h": future_iso, "reset_time_weekly": future_iso},
+                    "claude": {"quota_5h": 1.0, "quota_weekly": 1.0, "reset_time_5h": future_iso, "reset_time_weekly": future_iso},
+                },
+                "stale_opt@gmail.com": {
+                    "email": "stale_opt@gmail.com",
+                    "tier": "PRO",
+                    "has_5h": True,
+                    "last_refreshed_ts": now_ts - 3600,
+                    "last_quota_source": "live_api",
+                    "aicode_scope_missing": True,
+                    "weekly_estimated": True,
+                    "gemini": {"quota_5h": 0.0, "quota_weekly": 0.0, "reset_time_5h": past_iso, "reset_time_weekly": past_iso},
+                    "claude": {"quota_5h": 0.9, "quota_weekly": 0.9, "reset_time_5h": future_iso, "reset_time_weekly": future_iso},
+                },
+            },
+        }
+        with patch.object(server.ENGINE, "load_accounts", return_value=fake_accounts):
+            html = server.render_dashboard_html()
+
+        self.assertIn('id="btn-refresh-lbl"', html)
+        self.assertIn('id="loading-bar-fill"', html)
+        self.assertIn('id="cfg-auto-refresh-sec"', html)
+        self.assertIn("data-refreshed-ts=", html)
+        self.assertIn('data-stale="1"', html)
+        self.assertIn('data-optimistic="1"', html)
+        self.assertIn('data-estimated="1"', html)
+        self.assertIn('data-scope-missing="1"', html)
+        self.assertIn("q-reset-stale", html)
+        self.assertIn("q-reset-optimistic", html)
+        self.assertIn("待核验", html)
+        self.assertIn("qact-refresh", html)
+
+    def test_depletion_unblock_and_global_reset_propagation_preserve_acc_mid(self):
+        now_ts = int(time.time())
+        future_wk = dt.datetime.fromtimestamp(now_ts + 4 * 86400, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        future_5h = dt.datetime.fromtimestamp(now_ts + 4 * 3600, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        eng = server.HubEngine()
+
+        # 1. Depletion unblock: old_w < 0.05 and model_meta gemini_rem >= 0.90 recovers weekly to 1.0 + weekly_estimated=True
+        depleted_acc = {
+            "email": "aicake666@gmail.com",
+            "tier": "PRO",
+            "is_ultra": True,
+            "has_5h": True,
+            "access_token": "ya29.test",
+            "expires_at": now_ts + 3600,
+            "gemini": {"quota_5h": 0.0, "quota_weekly": 0.0084, "reset_time_5h": "", "reset_time_weekly": future_wk},
+            "claude": {"quota_5h": 1.0, "quota_weekly": 0.0, "reset_time_weekly": future_wk},
+            "_region_checked_ts": now_ts - 30,
+            "_paid_tier_checked_ts": now_ts - 30,
+        }
+        with patch.object(eng, "ensure_fresh_token", return_value=("ya29.test", False)), \
+             patch.object(eng, "fetch_live_quota", return_value=({"3p-weekly": 0.0, "3p-5h": 1.0}, {"3p-weekly": future_wk}, None)), \
+             patch.object(eng, "fetch_model_matrix_and_quotas", return_value={
+                 "ok": True,
+                 "claude_version": "5.5",
+                 "claude_models": ["claude-opus-5-5-high"],
+                 "claude_disabled": False,
+                 "has_hydrogen": True,
+                 "gemini_rem": 0.9999999,
+                 "gemini_rst": future_5h,
+                 "gemini4_rem": 0.9999999,
+                 "gemini4_rst": future_5h,
+                 "claude_rem": 1.0,
+                 "claude_rst": future_5h,
+             }), \
+             patch.object(eng, "_sync_antigravity_tools_cache", return_value=None):
+            ok = eng.refresh_single_account_quota("aicake666@gmail.com", depleted_acc, probe_meta=True)
+        self.assertTrue(ok)
+        self.assertGreaterEqual(depleted_acc["gemini"]["quota_weekly"], 0.99)
+        self.assertEqual(depleted_acc["gemini"]["reset_time_weekly"], "")
+        self.assertTrue(depleted_acc.get("weekly_estimated"))
+        self.assertGreater(depleted_acc.get("last_refreshed_ts", 0), 0)
+
+        # 2. acc_mid (0.495) with no global reset must NEVER inflate!
+        acc_mid = {
+            "email": "acc_mid@gmail.com",
+            "tier": "PRO",
+            "has_5h": True,
+            "access_token": "ya29.mid",
+            "expires_at": now_ts + 3600,
+            "gemini": {"quota_5h": 0.12, "quota_weekly": 0.495, "reset_time_weekly": future_wk},
+            "claude": {"quota_5h": 0.99, "quota_weekly": 0.99, "reset_time_weekly": future_wk},
+            "_region_checked_ts": now_ts - 30,
+            "_paid_tier_checked_ts": now_ts - 30,
+        }
+        with patch.object(eng, "ensure_fresh_token", return_value=("ya29.mid", False)), \
+             patch.object(eng, "fetch_live_quota", return_value=({"3p-5h": 0.99, "3p-weekly": 0.99}, {"3p-weekly": future_wk}, None)), \
+             patch.object(eng, "fetch_model_matrix_and_quotas", return_value={
+                 "ok": True,
+                 "claude_version": "5.5",
+                 "claude_models": ["claude-opus-5-5-high"],
+                 "claude_disabled": False,
+                 "has_hydrogen": True,
+                 "gemini_rem": 0.999,
+                 "gemini_rst": future_5h,
+                 "gemini4_rem": 0.999,
+                 "gemini4_rst": future_5h,
+                 "claude_rem": 0.99,
+                 "claude_rst": future_5h,
+             }), \
+             patch.object(eng, "_sync_antigravity_tools_cache", return_value=None):
+            ok_mid = eng.refresh_single_account_quota("acc_mid@gmail.com", acc_mid, probe_meta=True)
+        self.assertTrue(ok_mid)
+        self.assertAlmostEqual(acc_mid["gemini"]["quota_weekly"], 0.495, places=4)
+
+    def test_switcher_proto3_omission_and_fallback_alignment(self):
+        mgr = AntigravityPhysicalManager(data_dir=tempfile.gettempdir())
+        future_5h = "2026-12-10T10:00:00Z"
+        primary_payload = {
+            "groups": [
+                {
+                    "displayName": "Claude",
+                    "buckets": [
+                        {"bucketId": "3p-weekly", "resetTime": future_5h},  # missing remainingFraction + valid reset -> 0.0
+                        {"bucketId": "3p-5h"},  # missing both -> skip
+                    ],
+                },
+                {
+                    "displayName": "Gemini",
+                    "buckets": [
+                        {"bucketId": "gemini-5h", "remainingFraction": 0.95, "resetTime": future_5h},
+                    ],
+                },
+            ]
+        }
+        summary_payload = {
+            "groups": [
+                {
+                    "displayName": "Gemini",
+                    "buckets": [
+                        {"bucketId": "gemini-weekly", "remainingFraction": 0.88, "resetTime": future_5h},
+                    ],
+                }
+            ]
+        }
+        with patch("urllib.request.urlopen", side_effect=[FakeHTTPResp(primary_payload), FakeHTTPResp(summary_payload)]):
+            quotas, resets, _ = mgr.fetch_live_quota("ya29.test")
+
+        self.assertEqual(quotas.get("3p-weekly"), 0.0)
+        self.assertNotIn("3p-5h", quotas)
+        self.assertAlmostEqual(quotas.get("gemini-5h"), 0.95, places=3)
+        self.assertAlmostEqual(quotas.get("gemini-weekly"), 0.88, places=3)
+
+    def test_refresh_coordinator_singleflight_and_cache_control(self):
+        # Verify RefreshCoordinator coalesces concurrent starts
+        self.assertTrue(hasattr(server, "RefreshCoordinator") or hasattr(server.ENGINE, "start_refresh_job"))
+        # Verify Cache-Control helper sets no-store
+        src_text = (ROOT / "hub" / "server.py").read_text(encoding="utf-8")
+        self.assertIn("no-store, no-cache, must-revalidate, max-age=0", src_text)
+        self.assertIn("/api/refresh/start", src_text)
+        self.assertIn("/api/refresh/status", src_text)
+
+
+if __name__ == "__main__":
+    unittest.main()

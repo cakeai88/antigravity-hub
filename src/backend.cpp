@@ -74,6 +74,16 @@ BackendController::BackendController(QObject *parent)
     connect(m_livenessTimer, &QTimer::timeout, this, &BackendController::onLivenessTimerTick);
     m_livenessTimer->start(15000);
 
+    // 配置异步刷新进度轮询与 90s 兜底看门狗
+    m_refreshPollTimer = new QTimer(this);
+    m_refreshPollTimer->setInterval(400);
+    connect(m_refreshPollTimer, &QTimer::timeout, this, &BackendController::onRefreshPollTick);
+
+    m_refreshWatchdogTimer = new QTimer(this);
+    m_refreshWatchdogTimer->setSingleShot(true);
+    m_refreshWatchdogTimer->setInterval(90000);
+    connect(m_refreshWatchdogTimer, &QTimer::timeout, this, &BackendController::onRefreshWatchdogTimeout);
+
     // 初始化状态与数据
     loadInitialState();
     checkManualLockState();
@@ -280,9 +290,101 @@ void BackendController::setRotationMode(const QString &mode)
 void BackendController::refreshQuota(bool force)
 {
     Q_UNUSED(force);
-    // 契约: POST /api/refresh (手动刷新自动绕过 10 分钟临时验证冷却)
-    executePost(QStringLiteral("/api/refresh"), QByteArray(), QString(),
-                tr("Refresh Quotas"), [this](const QByteArray &, int) {
+    if (m_isRefreshing) {
+        return;
+    }
+
+    m_isRefreshing = true;
+    setBusy(true);
+    m_refreshDone = 0;
+    m_refreshTotal = m_accountModel ? m_accountModel->rowCount() : 0;
+    m_refreshingEmail.clear();
+    m_lastRefreshVersion = -1;
+    emit refreshStateChanged();
+
+    QNetworkRequest request = createRequest(QStringLiteral("/api/refresh/start"));
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json; charset=utf-8"));
+    QNetworkReply *reply = m_nam->post(request, QByteArrayLiteral("{}"));
+
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray respBody = reply->readAll();
+        const auto netErr = reply->error();
+        const QString errStr = reply->errorString();
+        reply->deleteLater();
+
+        if (statusCode == 404) {
+            runLegacyRefreshPost();
+            return;
+        }
+        if (netErr != QNetworkReply::NoError || statusCode < 200 || statusCode >= 300) {
+            if (netErr == QNetworkReply::ConnectionRefusedError && m_isDaemonActive) {
+                m_isDaemonActive = false;
+                emit daemonActiveChanged();
+            }
+            finishRefreshCycle(tr("Refresh Quotas Failed"), errStr, true);
+            return;
+        }
+
+        QJsonParseError parseErr;
+        const QJsonDocument doc = QJsonDocument::fromJson(respBody, &parseErr);
+        if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
+            runLegacyRefreshPost();
+            return;
+        }
+
+        const QJsonObject obj = doc.object();
+        m_refreshDone = obj.value(QStringLiteral("done")).toInt(0);
+        m_refreshTotal = obj.value(QStringLiteral("total")).toInt(m_refreshTotal);
+        m_lastRefreshVersion = obj.value(QStringLiteral("version")).toInt(-1);
+        const qint64 poolTs = obj.value(QStringLiteral("last_pool_sync_ts")).toVariant().toLongLong();
+        if (poolTs > 0) {
+            m_lastPoolSyncTs = poolTs;
+        }
+        emit refreshStateChanged();
+
+        if (obj.value(QStringLiteral("running")).toBool(true)) {
+            m_refreshPollTimer->start();
+            m_refreshWatchdogTimer->start();
+        } else {
+            if (m_accountModel) m_accountModel->reload();
+            emit accountsReloadRequested();
+            finishRefreshCycle(tr("Refresh Quotas"), tr("All accounts quota refreshed from Google"), false);
+        }
+    });
+}
+
+void BackendController::refreshAccount(const QString &email)
+{
+    const QString trimmed = email.trimmed();
+    if (trimmed.isEmpty() || m_isRefreshing) {
+        return;
+    }
+
+    m_isRefreshing = true;
+    setBusy(true);
+    m_refreshDone = 0;
+    m_refreshTotal = 1;
+    m_refreshingEmail = trimmed;
+    m_lastRefreshVersion = -1;
+    emit refreshStateChanged();
+
+    runLegacyRefreshPost(trimmed);
+}
+
+void BackendController::runLegacyRefreshPost(const QString &singleEmail)
+{
+    QByteArray payload;
+    QString contentType;
+    if (!singleEmail.isEmpty()) {
+        QJsonObject reqObj;
+        reqObj.insert(QStringLiteral("email"), singleEmail);
+        payload = QJsonDocument(reqObj).toJson(QJsonDocument::Compact);
+        contentType = QStringLiteral("application/json; charset=utf-8");
+    }
+
+    executePost(QStringLiteral("/api/refresh"), payload, contentType,
+                tr("Refresh Quotas"), [this, singleEmail](const QByteArray &, int) {
         if (m_accountModel) m_accountModel->reload();
         emit accountsReloadRequested();
 
@@ -293,20 +395,123 @@ void BackendController::refreshQuota(bool force)
         const QString recoveredRaw = QUrl::fromPercentEncoding(
             m_lastRespHeaders.value(QStringLiteral("x-refresh-recovered")).toUtf8());
 
+        if (!singleEmail.isEmpty()) {
+            const QString disp = m_isMasked ? AccountModel::computeMaskedUsername(singleEmail) : singleEmail;
+            if (!blockedRaw.isEmpty()) {
+                finishRefreshCycle(tr("Refresh Account"),
+                                   tr("Account %1 requires verification").arg(disp), true);
+            } else {
+                finishRefreshCycle(tr("Refresh Account"),
+                                   tr("Refreshed quota for %1").arg(disp), false);
+            }
+            return;
+        }
+
         if (!recoveredRaw.isEmpty() && blockedRaw.isEmpty()) {
-            emit notificationRequested(tr("Refresh Quotas"),
-                                      tr("Refreshed (%1/%2), unblocked: %3").arg(okCnt, totCnt, recoveredRaw), false);
+            finishRefreshCycle(tr("Refresh Quotas"),
+                               tr("Refreshed (%1/%2), unblocked: %3").arg(okCnt, totCnt, recoveredRaw), false);
         } else if (!blockedRaw.isEmpty() && !okCnt.isEmpty() && !totCnt.isEmpty()) {
             const int bCount = blockedRaw.split(QLatin1Char(','), Qt::SkipEmptyParts).size();
-            emit notificationRequested(tr("Refresh Quotas"),
-                                      tr("Refreshed (%1/%2); %3 still require Google verification: %4")
-                                          .arg(okCnt, totCnt, QString::number(bCount), blockedRaw),
-                                      true);
+            finishRefreshCycle(tr("Refresh Quotas"),
+                               tr("Refreshed (%1/%2); %3 still require Google verification: %4")
+                                   .arg(okCnt, totCnt, QString::number(bCount), blockedRaw),
+                               true);
         } else {
-            emit notificationRequested(tr("Refresh Quotas"),
-                                      tr("All accounts quota refreshed from Google"), false);
+            finishRefreshCycle(tr("Refresh Quotas"),
+                               tr("All accounts quota refreshed from Google"), false);
         }
     });
+}
+
+void BackendController::onRefreshPollTick()
+{
+    if (!m_isRefreshing) {
+        m_refreshPollTimer->stop();
+        return;
+    }
+
+    executeGet(QStringLiteral("/api/refresh/status"), QStringLiteral("Refresh Status"),
+               [this](const QByteArray &body, int) {
+        QJsonParseError parseErr;
+        const QJsonDocument doc = QJsonDocument::fromJson(body, &parseErr);
+        if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
+            return;
+        }
+        const QJsonObject obj = doc.object();
+        const int done = obj.value(QStringLiteral("done")).toInt(m_refreshDone);
+        const int total = obj.value(QStringLiteral("total")).toInt(m_refreshTotal);
+        const int version = obj.value(QStringLiteral("version")).toInt(m_lastRefreshVersion);
+        const qint64 poolTs = obj.value(QStringLiteral("last_pool_sync_ts")).toVariant().toLongLong();
+        const bool running = obj.value(QStringLiteral("running")).toBool(false);
+
+        const bool verChanged = (version != m_lastRefreshVersion);
+        m_refreshDone = done;
+        m_refreshTotal = total;
+        m_lastRefreshVersion = version;
+        if (poolTs > 0) {
+            m_lastPoolSyncTs = poolTs;
+        }
+        emit refreshStateChanged();
+
+        if (verChanged && m_accountModel) {
+            m_accountModel->reload();
+            emit accountsReloadRequested();
+        }
+
+        if (!running) {
+            if (m_accountModel) m_accountModel->reload();
+            emit accountsReloadRequested();
+
+            const int okCnt = obj.value(QStringLiteral("success")).toInt(done);
+            const bool globalReset = obj.value(QStringLiteral("global_reset_detected")).toBool(false);
+            const QJsonArray blockedArr = obj.value(QStringLiteral("blocked")).toArray();
+            const QJsonArray recArr = obj.value(QStringLiteral("recovered")).toArray();
+
+            if (!blockedArr.isEmpty()) {
+                QStringList blockedNames;
+                for (const auto &v : blockedArr) blockedNames << v.toString();
+                finishRefreshCycle(tr("Refresh Quotas"),
+                                   tr("Refreshed (%1/%2); %3 still require Google verification: %4")
+                                       .arg(QString::number(okCnt), QString::number(total),
+                                            QString::number(blockedArr.size()), blockedNames.join(QStringLiteral(", "))),
+                                   true);
+            } else if (globalReset) {
+                finishRefreshCycle(tr("Refresh Quotas"),
+                                   tr("Global reset detected! Refreshed %1/%2 accounts").arg(okCnt).arg(total), false);
+            } else if (!recArr.isEmpty()) {
+                QStringList recNames;
+                for (const auto &v : recArr) recNames << v.toString();
+                finishRefreshCycle(tr("Refresh Quotas"),
+                                   tr("Refreshed (%1/%2), unblocked: %3")
+                                       .arg(QString::number(okCnt), QString::number(total), recNames.join(QStringLiteral(", "))),
+                                   false);
+            } else {
+                finishRefreshCycle(tr("Refresh Quotas"),
+                                   tr("Refreshed %1/%2 accounts from Google").arg(okCnt).arg(total), false);
+            }
+        }
+    });
+}
+
+void BackendController::onRefreshWatchdogTimeout()
+{
+    if (!m_isRefreshing) return;
+    finishRefreshCycle(tr("Refresh Quotas"), tr("Refresh timed out after 90s"), true);
+}
+
+void BackendController::finishRefreshCycle(const QString &summaryTitle, const QString &summaryMsg, bool isError)
+{
+    if (m_refreshPollTimer) m_refreshPollTimer->stop();
+    if (m_refreshWatchdogTimer) m_refreshWatchdogTimer->stop();
+    const bool wasRefreshing = m_isRefreshing;
+    m_isRefreshing = false;
+    m_refreshingEmail.clear();
+    if (wasRefreshing) {
+        setBusy(false);
+    }
+    emit refreshStateChanged();
+    emit notificationRequested(summaryTitle, summaryMsg, isError);
+    emit operationCompleted(QStringLiteral("Refresh Quotas"), !isError, summaryMsg);
 }
 
 void BackendController::triggerPrewarm()
@@ -932,9 +1137,20 @@ void BackendController::fetchRotationStatus()
 void BackendController::setAccountModel(AccountModel *model)
 {
     if (m_accountModel != model) {
+        if (m_accountModel) {
+            disconnect(m_accountModel, &AccountModel::lastPoolSyncTsChanged, this, nullptr);
+        }
         m_accountModel = model;
         if (m_accountModel) {
             m_accountModel->setIsMasked(m_isMasked);
+            m_lastPoolSyncTs = m_accountModel->lastPoolSyncTs();
+            connect(m_accountModel, &AccountModel::lastPoolSyncTsChanged, this, [this]() {
+                if (m_accountModel && m_accountModel->lastPoolSyncTs() > m_lastPoolSyncTs) {
+                    m_lastPoolSyncTs = m_accountModel->lastPoolSyncTs();
+                    emit refreshStateChanged();
+                }
+            });
+            emit refreshStateChanged();
         }
         emit accountModelChanged();
     }

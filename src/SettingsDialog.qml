@@ -55,7 +55,8 @@ Dialog {
         return (rotationModeCombo.popup && rotationModeCombo.popup.visible) ||
                (strategyCombo.popup && strategyCombo.popup.visible) ||
                (themeModeCombo.popup && themeModeCombo.popup.visible) ||
-               (languageCombo.popup && languageCombo.popup.visible);
+               (languageCombo.popup && languageCombo.popup.visible) ||
+               (autoRefreshCombo.popup && autoRefreshCombo.popup.visible);
     }
 
     function closeOpenComboPopup() {
@@ -63,6 +64,7 @@ Dialog {
         if (strategyCombo.popup && strategyCombo.popup.visible) { strategyCombo.popup.close(); return true; }
         if (themeModeCombo.popup && themeModeCombo.popup.visible) { themeModeCombo.popup.close(); return true; }
         if (languageCombo.popup && languageCombo.popup.visible) { languageCombo.popup.close(); return true; }
+        if (autoRefreshCombo.popup && autoRefreshCombo.popup.visible) { autoRefreshCombo.popup.close(); return true; }
         return false;
     }
 
@@ -190,6 +192,18 @@ Dialog {
         // 7. Account Mask
         initialMasked = (backend ? Boolean(backend.masked) : Boolean(s.account_mask || false));
         maskSwitch.checked = initialMasked;
+
+        // 8. Auto Refresh Policy (quota_stale_refresh_sec)
+        var autoSec = (s.quota_stale_refresh_sec !== undefined) ? Number(s.quota_stale_refresh_sec) : 7200;
+        var autoMatched = false;
+        for (var a = 0; a < autoRefreshCombo.model.length; ++a) {
+            if (autoRefreshCombo.model[a].value === autoSec) {
+                autoRefreshCombo.currentIndex = a;
+                autoMatched = true;
+                break;
+            }
+        }
+        if (!autoMatched) autoRefreshCombo.currentIndex = 3;
     }
 
     function saveAndApply() {
@@ -208,6 +222,8 @@ Dialog {
         var isNotify = notificationSwitch.checked;
         var gemThresh = Number(geminiSlider.value.toFixed(2));
         var claudeThresh = Number(claudeSlider.value.toFixed(2));
+        var selectedAutoRefresh = (autoRefreshCombo.currentIndex >= 0 && autoRefreshCombo.currentIndex < autoRefreshCombo.model.length) ?
+                                  autoRefreshCombo.model[autoRefreshCombo.currentIndex].value : 7200;
 
         var payload = {
             "mode": selectedRotMode,
@@ -218,7 +234,8 @@ Dialog {
             "notifications_enabled": isNotify,
             "account_mask": isMasked,
             "theme_mode": selectedTheme,
-            "language": selectedLang
+            "language": selectedLang,
+            "quota_stale_refresh_sec": selectedAutoRefresh
         };
 
         // 1. Immediately apply Theme Mode live
@@ -327,7 +344,7 @@ Dialog {
 
                         Text {
                             id: settingsVerText
-                            text: qsTr("v%1").arg(Qt.application.version || "5.4.4")
+                            text: qsTr("v%1").arg(Qt.application.version || "5.5.0")
                             font.family: theme.monoFont
                             font.pixelSize: 10
                             renderType: Text.NativeRendering
@@ -1236,6 +1253,127 @@ Dialog {
                                         implicitHeight: contentHeight
                                         model: languageCombo.delegateModel
                                         currentIndex: languageCombo.highlightedIndex
+                                        highlightMoveDuration: 0
+                                        boundsBehavior: Flickable.StopAtBounds
+                                    }
+                                    background: Rectangle {
+                                        color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
+                                        border.color: (theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38E6F0EA"
+                                        border.width: 1
+                                        radius: 0
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 9. Auto Refresh Policy Card
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: autoRefreshRow.implicitHeight + 16
+                        radius: 0
+                        color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
+                        border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
+                        border.width: 1
+
+                        RowLayout {
+                            id: autoRefreshRow
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            anchors.topMargin: 8
+                            anchors.bottomMargin: 8
+                            spacing: 12
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: qsTr("Auto Refresh Policy")
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                                renderType: Text.NativeRendering
+                                color: (theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : "#DCE7E1"
+                            }
+
+                            ComboBox {
+                                id: autoRefreshCombo
+                                objectName: "autoRefreshCombo"
+                                Layout.preferredWidth: 230
+                                Layout.preferredHeight: 30
+                                textRole: "text"
+                                valueRole: "value"
+                                model: [
+                                    { text: qsTr("Manual only"), value: 0 },
+                                    { text: qsTr("Every 30 min"), value: 1800 },
+                                    { text: qsTr("Every 1 hour"), value: 3600 },
+                                    { text: qsTr("Every 2 hours (Recommended)"), value: 7200 },
+                                    { text: qsTr("Every 4 hours"), value: 14400 }
+                                ]
+
+                                indicator: Text {
+                                    x: autoRefreshCombo.width - width - 9
+                                    y: autoRefreshCombo.topPadding + (autoRefreshCombo.availableHeight - height) / 2
+                                    text: "▼"
+                                    font.pixelSize: 8
+                                    renderType: Text.NativeRendering
+                                    color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
+                                }
+
+                                background: Rectangle {
+                                    color: (theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#162922"
+                                    radius: 0
+                                    border.color: (parent.activeFocus || parent.visualFocus) ? root.focusColor :
+                                                  ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38E6F0EA")
+                                    border.width: 1
+                                }
+
+                                contentItem: Text {
+                                    leftPadding: 9
+                                    rightPadding: 22
+                                    text: autoRefreshCombo.displayText
+                                    font.pixelSize: 11
+                                    renderType: Text.NativeRendering
+                                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
+                                    verticalAlignment: Text.AlignVCenter
+                                    elide: Text.ElideRight
+                                }
+
+                                delegate: ItemDelegate {
+                                    width: autoRefreshCombo.width - 4
+                                    height: 28
+                                    padding: 0
+                                    highlighted: autoRefreshCombo.highlightedIndex === index
+                                    contentItem: Text {
+                                        text: modelData.text
+                                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
+                                        font.pixelSize: 11
+                                        font.weight: autoRefreshCombo.currentIndex === index ? Font.DemiBold : Font.Normal
+                                        renderType: Text.NativeRendering
+                                        verticalAlignment: Text.AlignVCenter
+                                        leftPadding: 9
+                                        elide: Text.ElideRight
+                                    }
+                                    background: Rectangle {
+                                        color: highlighted ? ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#1A332B") :
+                                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18")
+                                        radius: 0
+                                    }
+                                    onClicked: {
+                                        autoRefreshCombo.currentIndex = index;
+                                        autoRefreshCombo.activated(index);
+                                        autoRefreshCombo.popup.close();
+                                    }
+                                }
+
+                                popup: Popup {
+                                    y: autoRefreshCombo.height + 2
+                                    width: autoRefreshCombo.width
+                                    implicitHeight: Math.min(180, contentItem.contentHeight + 4)
+                                    padding: 2
+                                    contentItem: ListView {
+                                        clip: true
+                                        implicitHeight: contentHeight
+                                        model: autoRefreshCombo.delegateModel
+                                        currentIndex: autoRefreshCombo.highlightedIndex
                                         highlightMoveDuration: 0
                                         boundsBehavior: Flickable.StopAtBounds
                                     }

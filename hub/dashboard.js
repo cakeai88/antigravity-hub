@@ -101,7 +101,16 @@
             maskOffToast: '已切换为明文显示',
             themeAuto: '主题: 跟随系统',
             themeDark: '主题: 深色',
-            themeLight: '主题: 浅色'
+            themeLight: '主题: 浅色',
+            syncJustNow: '刚刚同步',
+            syncMinsAgo: ' 分钟前',
+            syncHoursAgo: ' 小时前',
+            syncDaysAgo: ' 天前',
+            syncNever: '尚未实测',
+            pendingVerify: '待核验',
+            globalResetMsg: '检测到全局重置，已同步最新额度',
+            refreshJoined: '全池刷新正在进行中...',
+            refreshTimeout: '刷新超时，请稍后重试'
         },
         'en': {
             add: '+ Add',
@@ -196,7 +205,16 @@
             maskOffToast: 'Privacy mask disabled',
             themeAuto: 'Theme: Auto',
             themeDark: 'Theme: Dark',
-            themeLight: 'Theme: Light'
+            themeLight: 'Theme: Light',
+            syncJustNow: 'Synced just now',
+            syncMinsAgo: 'm ago',
+            syncHoursAgo: 'h ago',
+            syncDaysAgo: 'd ago',
+            syncNever: 'Not synced',
+            pendingVerify: 'Pending',
+            globalResetMsg: 'Global reset detected, quotas synced',
+            refreshJoined: 'Pool refresh already in progress...',
+            refreshTimeout: 'Refresh timed out, please retry'
         }
     };
 
@@ -224,7 +242,12 @@
         pendingConfirmCb: null,
         toastTimerId: null,
         ctxTargetEmail: '',
-        isOffline: false
+        isOffline: false,
+        isRefreshing: false,
+        refreshPollTimerId: null,
+        refreshWatchdogId: null,
+        lastRefreshVersion: 0,
+        refreshingEmails: new Set()
     };
 
     function lsGet(key, fallback) {
@@ -531,6 +554,42 @@
         return state.lang === 'en' ? ('Resets ' + stamp) : ('重置于 ' + stamp);
     }
 
+    function formatSyncAge(epochSec) {
+        const ts = parseInt(epochSec || '0', 10);
+        if (!ts || ts <= 0) return t('syncNever');
+        const diff = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+        if (diff < 60) return t('syncJustNow');
+        if (diff < 3600) return Math.floor(diff / 60) + t('syncMinsAgo');
+        if (diff < 86400) return Math.floor(diff / 3600) + t('syncHoursAgo');
+        return Math.floor(diff / 86400) + t('syncDaysAgo');
+    }
+
+    function updateSyncTooltips() {
+        getRows().forEach(row => {
+            const refTs = row.getAttribute('data-refreshed-ts') || '0';
+            const src = row.getAttribute('data-source') || '';
+            const scopeMiss = row.getAttribute('data-scope-missing') === '1';
+            const ageStr = formatSyncAge(refTs);
+            const srcPart = src ? (' · ' + src) : '';
+            const scopePart = scopeMiss ? (state.lang === 'en' ? ' (aicode scope missing)' : ' (缺少 aicode 权限)') : '';
+            const syncNote = (state.lang === 'en' ? 'Synced: ' : '实测: ') + ageStr + srcPart + scopePart;
+            row.querySelectorAll('.q-cell').forEach(cell => {
+                cell.title = syncNote;
+            });
+            const qRef = row.querySelector('.qact-refresh');
+            if (qRef) {
+                qRef.title = (state.lang === 'en' ? 'Refresh row (' : '刷新此号 (') + ageStr + ')';
+            }
+        });
+        const refBtn = document.getElementById('btn-refresh-all');
+        if (refBtn && !state.isRefreshing) {
+            const poolTs = refBtn.getAttribute('data-last-pool-sync') || '0';
+            if (parseInt(poolTs, 10) > 0) {
+                refBtn.title = (state.lang === 'en' ? 'Refresh all (' : '刷新全池 (') + formatSyncAge(poolTs) + ')';
+            }
+        }
+    }
+
     function tickCountdowns() {
         const nowSec = Math.floor(Date.now() / 1000);
         document.querySelectorAll('.q-reset[data-reset-ts]').forEach(el => {
@@ -542,6 +601,11 @@
             if (el.classList.contains('q-reset-exhausted')) {
                 el.classList.remove('q-reset-imminent');
                 el.textContent = t('depleted');
+                return;
+            }
+            if (el.classList.contains('q-reset-optimistic')) {
+                el.classList.remove('q-reset-imminent');
+                el.textContent = t('pendingVerify');
                 return;
             }
             if (unwarmed || !rawTs || rawTs <= 0) {
@@ -558,6 +622,7 @@
             el.title = formatWallClockReset(rawTs);
             el.textContent = formatCountdownDiff(diff);
         });
+        updateSyncTooltips();
     }
 
     function startCountdownTicker() {
@@ -956,12 +1021,22 @@
     async function doBatchRefresh() {
         const list = Array.from(state.selectedEmails);
         if (list.length === 0) return;
-        showToast(t('refreshRow'), 'info');
+        let okCount = 0;
+        let failCount = 0;
         for (let i = 0; i < list.length; i++) {
-            await refreshSingleAccount(list[i], true);
+            const progressMsg = state.lang === 'en'
+                ? ('Refreshing ' + (i + 1) + '/' + list.length + '...')
+                : ('正在刷新 ' + (i + 1) + '/' + list.length + '...');
+            showToast(progressMsg, 'info');
+            const ok = await refreshSingleAccount(list[i], true);
+            if (ok) okCount++;
+            else failCount++;
         }
-        await fetchTableSafely();
-        showToast(t('refreshDone'), 'success');
+        await fetchTableSafely(true);
+        const doneMsg = state.lang === 'en'
+            ? ('Batch refresh done (' + okCount + '/' + list.length + (failCount > 0 ? ', ' + failCount + ' failed' : '') + ')')
+            : ('批量刷新完成 (' + okCount + '/' + list.length + (failCount > 0 ? ', ' + failCount + ' 失败' : '') + ')');
+        showToast(doneMsg, failCount > 0 ? 'error' : 'success');
     }
 
     async function doBatchExport() {
@@ -1093,8 +1168,21 @@
         }
     }
 
-    async function fetchTableSafely() {
+    function applyRowRefreshingClasses() {
+        if (state.refreshingEmails.size === 0) return;
+        getRows().forEach(row => {
+            const em = row.getAttribute('data-email') || '';
+            if (state.refreshingEmails.has(em)) {
+                row.classList.add('is-refreshing');
+                const btn = row.querySelector('.qact-refresh');
+                if (btn) btn.classList.add('is-spinning');
+            }
+        });
+    }
+
+    async function fetchTableSafely(force) {
         if (state.isReordering) return;
+        if (state.isRefreshing && !force) return;
         try {
             const resp = await fetch('/api/table', { cache: 'no-store' });
             if (!resp.ok) {
@@ -1104,6 +1192,8 @@
             const html = await resp.text();
             setOfflineState(false);
             applyTbodyAndOOB(html);
+            applyRowRefreshingClasses();
+            updateSyncTooltips();
         } catch (e) {
             setOfflineState(true);
         }
@@ -1178,75 +1268,231 @@
         }
     }
 
+    async function fetchWithTimeout(url, options, timeoutMs) {
+        const opts = Object.assign({ cache: 'no-store' }, options || {});
+        if (typeof AbortController !== 'undefined' && timeoutMs > 0) {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+            opts.signal = ctrl.signal;
+            try {
+                return await fetch(url, opts);
+            } finally {
+                clearTimeout(timer);
+            }
+        }
+        return await fetch(url, opts);
+    }
+
+    function setLoadingBar(active, done, total) {
+        const bar = document.getElementById('loading-bar');
+        const fill = document.getElementById('loading-bar-fill');
+        if (!bar) return;
+        bar.classList.toggle('is-active', Boolean(active));
+        if (active && total > 0) {
+            bar.classList.add('is-determinate');
+            const pct = Math.max(4, Math.min(100, Math.round((done / total) * 100)));
+            if (fill) fill.style.width = pct + '%';
+        } else {
+            bar.classList.remove('is-determinate');
+            if (fill) fill.style.width = active ? '' : '0%';
+        }
+        bar.style.display = active ? 'block' : 'none';
+    }
+
+    function setRefreshButtonLabel(targetBtn, text) {
+        if (!targetBtn) return;
+        const lbl = document.getElementById('btn-refresh-lbl') || targetBtn.querySelector('.btn-lbl');
+        if (lbl) lbl.textContent = text;
+    }
+
+    function finishRefreshUI(targetBtn) {
+        if (state.refreshPollTimerId) {
+            clearInterval(state.refreshPollTimerId);
+            state.refreshPollTimerId = null;
+        }
+        if (state.refreshWatchdogId) {
+            clearTimeout(state.refreshWatchdogId);
+            state.refreshWatchdogId = null;
+        }
+        state.isRefreshing = false;
+        setLoadingBar(false, 0, 0);
+        if (targetBtn) {
+            targetBtn.disabled = false;
+            targetBtn.classList.remove('is-spinning', 'is-refreshing');
+            setRefreshButtonLabel(targetBtn, t('refresh'));
+        }
+    }
+
+    function showRefreshSummaryToast(info) {
+        const okCnt = info.success !== undefined ? info.success : (info.okCnt || 0);
+        const totCnt = info.total !== undefined ? info.total : (info.totCnt || 0);
+        const blockedList = Array.isArray(info.blocked) ? info.blocked : String(info.blocked || '').split(',').filter(Boolean);
+        const recList = Array.isArray(info.recovered) ? info.recovered : String(info.recovered || '').split(',').filter(Boolean);
+        const globalReset = Boolean(info.global_reset_detected);
+
+        if (globalReset) {
+            const gMsg = state.lang === 'en'
+                ? ('Global reset detected, synced (' + okCnt + '/' + totCnt + ')')
+                : ('检测到全局重置，已同步 (' + okCnt + '/' + totCnt + ')');
+            showToast(gMsg, 'success', 4500);
+        } else if (recList.length > 0 && blockedList.length === 0) {
+            const msg = state.lang === 'en'
+                ? ('Refreshed (' + okCnt + '/' + totCnt + '), unblocked: ' + recList.join(', '))
+                : ('刷新完成 (' + okCnt + '/' + totCnt + ')，已自动解封: ' + recList.join(', '));
+            showToast(msg, 'success', 4200);
+        } else if (blockedList.length > 0 && totCnt > 0) {
+            const msg = state.lang === 'en'
+                ? ('Refreshed (' + okCnt + '/' + totCnt + '); ' + blockedList.length + ' need verification')
+                : ('刷新完成 (' + okCnt + '/' + totCnt + ')，' + blockedList.length + ' 个需 Google 验证');
+            showToast(msg, 'error', 5200);
+        } else if (totCnt > 0) {
+            const msg = state.lang === 'en'
+                ? ('Pool quotas synced (' + okCnt + '/' + totCnt + ')')
+                : ('全池配额同步完成 (' + okCnt + '/' + totCnt + ')');
+            showToast(msg, 'success');
+        } else {
+            showToast(t('refreshDone'), 'success');
+        }
+    }
+
     async function triggerFullRefresh(btn) {
         const targetBtn = btn || document.getElementById('btn-refresh-all');
-        const loadingBar = document.getElementById('loading-bar');
-        if (loadingBar) loadingBar.style.display = 'block';
+        if (state.isRefreshing) {
+            showToast(t('refreshJoined'), 'info');
+            return;
+        }
+        state.isRefreshing = true;
+        state.lastRefreshVersion = 0;
+
         if (targetBtn) {
             targetBtn.disabled = true;
-            targetBtn.classList.add('is-spinning');
+            targetBtn.classList.add('is-spinning', 'is-refreshing');
         }
+        setLoadingBar(true, 0, 0);
         showToast(t('refreshingAll'), 'info');
+
         try {
-            const resp = await fetch('/api/refresh', { method: 'POST' });
-            if (!resp.ok) throw new Error('HTTP ' + resp.status);
-            const okCnt = resp.headers.get('X-Refresh-Ok') || '';
-            const totCnt = resp.headers.get('X-Refresh-Total') || '';
-            const blockedRaw = decodeURIComponent(resp.headers.get('X-Refresh-Blocked') || '');
-            const recRaw = decodeURIComponent(resp.headers.get('X-Refresh-Recovered') || '');
-            const html = await resp.text();
-            applyTbodyAndOOB(html);
-            setOfflineState(false);
-            if (recRaw && !blockedRaw) {
-                const msg = state.lang === 'en'
-                    ? `Refreshed (${okCnt}/${totCnt}), unblocked: ${recRaw}`
-                    : `刷新完成 (${okCnt}/${totCnt})，已自动解封: ${recRaw}`;
-                showToast(msg, 'success', 4200);
-            } else if (blockedRaw && okCnt && totCnt) {
-                const cnt = blockedRaw.split(',').filter(Boolean).length;
-                const msg = state.lang === 'en'
-                    ? `Refreshed (${okCnt}/${totCnt}); ${cnt} still need verification: ${blockedRaw}`
-                    : `刷新完成 (${okCnt}/${totCnt})，${cnt} 个仍需 Google 验证: ${blockedRaw}`;
-                showToast(msg, 'error', 5200);
-            } else {
-                showToast(t('refreshDone'), 'success');
+            const startResp = await fetchWithTimeout('/api/refresh/start', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: '{}'
+            }, 15000);
+
+            if (startResp.status === 404) {
+                const resp = await fetchWithTimeout('/api/refresh', { method: 'POST' }, 90000);
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                const okCnt = resp.headers.get('X-Refresh-Ok') || '';
+                const totCnt = resp.headers.get('X-Refresh-Total') || '';
+                const blockedRaw = decodeURIComponent(resp.headers.get('X-Refresh-Blocked') || '');
+                const recRaw = decodeURIComponent(resp.headers.get('X-Refresh-Recovered') || '');
+                const globalReset = resp.headers.get('X-Refresh-Global-Reset') === '1';
+                const html = await resp.text();
+                applyTbodyAndOOB(html);
+                updateSyncTooltips();
+                setOfflineState(false);
+                showRefreshSummaryToast({ okCnt, totCnt, blocked: blockedRaw, recovered: recRaw, global_reset_detected: globalReset });
+                finishRefreshUI(targetBtn);
+                return;
             }
+
+            if (!startResp.ok) throw new Error('HTTP ' + startResp.status);
+            const initData = await startResp.json();
+            if (initData.version) state.lastRefreshVersion = initData.version;
+            if (initData.total > 0) {
+                setRefreshButtonLabel(targetBtn, (initData.done || 0) + '/' + initData.total);
+                setLoadingBar(true, initData.done || 0, initData.total);
+            }
+
+            if (!initData.running) {
+                await fetchTableSafely(true);
+                setOfflineState(false);
+                showRefreshSummaryToast(initData);
+                finishRefreshUI(targetBtn);
+                return;
+            }
+
+            state.refreshWatchdogId = setTimeout(() => {
+                if (state.isRefreshing) {
+                    finishRefreshUI(targetBtn);
+                    showToast(t('refreshTimeout'), 'error', 4200);
+                }
+            }, 90000);
+
+            let pollBusy = false;
+            state.refreshPollTimerId = setInterval(async () => {
+                if (pollBusy || !state.isRefreshing) return;
+                pollBusy = true;
+                try {
+                    const sResp = await fetchWithTimeout('/api/refresh/status', { method: 'GET' }, 10000);
+                    if (!sResp.ok) return;
+                    const st = await sResp.json();
+                    if (st.total > 0) {
+                        setRefreshButtonLabel(targetBtn, (st.done || 0) + '/' + st.total);
+                        setLoadingBar(true, st.done || 0, st.total);
+                    }
+                    if (st.version && st.version > state.lastRefreshVersion) {
+                        state.lastRefreshVersion = st.version;
+                        await fetchTableSafely(true);
+                    }
+                    if (!st.running) {
+                        await fetchTableSafely(true);
+                        setOfflineState(false);
+                        showRefreshSummaryToast(st);
+                        finishRefreshUI(targetBtn);
+                    }
+                } catch (e) {
+                } finally {
+                    pollBusy = false;
+                }
+            }, 400);
         } catch (err) {
             showToast('Refresh failed: ' + err.message, 'error');
-        } finally {
-            if (loadingBar) loadingBar.style.display = 'none';
-            if (targetBtn) {
-                targetBtn.disabled = false;
-                targetBtn.classList.remove('is-spinning');
-            }
+            finishRefreshUI(targetBtn);
         }
     }
 
     async function refreshSingleAccount(email, silent) {
-        if (!email) return;
+        if (!email) return false;
         if (!silent) showToast(t('refreshRow'), 'info');
+        state.refreshingEmails.add(email);
+        const row = getRows().find(r => r.getAttribute('data-email') === email);
+        const rowBtn = row ? row.querySelector('.qact-refresh') : null;
+        if (row) row.classList.add('is-refreshing');
+        if (rowBtn) rowBtn.classList.add('is-spinning');
+
         try {
-            const resp = await fetch('/api/refresh', {
+            const resp = await fetchWithTimeout('/api/refresh', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ email: email })
-            });
+            }, 30000);
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
             const blockedRaw = decodeURIComponent(resp.headers.get('X-Refresh-Blocked') || '');
             const recRaw = decodeURIComponent(resp.headers.get('X-Refresh-Recovered') || '');
             const html = await resp.text();
             if (!silent) {
                 applyTbodyAndOOB(html);
+                updateSyncTooltips();
                 if (recRaw) {
-                    showToast(`${recRaw} ${t('unblockRecoveredToast')}`, 'success', 4200);
+                    showToast(recRaw + ' ' + t('unblockRecoveredToast'), 'success', 4200);
                 } else if (blockedRaw) {
                     showToast(t('unblockStillBlocked'), 'error', 4800);
                 } else {
                     showToast(t('refreshRowDone'), 'success');
                 }
             }
+            return true;
         } catch (err) {
             if (!silent) showToast('Refresh failed: ' + err.message, 'error');
+            return false;
+        } finally {
+            state.refreshingEmails.delete(email);
+            const curRow = getRows().find(r => r.getAttribute('data-email') === email);
+            if (curRow) {
+                curRow.classList.remove('is-refreshing');
+                const curBtn = curRow.querySelector('.qact-refresh');
+                if (curBtn) curBtn.classList.remove('is-spinning');
+            }
         }
     }
 
@@ -1947,6 +2193,8 @@
             if (warmupStagger && cfg.warmup_stagger_sec !== undefined) warmupStagger.value = String(cfg.warmup_stagger_sec);
             const bgUsage = document.getElementById('cfg-background-usage');
             if (bgUsage) bgUsage.checked = Boolean(cfg.background_usage_polling);
+            const autoRefSel = document.getElementById('cfg-auto-refresh-sec');
+            if (autoRefSel && cfg.quota_stale_refresh_sec !== undefined) autoRefSel.value = String(cfg.quota_stale_refresh_sec);
         }).catch(() => {});
     }
 
@@ -1967,6 +2215,8 @@
         const warmupModel = document.getElementById('cfg-warmup-model') ? document.getElementById('cfg-warmup-model').value : 'dual';
         const warmupStagger = parseInt(document.getElementById('cfg-warmup-stagger') ? document.getElementById('cfg-warmup-stagger').value : '60', 10);
         const bgUsage = document.getElementById('cfg-background-usage') ? document.getElementById('cfg-background-usage').checked : false;
+        const autoRefEl = document.getElementById('cfg-auto-refresh-sec');
+        const autoRefreshSecVal = autoRefEl ? parseInt(autoRefEl.value, 10) : 7200;
         const refreshVal = parseInt(document.getElementById('cfg-refresh-sec') ? document.getElementById('cfg-refresh-sec').value : String(state.refreshSec), 10);
         const hideEx = document.getElementById('cfg-hide-exhausted') ? document.getElementById('cfg-hide-exhausted').checked : state.hideExhausted;
         const themeVal = document.getElementById('cfg-theme') ? document.getElementById('cfg-theme').value : state.theme;
@@ -1999,7 +2249,7 @@
                     warmup_stagger_sec: warmupStagger,
                     background_usage_polling: bgUsage,
                     account_mask: state.isMasked,
-                    auto_refresh_sec: state.refreshSec,
+                    quota_stale_refresh_sec: Number.isFinite(autoRefreshSecVal) ? autoRefreshSecVal : 7200,
                     hide_exhausted: state.hideExhausted
                 })
             });
@@ -2356,6 +2606,7 @@
                 const act = qact.getAttribute('data-act');
                 if (act === 'pin') pinAccountToTop(email);
                 else if (act === 'copy') copyText(email, qact);
+                else if (act === 'refresh') refreshSingleAccount(email, false);
                 return;
             }
 

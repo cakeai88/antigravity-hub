@@ -98,7 +98,7 @@ Rectangle {
                 ToolTip.visible: containsMouse
                 ToolTip.text: qsTr("Antigravity Hub")
                 onClicked: {
-                    if (backend) backend.refreshQuota(false);
+                    if (backend && !backend.isRefreshing) backend.refreshQuota(true);
                 }
             }
         }
@@ -173,24 +173,24 @@ Rectangle {
             }
         }
 
-        // 2. Manual Refresh Capsule (52px fixed width, spinning icon)
+        // 2. Manual Refresh Capsule (52px fixed width, spinning icon, live done/total)
         Rectangle {
             id: refreshCapsule
-            property bool pendingRefresh: false
-            readonly property bool isRefreshing: pendingRefresh && backend && backend.busy
+            objectName: "refreshCapsule"
+            readonly property bool isRefreshing: Boolean(backend && backend.isRefreshing)
             height: 26
             Layout.preferredWidth: 52
             radius: 0
             Layout.alignment: Qt.AlignVCenter
             activeFocusOnTab: true
 
-            Connections {
-                target: backend
-                function onBusyChanged() {
-                    if (backend && !backend.busy) {
-                        refreshCapsule.pendingRefresh = false;
-                    }
-                }
+            function formatLastSync() {
+                var ts = (backend && backend.lastPoolSyncTs) ? Number(backend.lastPoolSyncTs) : 0;
+                if (!ts || ts <= 0) return qsTr("Never synced");
+                var diff = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+                if (diff < 60) return qsTr("Synced just now");
+                if (diff < 3600) return qsTr("Synced %1m ago").arg(Math.floor(diff / 60));
+                return qsTr("Synced %1h ago").arg(Math.floor(diff / 3600));
             }
 
             color: refreshMouse.containsMouse ?
@@ -202,17 +202,15 @@ Rectangle {
                               ((theme && theme.accent) ? theme.accent : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")) :
                               ((theme && theme.controlBorder) ? theme.controlBorder : "#38E6F0EA"))
             border.width: 1
-            opacity: (backend && backend.busy) ? 0.78 : 1.0
+            opacity: refreshCapsule.isRefreshing ? 0.85 : 1.0
 
             Keys.onReturnPressed: {
-                if (backend && !backend.busy) {
-                    refreshCapsule.pendingRefresh = true;
+                if (backend && !backend.isRefreshing) {
                     backend.refreshQuota(true);
                 }
             }
             Keys.onSpacePressed: {
-                if (backend && !backend.busy) {
-                    refreshCapsule.pendingRefresh = true;
+                if (backend && !backend.isRefreshing) {
                     backend.refreshQuota(true);
                 }
             }
@@ -240,9 +238,11 @@ Rectangle {
                 Text {
                     id: refreshLabel
                     Layout.fillWidth: true
-                    text: qsTr("Refresh")
-                    font.family: theme.uiFont
-                    font.pixelSize: 11
+                    text: (refreshCapsule.isRefreshing && backend && backend.refreshTotal > 0) ?
+                          (backend.refreshDone + "/" + backend.refreshTotal) :
+                          qsTr("Refresh")
+                    font.family: (refreshCapsule.isRefreshing && backend && backend.refreshTotal > 0) ? theme.monoFont : theme.uiFont
+                    font.pixelSize: (refreshCapsule.isRefreshing && backend && backend.refreshTotal > 0) ? 10 : 11
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
                     renderType: Text.NativeRendering
@@ -256,10 +256,11 @@ Rectangle {
                 cursorShape: Qt.PointingHandCursor
                 hoverEnabled: true
                 ToolTip.visible: containsMouse
-                ToolTip.text: qsTr("Refresh quotas (R)")
+                ToolTip.text: (refreshCapsule.isRefreshing && backend && backend.refreshTotal > 0) ?
+                              qsTr("Refresh in progress (%1/%2)").arg(backend.refreshDone).arg(backend.refreshTotal) :
+                              (qsTr("Refresh All") + " (R) · " + qsTr("Last sync: %1").arg(refreshCapsule.formatLastSync()))
                 onClicked: {
-                    if (backend && !backend.busy) {
-                        refreshCapsule.pendingRefresh = true;
+                    if (backend && !backend.isRefreshing) {
                         backend.refreshQuota(true);
                     }
                 }
@@ -634,6 +635,24 @@ Rectangle {
                     radius: 0
                 }
             }
+        }
+    }
+
+    // 2px bottom-edge ink-pine progress bar during active refresh
+    Rectangle {
+        id: headerRefreshProgress
+        visible: Boolean(backend && backend.isRefreshing)
+        anchors.left: parent.left
+        anchors.bottom: parent.bottom
+        height: 2
+        radius: 0
+        width: (backend && backend.refreshTotal > 0) ?
+               Math.max(12, Math.round(parent.width * Math.min(1.0, backend.refreshDone / backend.refreshTotal))) :
+               Math.round(parent.width * 0.25)
+        color: (theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1"
+
+        Behavior on width {
+            NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
         }
     }
 }

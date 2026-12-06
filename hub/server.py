@@ -36,7 +36,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "5.4.5"
+__version__ = "5.5.0"
 __canonical_version_tag__ = "20261203-v4.6.1-MACOS_KEYCHAIN_AND_UNBLOCK_FIX"
 __last_updated__ = "2026-12-03 11:10:00"
 __canonical_doctrine__ = "Antigravity Hub v4.6.1：对齐 Antigravity 2.37+ macOS Keychain 全字段结构体、修复一键解封 Token 续签/401 死循环与跨平台风控状态融合"
@@ -569,7 +569,9 @@ def get_hub_settings() -> Dict[str, Any]:
         "warmup_stagger_sec": 60,
         "background_usage_polling": False,
         "account_mask": False,
-        "auto_refresh_sec": 5,
+        "auto_refresh_sec": 0,
+        "quota_stale_refresh_sec": 7200,
+        "auto_verify_expired": True,
         "hide_exhausted": False,
         "table_density": "standard",
     }
@@ -580,6 +582,11 @@ def get_hub_settings() -> Dict[str, Any]:
                 defaults.update(saved)
         except Exception as e:
             logger.warning(f"读取设置文件异常: {e}")
+    try:
+        q_stale = int(defaults.get("quota_stale_refresh_sec", 7200) or 0)
+        defaults["quota_stale_refresh_sec"] = max(1800, q_stale) if q_stale > 0 else 0
+    except Exception:
+        defaults["quota_stale_refresh_sec"] = 7200
     return defaults
 
 
@@ -589,6 +596,11 @@ def save_hub_settings(new_cfg: Dict[str, Any]) -> Dict[str, Any]:
     """
     cfg = get_hub_settings()
     cfg.update(new_cfg)
+    try:
+        q_stale = int(cfg.get("quota_stale_refresh_sec", 7200) or 0)
+        cfg["quota_stale_refresh_sec"] = max(1800, q_stale) if q_stale > 0 else 0
+    except Exception:
+        cfg["quota_stale_refresh_sec"] = 7200
     cfg["updated_at"] = int(time.time())
     atomic_write_json(HUB_SETTINGS_PATH, cfg)
     logger.info(f"💾 [控制台设置持久化] 已保存设置 -> {HUB_SETTINGS_PATH}")
@@ -676,13 +688,53 @@ class HubEngine:
     def __init__(self):
         self.lock = threading.RLock()
         self._token_lock = threading.Lock()
+        self._token_locks: Dict[str, threading.Lock] = {}
+        self._token_locks_guard = threading.Lock()
         self.refreshing_now = False
+        self._refresh_lock = threading.Lock()
+        self._refresh_done_event = threading.Event()
+        self._refresh_done_event.set()
+        self._refresh_state: Dict[str, Any] = {
+            "ok": True,
+            "started": False,
+            "joined": False,
+            "job_id": "",
+            "running": False,
+            "mode": "full",
+            "done": 0,
+            "total": 0,
+            "success": 0,
+            "failed": 0,
+            "blocked": [],
+            "recovered": [],
+            "global_reset_detected": False,
+            "last_pool_sync_ts": 0,
+            "version": 0,
+        }
+        self._global_reset_ts: int = 0
+        self._global_reset_candidates: List[int] = []
+        self._last_ls_force_ts: float = time.time()
+        self._last_ls_save_ts: float = 0.0
+        self._last_global_reconcile_ts: float = 0.0
+        self._expired_probe_backoff: Dict[str, float] = {}
+        self._last_aicode_scope_missing: Dict[str, bool] = {}
         self._cached_accounts_data: Dict[str, Any] = {}
         self._5h_clock_obs: Dict[Tuple[str, str], Tuple[float, int]] = {}
         self._triage_local = threading.local()
         self._last_429_rotate_ts: float = 0.0
         self._initial_quota_sync_done = threading.Event()
         self._ensure_storage()
+
+    def _get_token_lock(self, key: str) -> threading.Lock:
+        k = str(key or "").strip().lower()
+        if not k:
+            return self._token_lock
+        with self._token_locks_guard:
+            lk = self._token_locks.get(k)
+            if lk is None:
+                lk = threading.Lock()
+                self._token_locks[k] = lk
+            return lk
 
     def _record_5h_clock_state(
         self,
@@ -736,11 +788,13 @@ class HubEngine:
         g_model_rst: str,
         has_5h_bucket: bool,
         sched_entry: Optional[Dict[str, Any]] = None,
+        prev_obs_ts: int = 0,
+        global_reset_active: bool = False,
     ) -> bool:
         """
-        当 Summary 省略 Gemini 分组时的最小诚实回填（绝不互猜、绝不伪造周锚点）：
-        - 5H 窗口 (<= 6h)：仅写 quota_5h 与 5H 倒计时；周额度只在 reset_time_weekly 真实过期后才归 1.0；
-        - 周窗口 (> 6h) 或 FREE：仅写 quota_weekly 与 reset_time_weekly。
+        当 Summary 省略 Gemini 分组时的最小诚实回填（绝不虚抬健康中值，同时修复枯竭解封与全局重置传导）：
+        - 5H 窗口 (<= 6h)：写 quota_5h 与 5H 倒计时；若枯竭解封 (old_w < 0.05 且 rem >= 0.90) 或全局重置传导则恢复周额度；
+        - 周窗口 (> 6h) 或 FREE：写 quota_weekly 与 reset_time_weekly。
         """
         g_d = acc.setdefault("gemini", {})
         rem_val = float(g_model_rem)
@@ -749,6 +803,13 @@ class HubEngine:
         now_ep = int(time.time())
         is_5h_win = bool(has_5h_bucket and rst_ts > 0 and (now_ep - 3600) <= rst_ts <= (now_ep + 6 * 3600))
         changed = False
+        old_w = _safe_float(g_d.get("quota_weekly"), 1.0)
+        is_depleted_recovery = (old_w < 0.05 and rem_val >= 0.90)
+        is_global_sync = bool(
+            (global_reset_active or (self._global_reset_ts > 0 and self._global_reset_ts > prev_obs_ts))
+            and rem_val >= 0.95
+            and old_w < 0.95
+        )
 
         if has_5h_bucket and not rst_str and rem_val >= 0.999:
             if g_d.get("quota_5h") != rem_val:
@@ -756,6 +817,12 @@ class HubEngine:
                 changed = True
             if not g_d.get("reset_time_weekly") and g_d.get("quota_weekly") != rem_val:
                 g_d["quota_weekly"] = rem_val
+                changed = True
+            elif (is_depleted_recovery or is_global_sync) and g_d.get("quota_weekly") != rem_val:
+                g_d["quota_weekly"] = rem_val
+                g_d["reset_time_weekly"] = ""
+                g_d["reset_time"] = ""
+                acc["weekly_estimated"] = True
                 changed = True
             return changed
 
@@ -766,6 +833,12 @@ class HubEngine:
             old_rw_ts = _parse_iso_to_epoch(str(g_d.get("reset_time_weekly") or ""))
             if g_d.get("quota_weekly") is None:
                 g_d["quota_weekly"] = 1.0
+                changed = True
+            elif is_depleted_recovery or is_global_sync:
+                g_d["quota_weekly"] = rem_val
+                g_d["reset_time_weekly"] = ""
+                g_d["reset_time"] = ""
+                acc["weekly_estimated"] = True
                 changed = True
             elif old_rw_ts > 0 and old_rw_ts <= now_ep:
                 g_d["quota_weekly"] = 1.0
@@ -779,12 +852,17 @@ class HubEngine:
         else:
             old_rw_ts = _parse_iso_to_epoch(str(g_d.get("reset_time_weekly") or ""))
             is_genuine_weekly = (not has_5h_bucket) or (rst_ts > (now_ep + 6 * 3600))
-            is_full_recovery = (rem_val >= 0.999) and (old_rw_ts <= now_ep)
-            if is_genuine_weekly or is_full_recovery:
+            is_full_recovery = (rem_val >= 0.999) and (old_rw_ts <= now_ep or is_depleted_recovery or is_global_sync)
+            if is_genuine_weekly or is_full_recovery or is_depleted_recovery or is_global_sync:
                 if g_d.get("quota_weekly") != rem_val:
                     g_d["quota_weekly"] = rem_val
                     changed = True
-                if is_full_recovery and old_rw_ts > 0 and old_rw_ts <= now_ep:
+                if is_depleted_recovery or is_global_sync:
+                    g_d["reset_time_weekly"] = ""
+                    g_d["reset_time"] = ""
+                    acc["weekly_estimated"] = True
+                    changed = True
+                elif is_full_recovery and old_rw_ts > 0 and old_rw_ts <= now_ep:
                     g_d["reset_time_weekly"] = ""
                     g_d["reset_time"] = ""
                     changed = True
@@ -1220,9 +1298,18 @@ class HubEngine:
                 ls_pending_5h: Dict[str, Tuple[float, str]] = {}
                 try:
                     q_url = f"http://127.0.0.1:{http_port}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
+                    now_ls = time.time()
+                    do_ls_force = (now_ls - self._last_ls_force_ts >= 300.0)
+                    if do_ls_force:
+                        self._last_ls_force_ts = now_ls
+                    q_payload = (
+                        json.dumps({"forceRefresh": True}).encode("utf-8")
+                        if do_ls_force
+                        else b'{"forceRefresh": false}'
+                    )
                     q_req = urllib.request.Request(
                         q_url,
-                        data=b'{"forceRefresh": false}',
+                        data=q_payload,
                         headers={
                             "Content-Type": "application/json",
                             "x-codeium-csrf-token": str(csrf_token)
@@ -1272,16 +1359,34 @@ class HubEngine:
                                     if bid == "gemini-weekly":
                                         ls_has_gemini_group = True
                                         g_d = acc.setdefault("gemini", {})
+                                        prev_gw = _safe_float(g_d.get("quota_weekly"), 1.0)
+                                        prev_gw_rst_ts = _parse_iso_to_epoch(str(g_d.get("reset_time_weekly") or ""))
                                         if _accept_ls_val(bid, rem, val, g_d.get("quota_weekly")):
                                             if _num_changed(g_d.get("quota_weekly"), val):
                                                 g_d["quota_weekly"] = val
+                                                acc["weekly_estimated"] = False
                                                 updated_any = True
+                                                now_jump = time.time()
+                                                if (
+                                                    prev_gw_rst_ts > now_jump
+                                                    and (val - prev_gw) >= 0.25
+                                                    and val >= 0.98
+                                                    and (now_jump - self._last_global_reconcile_ts) >= 1800.0
+                                                ):
+                                                    self._last_global_reconcile_ts = now_jump
+                                                    self._global_reset_ts = int(now_jump)
+                                                    logger.info(f"🌐 [LS 全局重置感知] 活跃账号 {email} 未到期周额度由 {prev_gw*100:.1f}% 跃升至 {val*100:.1f}%，触发错峰全池校准！")
+                                                    self.start_refresh_job(emails=None, ignore_validation_cooldown=False)
                                         if rst:
                                             rst_s = str(rst)
                                             if g_d.get("reset_time_weekly") != rst_s or g_d.get("reset_time") != rst_s:
                                                 g_d["reset_time_weekly"] = rst_s
                                                 g_d["reset_time"] = rst_s
                                                 updated_any = True
+                                        elif val >= 0.999 and g_d.get("reset_time_weekly"):
+                                            g_d["reset_time_weekly"] = ""
+                                            g_d["reset_time"] = ""
+                                            updated_any = True
                                     elif bid == "gemini-5h":
                                         ls_has_gemini_group = True
                                         ls_has_gemini_5h = True
@@ -1502,12 +1607,15 @@ class HubEngine:
                     if not g4_sup and acc.get("gemini4") is not None:
                         acc["gemini4"] = None
                         updated_any = True
-                if updated_any:
-                    acc["last_refreshed_ts"] = int(time.time())
+                now_ls_end = int(time.time())
+                if ls_seen_any_bucket or updated_any:
+                    acc["last_refreshed_ts"] = now_ls_end
+                    acc["last_quota_source"] = "local_ls"
             except Exception as e:
                 logger.debug(f"本地 language_server 状态同步跳过 ({jf}): {e}")
 
-        if updated_any and own_data:
+        need_periodic_save = (time.time() - self._last_ls_save_ts >= 300.0)
+        if (updated_any or need_periodic_save) and own_data:
             with self.lock:
                 latest_data = self.load_accounts()
                 latest_accounts = latest_data.setdefault("accounts", {})
@@ -1515,10 +1623,11 @@ class HubEngine:
                     latest_data["active_email"] = data["active_email"]
                 for em_k, acc_v in accounts.items():
                     if em_k in latest_accounts and isinstance(acc_v, dict):
-                        for fld in ("claude_models", "claude_version", "claude_disabled", "hdy_only", "has_neon", "tier", "tier_display", "pro", "gemini4_supported", "gemini4", "gemini", "claude", "has_5h", "last_refreshed_ts"):
+                        for fld in ("claude_models", "claude_version", "claude_disabled", "hdy_only", "has_neon", "tier", "tier_display", "pro", "gemini4_supported", "gemini4", "gemini", "claude", "has_5h", "last_refreshed_ts", "last_quota_source", "weekly_estimated"):
                             if fld in acc_v:
                                 latest_accounts[em_k][fld] = acc_v[fld]
                 self.save_accounts(latest_data)
+                self._last_ls_save_ts = time.time()
         return updated_any
 
     @staticmethod
@@ -2030,6 +2139,7 @@ class HubEngine:
                         ai_cm = urllib.request.urlopen(ai_req, timeout=8, context=ctx)
                     with ai_cm as ai_resp:
                         ai_data = json.loads(_safe_decode_resp(ai_resp.read()))
+                    self._last_aicode_scope_missing[access_token] = False
                     if isinstance(ai_data, dict):
                         ai_groups = (
                             ai_data.get("summary", {}).get("response", {}).get("groups")
@@ -2040,6 +2150,10 @@ class HubEngine:
                     else:
                         ai_groups = []
                     _parse_groups(ai_groups)
+                except urllib.error.HTTPError as ahe:
+                    abody = _safe_decode_resp(ahe.read())
+                    if ahe.code == 403 and ("insufficient authentication scopes" in abody.lower() or "access_token_scope_insufficient" in abody.lower()):
+                        self._last_aicode_scope_missing[access_token] = True
                 except Exception:
                     pass
 
@@ -2904,7 +3018,7 @@ class HubEngine:
             logger.warning(f"账号 {email} 缺少 refresh_token，无法刷新")
             return None, False
 
-        with self._token_lock:
+        with self._get_token_lock(email or acc_id):
             # 锁内二次检查（防止多线程并发同时重复触发 Google OAuth 续签）
             now = int(time.time())
             cur_at = acc.get("access_token")
@@ -3068,6 +3182,12 @@ class HubEngine:
                 model_meta = self.fetch_model_matrix_and_quotas(at, proxy_url=proxy_url)
 
         if quotas or model_meta.get("ok"):
+            scope_missing_flag = self._last_aicode_scope_missing.pop(at, None)
+            if scope_missing_flag is True:
+                acc["aicode_scope_missing"] = True
+            elif scope_missing_flag is False or ("gemini-weekly" in quotas):
+                acc["aicode_scope_missing"] = False
+
             # 只要成功返回配额或模型矩阵，立即清除 validation_blocked、validation_url、冷却期并同步持久化
             was_blocked = acc.get("validation_blocked", False)
             acc["validation_blocked"] = False
@@ -3124,19 +3244,28 @@ class HubEngine:
                 if "gemini-weekly" in quotas:
                     in_g_w_rst = resets.get("gemini-weekly", "")
                     if should_accept_quota_snapshot(acc["gemini"].get("reset_time_weekly", ""), in_g_w_rst, prev_obs_ts, now_ep, now_ep):
+                        prev_gw_val = _safe_float(acc["gemini"].get("quota_weekly"), 1.0)
+                        old_gw_ts = _parse_iso_to_epoch(str(acc["gemini"].get("reset_time_weekly") or ""))
                         g_w_val = quotas["gemini-weekly"]
                         acc["gemini"]["quota_weekly"] = g_w_val
+                        acc["weekly_estimated"] = False
+                        if prev_gw_val < 0.85 and float(g_w_val) >= 0.99 and old_gw_ts > now_ep:
+                            self._global_reset_candidates = [t for t in self._global_reset_candidates if (now_ep - t) <= 600]
+                            self._global_reset_candidates.append(now_ep)
+                            if len(self._global_reset_candidates) >= 2:
+                                self._global_reset_ts = now_ep
+                                with self._refresh_lock:
+                                    self._refresh_state["global_reset_detected"] = True
                         if in_g_w_rst:
                             acc["gemini"]["reset_time_weekly"] = in_g_w_rst
                             acc["gemini"]["reset_time"] = in_g_w_rst
                         elif float(g_w_val) >= 0.999:
-                            old_gw_ts = _parse_iso_to_epoch(str(acc["gemini"].get("reset_time_weekly") or ""))
-                            if old_gw_ts > 0 and old_gw_ts <= now_ep:
-                                acc["gemini"]["reset_time_weekly"] = ""
-                                acc["gemini"]["reset_time"] = ""
+                            acc["gemini"]["reset_time_weekly"] = ""
+                            acc["gemini"]["reset_time"] = ""
                 elif g_model_rem is not None and g_model_rst_ts > (now_ep + 6 * 3600):
                     self._apply_gemini_model_fallback(
-                        email, acc, float(g_model_rem), g_model_rst, has_5h_bucket, sched_entry=sched_entry
+                        email, acc, float(g_model_rem), g_model_rst, has_5h_bucket, sched_entry=sched_entry,
+                        prev_obs_ts=prev_obs_ts, global_reset_active=(self._global_reset_ts > 0 and self._global_reset_ts > prev_obs_ts),
                     )
                 if "gemini-5h" in quotas:
                     if should_accept_quota_snapshot(acc["gemini"].get("reset_time_5h", ""), resets.get("gemini-5h", ""), prev_obs_ts, now_ep, now_ep):
@@ -3152,7 +3281,8 @@ class HubEngine:
             elif g_model_rem is not None:
                 # Google retrieveUserQuotaSummary 省略 Gemini 分组时，通过受控回填仅更新 5H 或周额度，绝不以 5H 残值压低真实周配额
                 self._apply_gemini_model_fallback(
-                    email, acc, float(g_model_rem), g_model_rst, has_5h_bucket, sched_entry=sched_entry
+                    email, acc, float(g_model_rem), g_model_rst, has_5h_bucket, sched_entry=sched_entry,
+                    prev_obs_ts=prev_obs_ts, global_reset_active=(self._global_reset_ts > 0 and self._global_reset_ts > prev_obs_ts),
                 )
 
             if "3p-weekly" in quotas:
@@ -3164,10 +3294,8 @@ class HubEngine:
                         acc["claude"]["reset_time_weekly"] = in_c_w_rst
                         acc["claude"]["reset_time"] = in_c_w_rst
                     elif float(c_w_val) >= 0.999:
-                        old_cw_ts = _parse_iso_to_epoch(str(acc["claude"].get("reset_time_weekly") or ""))
-                        if old_cw_ts > 0 and old_cw_ts <= now_ep:
-                            acc["claude"]["reset_time_weekly"] = ""
-                            acc["claude"]["reset_time"] = ""
+                        acc["claude"]["reset_time_weekly"] = ""
+                        acc["claude"]["reset_time"] = ""
 
             c_model_rem = model_meta.get("claude_rem") if model_meta.get("ok") else None
             c_model_rst = str(model_meta.get("claude_rst") or "") if model_meta.get("ok") else ""
@@ -3326,79 +3454,215 @@ class HubEngine:
             pass
 
         acc["last_refreshed_ts"] = int(time.time())
+        acc["last_quota_source"] = "live_api"
         return True
 
-    def refresh_all_quotas(self, ignore_validation_cooldown: bool = False) -> int:
-        if self.refreshing_now:
-            return 0
-        self.refreshing_now = True
-        try:
+    def get_refresh_status(self) -> Dict[str, Any]:
+        with self._refresh_lock:
+            st = dict(self._refresh_state)
+            st["blocked"] = list(st.get("blocked") or [])
+            st["recovered"] = list(st.get("recovered") or [])
+            return st
+
+    def start_refresh_job(
+        self,
+        emails: Optional[Any] = None,
+        ignore_validation_cooldown: bool = True,
+        probe_meta: bool = True,
+    ) -> Dict[str, Any]:
+        norm_emails: List[str] = []
+        if emails:
+            seen = set()
+            for raw_em in emails:
+                em = str(raw_em or "").strip()
+                low = em.lower()
+                if em and low not in seen:
+                    seen.add(low)
+                    norm_emails.append(low)
+
+        with self._refresh_lock:
+            if self._refresh_state.get("running"):
+                st = dict(self._refresh_state)
+                st["started"] = False
+                st["joined"] = True
+                st["blocked"] = list(st.get("blocked") or [])
+                st["recovered"] = list(st.get("recovered") or [])
+                return st
+
             data = self.load_accounts()
             accounts = data.get("accounts", {})
-            success_count = 0
-            items = list(accounts.items())
+            if norm_emails:
+                low_to_key = {str(k).strip().lower(): k for k in accounts.keys()}
+                targets = [
+                    (low_to_key[low], dict(accounts[low_to_key[low]]))
+                    for low in norm_emails
+                    if low in low_to_key and isinstance(accounts.get(low_to_key[low]), dict)
+                ]
+                mode = "subset"
+            else:
+                targets = [(em, dict(acc)) for em, acc in accounts.items() if isinstance(acc, dict)]
+                mode = "full"
+
+            job_id = uuid.uuid4().hex[:12]
+            prev_ver = int(self._refresh_state.get("version") or 0)
+            prev_pool_sync = int(self._refresh_state.get("last_pool_sync_ts") or 0)
+            self.refreshing_now = True
+            self._refresh_done_event.clear()
+            self._refresh_state = {
+                "ok": True,
+                "started": True,
+                "joined": False,
+                "job_id": job_id,
+                "running": True,
+                "mode": mode,
+                "done": 0,
+                "total": len(targets),
+                "success": 0,
+                "failed": 0,
+                "blocked": [],
+                "recovered": [],
+                "global_reset_detected": False,
+                "last_pool_sync_ts": prev_pool_sync,
+                "version": prev_ver + 1,
+            }
+            snapshot = dict(self._refresh_state)
+
+        if not targets:
+            with self._refresh_lock:
+                self._refresh_state["running"] = False
+                self._refresh_state["started"] = False
+                self.refreshing_now = False
+                self._refresh_done_event.set()
+                return dict(self._refresh_state)
+
+        t = threading.Thread(
+            target=self._run_refresh_job,
+            args=(job_id, targets, mode, ignore_validation_cooldown, probe_meta),
+            daemon=True,
+        )
+        t.start()
+        return snapshot
+
+    def _run_refresh_job(
+        self,
+        job_id: str,
+        targets: List[Tuple[str, Dict[str, Any]]],
+        mode: str,
+        ignore_validation_cooldown: bool,
+        probe_meta: bool,
+    ) -> None:
+        try:
+            items = list(targets)
             was_blocked_map = {em: bool(a.get("validation_blocked")) for em, a in items if isinstance(a, dict)}
-            # 方案 A 防扫池关联：随机乱序 + 低并发(max_workers=2) + 按槽位错峰抖动，彻底消除瞬间齐射指纹
-            random.shuffle(items)
+            if len(items) > 1:
+                random.shuffle(items)
             enable_jitter = (os.environ.get("ANTIGRAVITY_FAST_TEST", "") != "1")
             delays_ms = compute_refresh_slot_delays_ms(len(items), max_concurrency=2)
 
             def _worker(indexed_item):
                 idx, (email, acc) = indexed_item
+                ok = False
                 try:
                     delay_ms = delays_ms[idx] if idx < len(delays_ms) else 0
                     if enable_jitter and delay_ms > 0:
                         time.sleep(delay_ms / 1000.0)
                     if ignore_validation_cooldown:
                         ok = self.refresh_single_account_quota(
-                            email,
-                            acc,
-                            probe_meta=True,
-                            ignore_validation_cooldown=True,
+                            email, acc, probe_meta=probe_meta, ignore_validation_cooldown=True
                         )
                     else:
-                        ok = self.refresh_single_account_quota(email, acc, probe_meta=True)
-                    return (email, ok)
+                        ok = self.refresh_single_account_quota(email, acc, probe_meta=probe_meta)
                 except Exception as e:
                     logger.error(f"错峰刷新账号 {email} 配额失败: {e}")
-                    return (email, False)
+                    ok = False
 
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-                results = executor.map(_worker, enumerate(items))
-                for email, ok in results:
-                    if ok:
-                        success_count += 1
+                with self.lock:
+                    latest_data = self.load_accounts()
+                    latest_accounts = latest_data.setdefault("accounts", {})
+                    if email in latest_accounts:
+                        latest_accounts[email] = acc
+                        self.save_accounts(latest_data)
 
-            still_blocked: List[str] = []
-            recovered: List[str] = []
-            for email, refreshed_acc in items:
-                if not isinstance(refreshed_acc, dict):
-                    continue
-                if refreshed_acc.get("validation_blocked"):
-                    still_blocked.append(email.split("@", 1)[0])
-                elif was_blocked_map.get(email):
-                    recovered.append(email.split("@", 1)[0])
+                short_name = email.split("@", 1)[0]
+                is_blk = bool(acc.get("validation_blocked"))
+                was_blk = was_blocked_map.get(email, False)
+                if was_blk and not is_blk:
                     self._set_unblock_state(email, status="unblocked", reason="OK", recovered_ts=int(time.time()))
 
-            self._last_refresh_summary = {
-                "ok": success_count,
-                "total": len(accounts),
-                "blocked": sorted(still_blocked),
-                "recovered": sorted(recovered),
-            }
+                with self._refresh_lock:
+                    st = self._refresh_state
+                    if st.get("job_id") == job_id:
+                        st["done"] = int(st.get("done", 0)) + 1
+                        if ok:
+                            st["success"] = int(st.get("success", 0)) + 1
+                        else:
+                            st["failed"] = int(st.get("failed", 0)) + 1
+                        if is_blk and short_name not in st["blocked"]:
+                            st["blocked"].append(short_name)
+                        if was_blk and not is_blk and short_name not in st["recovered"]:
+                            st["recovered"].append(short_name)
+                        st["version"] = int(st.get("version", 0)) + 1
+                return (email, ok)
 
-            with self.lock:
-                latest_data = self.load_accounts()
-                latest_accounts = latest_data.setdefault("accounts", {})
-                for email, refreshed_acc in items:
-                    if email in latest_accounts:
-                        latest_accounts[email] = refreshed_acc
-                self.sync_from_local_language_server(latest_data)
-                self.save_accounts(latest_data)
-            logger.info(f"✅ 全池配额低并发错峰刷新完成！成功: {success_count}/{len(accounts)}")
-            return success_count
+            if len(items) == 1:
+                _worker((0, items[0]))
+            else:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+                    list(executor.map(_worker, enumerate(items)))
+
+            if len(items) >= 2 and self._refresh_state.get("global_reset_detected") and self._global_reset_ts > 0:
+                with self.lock:
+                    latest_data = self.load_accounts()
+                    latest_accounts = latest_data.get("accounts", {})
+                    propagated = False
+                    for email_p, acc_p in latest_accounts.items():
+                        if not isinstance(acc_p, dict) or not acc_p.get("aicode_scope_missing"):
+                            continue
+                        g_p = acc_p.get("gemini") if isinstance(acc_p.get("gemini"), dict) else {}
+                        g5_p = _safe_float(g_p.get("quota_5h"), 0.0)
+                        gw_p = _safe_float(g_p.get("quota_weekly"), 1.0)
+                        if g5_p >= 0.95 and gw_p < 0.95:
+                            g_p["quota_weekly"] = max(gw_p, g5_p)
+                            g_p["reset_time_weekly"] = ""
+                            g_p["reset_time"] = ""
+                            g_p["weekly_estimated"] = True
+                            acc_p["weekly_estimated"] = True
+                            propagated = True
+                    if propagated:
+                        self.save_accounts(latest_data)
+
+            if mode == "full":
+                with self.lock:
+                    latest_data = self.load_accounts()
+                    self.sync_from_local_language_server(latest_data)
+                    self.save_accounts(latest_data)
+
+            st_snap = self.get_refresh_status()
+            self._last_refresh_summary = {
+                "ok": st_snap.get("success", 0),
+                "total": st_snap.get("total", 0),
+                "blocked": sorted(st_snap.get("blocked") or []),
+                "recovered": sorted(st_snap.get("recovered") or []),
+                "global_reset_detected": bool(st_snap.get("global_reset_detected")),
+            }
+            logger.info(f"✅ 配额异步错峰刷新完成 ({mode})！成功: {st_snap.get('success', 0)}/{st_snap.get('total', 0)}")
         finally:
-            self.refreshing_now = False
+            with self._refresh_lock:
+                st = self._refresh_state
+                if st.get("job_id") == job_id:
+                    st["running"] = False
+                    if (mode == "full" or len(items) >= 2) and int(st.get("success", 0)) > 0:
+                        st["last_pool_sync_ts"] = int(time.time())
+                    st["version"] = int(st.get("version", 0)) + 1
+                self.refreshing_now = False
+                self._refresh_done_event.set()
+
+    def refresh_all_quotas(self, ignore_validation_cooldown: bool = False) -> int:
+        st = self.start_refresh_job(emails=None, ignore_validation_cooldown=ignore_validation_cooldown, probe_meta=True)
+        if st.get("total", 0) == 0:
+            return 0
+        self._refresh_done_event.wait(timeout=90.0)
+        return int(self.get_refresh_status().get("success", 0))
 
     def refresh_accounts_by_emails(
         self,
@@ -3406,100 +3670,18 @@ class HubEngine:
         probe_meta: bool = False,
         ignore_validation_cooldown: bool = False,
     ) -> int:
-        """仅针对指定邮箱子集执行低并发错峰配额刷新（例如预热完成后精准刷新实际预热账号）。"""
+        """仅针对指定邮箱子集执行单飞合并低并发错峰配额刷新。"""
         if not emails:
             return 0
-        seen = set()
-        norm_emails: List[str] = []
-        for raw_em in emails:
-            em = str(raw_em or "").strip()
-            low = em.lower()
-            if em and low not in seen:
-                seen.add(low)
-                norm_emails.append(low)
-        if not norm_emails:
+        st = self.start_refresh_job(
+            emails=emails,
+            ignore_validation_cooldown=ignore_validation_cooldown,
+            probe_meta=probe_meta,
+        )
+        if st.get("total", 0) == 0:
             return 0
-
-        data = self.load_accounts()
-        accounts = data.get("accounts", {})
-        if not accounts:
-            return 0
-
-        low_to_key = {str(k).strip().lower(): k for k in accounts.keys()}
-        targets: List[Tuple[str, Dict[str, Any]]] = []
-        for low in norm_emails:
-            real_key = low_to_key.get(low)
-            if real_key and isinstance(accounts.get(real_key), dict):
-                targets.append((real_key, accounts[real_key]))
-        if not targets:
-            return 0
-
-        enable_jitter = (os.environ.get("ANTIGRAVITY_FAST_TEST", "") != "1")
-        delays_ms = compute_refresh_slot_delays_ms(len(targets), max_concurrency=2)
-        success_count = 0
-
-        was_blocked_map = {em: bool(a.get("validation_blocked")) for em, a in targets}
-        if len(targets) == 1:
-            email, acc = targets[0]
-            try:
-                ok_one = (
-                    self.refresh_single_account_quota(
-                        email, acc, probe_meta=probe_meta, ignore_validation_cooldown=True
-                    )
-                    if ignore_validation_cooldown
-                    else self.refresh_single_account_quota(email, acc, probe_meta=probe_meta)
-                )
-                if ok_one:
-                    success_count = 1
-            except Exception as e:
-                logger.error(f"按邮箱精准刷新账号 {email} 失败: {e}")
-        else:
-            def _worker(indexed_item):
-                idx, (email, acc) = indexed_item
-                try:
-                    delay_ms = delays_ms[idx] if idx < len(delays_ms) else 0
-                    if enable_jitter and delay_ms > 0:
-                        time.sleep(delay_ms / 1000.0)
-                    ok_w = (
-                        self.refresh_single_account_quota(
-                            email, acc, probe_meta=probe_meta, ignore_validation_cooldown=True
-                        )
-                        if ignore_validation_cooldown
-                        else self.refresh_single_account_quota(email, acc, probe_meta=probe_meta)
-                    )
-                    return (email, ok_w)
-                except Exception as e:
-                    logger.error(f"按邮箱精准刷新账号 {email} 失败: {e}")
-                    return (email, False)
-
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-                for _, ok in executor.map(_worker, enumerate(targets)):
-                    if ok:
-                        success_count += 1
-
-        still_blocked = sorted([em.split("@", 1)[0] for em, a in targets if a.get("validation_blocked")])
-        recovered = []
-        for em, a in targets:
-            if was_blocked_map.get(em) and not a.get("validation_blocked"):
-                recovered.append(em.split("@", 1)[0])
-                self._set_unblock_state(em, status="unblocked", reason="OK", recovered_ts=int(time.time()))
-        self._last_refresh_summary = {
-            "ok": success_count,
-            "total": len(targets),
-            "blocked": still_blocked,
-            "recovered": sorted(recovered),
-        }
-
-        # 仅合并本次实际刷新的目标邮箱回最新账本，绝不覆盖并发切号或全池刷新对其他账号的改动
-        with self.lock:
-            latest_data = self.load_accounts()
-            latest_accounts = latest_data.setdefault("accounts", {})
-            for email, refreshed_acc in targets:
-                if email in latest_accounts:
-                    latest_accounts[email] = refreshed_acc
-            self.save_accounts(latest_data)
-        logger.info(f"🎯 [按邮箱精准刷新] 已完成 {success_count}/{len(targets)} 个目标账号刷新")
-        return success_count
+        self._refresh_done_event.wait(timeout=90.0)
+        return int(self.get_refresh_status().get("success", 0))
 
     def refresh_expired_reset_accounts(self) -> int:
         """
@@ -4100,6 +4282,9 @@ def render_quota_cell(
     claude_disabled: bool = False,
     reset_5h_ts: int = 0,
     reset_weekly_ts: int = 0,
+    is_stale: bool = False,
+    is_optimistic_5h: bool = False,
+    is_optimistic_w: bool = False,
 ) -> str:
     if model_type == "claude" and claude_disabled:
         return '<div class="q-cell q-cell-empty" title="此账号 Claude 已禁用"><div class="q-disabled">无 Claude</div></div>'
@@ -4108,29 +4293,36 @@ def render_quota_cell(
     val_w = format_quota_int_pct(raw_w)
     lvl_w = _quota_level_class(val_w)
     full_w_attr = ' data-full="1"' if val_w >= 100 else ""
+    stale_cls = " q-reset-stale" if is_stale else ""
 
-    if reset_weekly_info and reset_weekly_info not in ("--", "已就绪", "就绪"):
+    if is_optimistic_w:
+        reset_w_html = (
+            f'<span class="q-reset q-reset-optimistic{stale_cls}" data-reset-ts="0" '
+            f'data-quota-pct="{val_w}" data-window="w" data-unwarmed="0" '
+            f'title="周重置时间已过，等待实测核验">待核验</span>'
+        )
+    elif reset_weekly_info and reset_weekly_info not in ("--", "已就绪", "就绪"):
         soon_cls = " q-reset-soon" if (reset_weekly_info in ("0h 00m", "即将重置")) else ""
         imm_cls = " q-reset-imminent" if _is_imminent_reset(int(reset_weekly_ts)) else ""
         w_title = _format_wall_clock_reset_title(int(reset_weekly_ts), f"周配额重置倒计时: {reset_weekly_info}")
         reset_w_html = (
-            f'<span class="q-reset{soon_cls}{imm_cls}" data-reset-ts="{int(reset_weekly_ts)}" '
+            f'<span class="q-reset{soon_cls}{imm_cls}{stale_cls}" data-reset-ts="{int(reset_weekly_ts)}" '
             f'data-quota-pct="{val_w}" data-window="w" data-unwarmed="0" '
             f'title="{w_title}">{reset_weekly_info}</span>'
         )
     elif raw_w >= 0.999:
         reset_w_html = (
-            '<span class="q-reset q-reset-full" data-reset-ts="0" '
+            f'<span class="q-reset q-reset-full{stale_cls}" data-reset-ts="0" '
             'data-quota-pct="100" data-window="w" data-unwarmed="0" title="周配额满额可用">满额</span>'
         )
     elif val_w == 0:
         reset_w_html = (
-            '<span class="q-reset q-reset-empty" data-reset-ts="0" '
+            f'<span class="q-reset q-reset-empty{stale_cls}" data-reset-ts="0" '
             'data-quota-pct="0" data-window="w" data-unwarmed="0" title="周配额已用尽">用尽</span>'
         )
     else:
         reset_w_html = (
-            f'<span class="q-reset q-reset-empty" data-reset-ts="0" '
+            f'<span class="q-reset q-reset-empty{stale_cls}" data-reset-ts="0" '
             f'data-quota-pct="{val_w}" data-window="w" data-unwarmed="0">--</span>'
         )
 
@@ -4157,8 +4349,14 @@ def render_quota_cell(
     if is_weekly_exhausted:
         tip = f"周配额已用尽 (0%)，5H 配额归零，等待周重置: {reset_weekly_info}"
         reset_5h_html = (
-            f'<span class="q-reset q-reset-empty" data-reset-ts="0" '
+            f'<span class="q-reset q-reset-empty{stale_cls}" data-reset-ts="0" '
             f'data-quota-pct="0" data-window="5h" data-unwarmed="0" title="{tip}">用尽</span>'
+        )
+    elif is_optimistic_5h:
+        reset_5h_html = (
+            f'<span class="q-reset q-reset-optimistic{stale_cls}" data-reset-ts="0" '
+            f'data-quota-pct="{val_5h}" data-window="5h" data-unwarmed="0" '
+            f'title="5H 重置时间已过，等待实测核验">待核验</span>'
         )
     elif reset_5h_info and reset_5h_info not in ("--", "已就绪", "就绪", "满额") and "d" not in reset_5h_info:
         is_unwarmed = (reset_5h_ts <= 0 and reset_5h_info == "4h 59m")
@@ -4166,13 +4364,13 @@ def render_quota_cell(
         imm_cls = " q-reset-imminent" if _is_imminent_reset(int(reset_5h_ts)) else ""
         h5_title = _format_wall_clock_reset_title(int(reset_5h_ts), f"5H 滑动配额倒计时: {reset_5h_info}")
         reset_5h_html = (
-            f'<span class="q-reset{soon_cls}{imm_cls}" data-reset-ts="{int(reset_5h_ts)}" '
+            f'<span class="q-reset{soon_cls}{imm_cls}{stale_cls}" data-reset-ts="{int(reset_5h_ts)}" '
             f'data-quota-pct="{val_5h}" data-window="5h" data-unwarmed="{"1" if is_unwarmed else "0"}" '
             f'title="{h5_title}">{reset_5h_info}</span>'
         )
     else:
         reset_5h_html = (
-            f'<span class="q-reset" data-reset-ts="0" '
+            f'<span class="q-reset{stale_cls}" data-reset-ts="0" '
             f'data-quota-pct="{val_5h}" data-window="5h" data-unwarmed="1" '
             f'title="5H 滑动窗口已就绪">4h 59m</span>'
         )
@@ -4370,26 +4568,50 @@ def render_table_rows(include_oob: bool = False) -> str:
         has_real_55 = any(("5-5" in m or "5.5" in m) for m in c_models) if c_models else (acc.get("claude_version") == "5.5")
         claude_ver = "5.5" if has_real_55 else "4.6"
 
+        refreshed_ts = int(acc.get("last_refreshed_ts") or 0)
+        is_stale = (refreshed_ts <= 0) or ((now - refreshed_ts) >= 1800)
+        is_estimated = bool(acc.get("weekly_estimated"))
+        last_source = str(acc.get("last_quota_source") or ("cache" if refreshed_ts <= 0 else "live_api"))
+        scope_missing = bool(acc.get("aicode_scope_missing"))
+
+        g_bkt = acc.get("gemini") or {}
+        g_raw_w_ts = _parse_iso_to_epoch(str(g_bkt.get("reset_time_weekly") or g_bkt.get("reset_time") or ""))
+        g_raw_5h_ts = _parse_iso_to_epoch(str(g_bkt.get("reset_time_5h") or ""))
+        g_opt_w = bool(g_raw_w_ts > 0 and g_raw_w_ts <= (now - 60) and refreshed_ts < g_raw_w_ts and _safe_float(g_bkt.get("quota_weekly"), 1.0) < 0.01)
+        g_opt_5h = bool(acc_has_5h and g_raw_5h_ts > 0 and g_raw_5h_ts <= (now - 60) and refreshed_ts < g_raw_5h_ts and _safe_float(g_bkt.get("quota_5h"), 1.0) < 0.01)
+
         g_5h, g_w, g_reset_5h, g_reset_w, g_5h_ts, g_w_ts = _resolve_display_bucket_quota_with_ts(
-            acc.get("gemini") or {}, acc_has_5h, now
+            g_bkt, acc_has_5h, now
         )
         g_cell = render_quota_cell(
             g_5h, g_w, g_reset_5h, g_reset_w,
             model_type="gemini", has_5h=acc_has_5h,
             reset_5h_ts=g_5h_ts, reset_weekly_ts=g_w_ts,
+            is_stale=is_stale, is_optimistic_5h=g_opt_5h, is_optimistic_w=g_opt_w,
         )
 
         is_c_disabled = bool(acc.get("claude_disabled") or acc.get("hdy_only") or acc_tier == "FREE")
+        c_bkt = acc.get("claude") or {}
+        c_raw_w_ts = _parse_iso_to_epoch(str(c_bkt.get("reset_time_weekly") or c_bkt.get("reset_time") or ""))
+        c_raw_5h_ts = _parse_iso_to_epoch(str(c_bkt.get("reset_time_5h") or ""))
+        c_opt_w = bool((not is_c_disabled) and c_raw_w_ts > 0 and c_raw_w_ts <= (now - 60) and refreshed_ts < c_raw_w_ts and _safe_float(c_bkt.get("quota_weekly"), 1.0) < 0.01)
+        c_opt_5h = bool((not is_c_disabled) and acc_has_5h and c_raw_5h_ts > 0 and c_raw_5h_ts <= (now - 60) and refreshed_ts < c_raw_5h_ts and _safe_float(c_bkt.get("quota_5h"), 1.0) < 0.01)
+
         c_5h, c_w, c_reset_5h, c_reset_w, c_5h_ts, c_w_ts = _resolve_display_bucket_quota_with_ts(
-            acc.get("claude") or {}, bool(acc_has_5h and not is_c_disabled), now
+            c_bkt, bool(acc_has_5h and not is_c_disabled), now
         )
         c_cell = render_quota_cell(
             c_5h, c_w, c_reset_5h, c_reset_w,
             model_type="claude", claude_ver=claude_ver, has_5h=acc_has_5h, claude_disabled=is_c_disabled,
             reset_5h_ts=c_5h_ts, reset_weekly_ts=c_w_ts,
+            is_stale=is_stale, is_optimistic_5h=c_opt_5h, is_optimistic_w=c_opt_w,
         )
 
+        is_optimistic = bool(g_opt_w or g_opt_5h or c_opt_w or c_opt_5h)
         short_name = email.split("@")[0] if "@" in email else email
+        sync_tip = f"上次同步: {datetime.datetime.fromtimestamp(refreshed_ts).strftime('%m-%d %H:%M')}" if refreshed_ts > 0 else "尚未同步"
+        if scope_missing:
+            sync_tip += " · 缺少 aicode scope"
         is_usable = (not is_blocked and not is_region_restricted and g_w >= 0.01)
         row_status = "blocked" if is_blocked else ("exhausted" if g_w < 0.01 else ("warning" if (g_w < 0.15 or (g_5h is not None and g_5h < 0.15)) else "usable"))
 
@@ -4402,14 +4624,18 @@ def render_table_rows(include_oob: bool = False) -> str:
             f'data-claude-ver="{claude_ver}" data-gemini-5h="{g_5h if g_5h is not None else -1}" data-gemini-w="{g_w}" '
             f'data-claude-5h="{c_5h if c_5h is not None else -1}" data-claude-w="{c_w}" '
             f'data-has-5h="{"1" if acc_has_5h else "0"}" data-claude-disabled="{"1" if is_c_disabled else "0"}" '
+            f'data-refreshed-ts="{refreshed_ts}" data-stale="{"1" if is_stale else "0"}" '
+            f'data-optimistic="{"1" if is_optimistic else "0"}" data-estimated="{"1" if is_estimated else "0"}" '
+            f'data-source="{last_source}" data-scope-missing="{"1" if scope_missing else "0"}" '
             f'data-display-name="{short_name}">'
             f'<td class="col-check"><input type="checkbox" class="row-cb" value="{email}" aria-label="选择账号"></td>'
             f'<td class="col-num"><span class="row-num">{idx}</span></td>'
             f'<td class="col-tier">{tier_badge_html}</td>'
             f'<td class="col-email"><div class="acct-cell">'
             f'<span class="drag-grip" title="拖拽排序">⠿</span>'
-            f'<span class="acct-name" data-short-name="{short_name}">{short_name}</span>{region_flag_html}'
+            f'<span class="acct-name" data-short-name="{short_name}" title="{sync_tip}">{short_name}</span>{region_flag_html}'
             f'<span class="row-quick-actions">'
+            f'<button type="button" class="qact-btn qact-refresh" data-act="refresh" title="刷新此账号">↻</button>'
             f'<button type="button" class="qact-btn" data-act="pin" title="置顶">↑</button>'
             f'<button type="button" class="qact-btn" data-act="copy" title="复制邮箱">⧉</button>'
             f'</span></div></td>'
@@ -4514,7 +4740,6 @@ def render_dashboard_html() -> str:
     <style>{css_text}</style>
 </head>
 <body data-hub-version="{__version__}">
-    <div id="loading-bar"></div>
     <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
     <div class="app-container">
@@ -4532,7 +4757,7 @@ def render_dashboard_html() -> str:
                 <button type="button" id="btn-add-account" class="btn-hdr btn-hdr-primary" onclick="openImportModal()" title="添加或导入账号">+ 添加</button>
                 <button type="button" id="btn-refresh-all" class="btn-hdr" onclick="triggerFullRefresh(this)" title="手动刷新全池配额 (快捷键: R)">
                     <svg class="icon-refresh" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
-                    <span class="btn-lbl" data-i18n="refresh">刷新</span>
+                    <span class="btn-lbl" id="btn-refresh-lbl" data-i18n="refresh">刷新</span>
                 </button>
                 <button type="button" id="btn-mask-toggle" class="btn-hdr" onclick="toggleMask()" title="切换账号打码脱敏 (快捷键: M)">
                     <span class="btn-lbl" data-i18n="mask">打码</span>
@@ -4545,6 +4770,7 @@ def render_dashboard_html() -> str:
                 </button>
                 {rot_btn_html}
             </div>
+            <div id="loading-bar" class="loading-bar"><div id="loading-bar-fill" class="loading-bar-fill"></div></div>
         </header>
 
         <div id="offline-banner" class="offline-banner" hidden>
@@ -4740,12 +4966,13 @@ def render_dashboard_html() -> str:
                     <input type="checkbox" id="cfg-background-usage">
                 </div>
                 <div class="cfg-row">
-                    <label for="cfg-refresh-sec">界面同步频率</label>
-                    <select id="cfg-refresh-sec" class="flt-select">
-                        <option value="3">3 秒</option>
-                        <option value="5" selected>5 秒</option>
-                        <option value="10">10 秒</option>
-                        <option value="0">手动刷新</option>
+                    <label for="cfg-auto-refresh-sec">陈旧自动保鲜</label>
+                    <select id="cfg-auto-refresh-sec" class="flt-select">
+                        <option value="0">仅手动刷新</option>
+                        <option value="1800">每 30 分钟</option>
+                        <option value="3600">每 1 小时</option>
+                        <option value="7200" selected>每 2 小时 (推荐)</option>
+                        <option value="14400">每 4 小时</option>
                     </select>
                 </div>
                 <div class="cfg-row">
@@ -4836,7 +5063,7 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         try:
             msg = format % args
-            if "/api/table" not in msg and "/api/oauth/poll" not in msg:
+            if "/api/table" not in msg and "/api/oauth/poll" not in msg and "/api/refresh/status" not in msg:
                 logger.info(f"{self.client_address[0]} - {msg}")
         except Exception:
             pass
@@ -4845,6 +5072,10 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
+
+    def _send_no_cache_headers(self):
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.send_header("Pragma", "no-cache")
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -4884,6 +5115,7 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
             html = render_dashboard_html()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self._send_no_cache_headers()
             self.end_headers()
             self.wfile.write(html.encode("utf-8"))
         elif parsed.path == "/api/diag":
@@ -4901,14 +5133,24 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
             html = render_table_rows(include_oob=True)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self._send_no_cache_headers()
             self.end_headers()
             self.wfile.write(html.encode("utf-8"))
         elif parsed.path == "/api/status":
             data = ENGINE.load_accounts()
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self._send_no_cache_headers()
             self.end_headers()
             self.wfile.write(json.dumps(data).encode("utf-8"))
+        elif parsed.path == "/api/refresh/status":
+            st_obj = ENGINE.get_refresh_status()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self._send_no_cache_headers()
+            self.end_headers()
+            self.wfile.write(json.dumps(st_obj, ensure_ascii=False).encode("utf-8"))
+            return
         elif parsed.path == "/api/unblock/status":
             q_email = (urllib.parse.parse_qs(parsed.query).get("email", [""])[0] or "").strip()
             st_obj = ENGINE.get_unblock_status(q_email)
@@ -4923,6 +5165,7 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
             cfg["rotation_mode"] = rot_cfg.get("mode", "gemini")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self._send_no_cache_headers()
             self.end_headers()
             self.wfile.write(json.dumps(cfg).encode("utf-8"))
             return
@@ -5112,18 +5355,55 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             self.wfile.write(resp_bytes)
             return
 
-        elif parsed.path == "/api/refresh":
-            req_email = ""
+        elif parsed.path == "/api/refresh/start":
+            req_emails: List[str] = []
             try:
                 if post_data.strip().startswith("{"):
                     req_j = json.loads(post_data)
-                    req_email = str(req_j.get("email") or "").strip()
+                    if isinstance(req_j.get("emails"), list):
+                        req_emails = [str(x).strip() for x in req_j.get("emails") if str(x).strip()]
+                    elif req_j.get("email"):
+                        req_emails = [str(req_j.get("email")).strip()]
                 else:
-                    req_email = (params.get("email", [""])[0] or "").strip()
+                    em_val = (params.get("email", [""])[0] or "").strip()
+                    if em_val:
+                        req_emails = [em_val]
             except Exception:
                 pass
-            if req_email:
-                ENGINE.refresh_accounts_by_emails([req_email], probe_meta=True, ignore_validation_cooldown=True)
+            if not req_emails:
+                try:
+                    ENGINE.auto_ingest_system_account()
+                except Exception as e:
+                    logger.warning(f"刷新前嗅探活跃账号异常: {e}")
+            st_obj = ENGINE.start_refresh_job(
+                emails=req_emails or None,
+                ignore_validation_cooldown=True,
+                probe_meta=True,
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self._send_no_cache_headers()
+            self.end_headers()
+            self.wfile.write(json.dumps(st_obj, ensure_ascii=False).encode("utf-8"))
+            return
+
+        elif parsed.path == "/api/refresh":
+            req_emails_sync: List[str] = []
+            try:
+                if post_data.strip().startswith("{"):
+                    req_j = json.loads(post_data)
+                    if isinstance(req_j.get("emails"), list):
+                        req_emails_sync = [str(x).strip() for x in req_j.get("emails") if str(x).strip()]
+                    elif req_j.get("email"):
+                        req_emails_sync = [str(req_j.get("email")).strip()]
+                else:
+                    em_val = (params.get("email", [""])[0] or "").strip()
+                    if em_val:
+                        req_emails_sync = [em_val]
+            except Exception:
+                pass
+            if req_emails_sync:
+                ENGINE.refresh_accounts_by_emails(req_emails_sync, probe_meta=True, ignore_validation_cooldown=True)
             else:
                 try:
                     ENGINE.auto_ingest_system_account()
@@ -5135,10 +5415,12 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             html = render_table_rows(include_oob=True)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self._send_no_cache_headers()
             self.send_header("X-Refresh-Ok", str(summary.get("ok", "")))
             self.send_header("X-Refresh-Total", str(summary.get("total", "")))
             self.send_header("X-Refresh-Blocked", urllib.parse.quote(",".join(summary.get("blocked") or [])))
             self.send_header("X-Refresh-Recovered", urllib.parse.quote(",".join(summary.get("recovered") or [])))
+            self.send_header("X-Refresh-Global-Reset", "1" if summary.get("global_reset_detected") else "0")
             self.end_headers()
             self.wfile.write(html.encode("utf-8"))
 
@@ -5671,25 +5953,80 @@ def start_background_workers():
         finally:
             ENGINE._initial_quota_sync_done.set()
         last_full_refresh = time.time() if initial_sync_completed else 0.0
+        last_stale_sweep = 0.0
         while True:
             try:
                 time.sleep(15)
                 ENGINE.sync_from_local_language_server()
-                if not get_hub_settings().get("background_usage_polling", False):
-                    continue
+                cfg = get_hub_settings()
                 now_t = time.time()
-                if not initial_sync_completed:
-                    if wait_for_upstream_network_ready(timeout_sec=2.0, poll_interval=1.0):
-                        ok_cnt = ENGINE.refresh_all_quotas()
-                        total_cnt = len(ENGINE.load_accounts().get("accounts", {}))
-                        if ok_cnt > 0 or total_cnt == 0:
-                            initial_sync_completed = True
-                            last_full_refresh = now_t
-                elif now_t - last_full_refresh >= 180:
-                    last_full_refresh = now_t
-                    ENGINE.refresh_all_quotas()
+                bg_poll = bool(cfg.get("background_usage_polling", False))
+
+                if bg_poll:
+                    if not initial_sync_completed:
+                        if wait_for_upstream_network_ready(timeout_sec=2.0, poll_interval=1.0):
+                            ok_cnt = ENGINE.refresh_all_quotas()
+                            total_cnt = len(ENGINE.load_accounts().get("accounts", {}))
+                            if ok_cnt > 0 or total_cnt == 0:
+                                initial_sync_completed = True
+                                last_full_refresh = now_t
+                    elif now_t - last_full_refresh >= 180:
+                        last_full_refresh = now_t
+                        ENGINE.refresh_all_quotas()
+                    else:
+                        ENGINE.refresh_expired_reset_accounts()
                 else:
-                    ENGINE.refresh_expired_reset_accounts()
+                    # 静默保鲜模式：仅对已过期重置账号低频单点复核 (15m 退避, 单次最多 1 个)
+                    if cfg.get("auto_verify_expired", True) and not ENGINE.refreshing_now:
+                        now_ep = int(now_t)
+                        data_chk = ENGINE.load_accounts()
+                        for em_chk, acc_chk in (data_chk.get("accounts") or {}).items():
+                            if (
+                                not isinstance(acc_chk, dict)
+                                or acc_chk.get("disabled")
+                                or acc_chk.get("banned")
+                                or acc_chk.get("validation_blocked")
+                                or int(acc_chk.get("validation_cooldown_until") or 0) > now_ep
+                            ):
+                                continue
+                            if ENGINE._expired_probe_backoff.get(em_chk, 0.0) > now_t:
+                                continue
+                            last_ref = int(acc_chk.get("last_refreshed_ts") or 0)
+                            expired_unverified = False
+                            for bkt_k in ("gemini", "claude"):
+                                bkt_v = acc_chk.get(bkt_k)
+                                if not isinstance(bkt_v, dict):
+                                    continue
+                                for rk in ("reset_time_5h", "reset_time_weekly"):
+                                    rts = _parse_iso_to_epoch(str(bkt_v.get(rk) or ""))
+                                    if rts > 0 and rts <= (now_ep - 60) and last_ref < rts:
+                                        expired_unverified = True
+                                        break
+                                if expired_unverified:
+                                    break
+                            if expired_unverified:
+                                ENGINE._expired_probe_backoff[em_chk] = now_t + 900.0
+                                ENGINE.start_refresh_job(emails=[em_chk], ignore_validation_cooldown=False, probe_meta=True)
+                                break
+
+                    # 陈旧保鲜巡检 (独立键 quota_stale_refresh_sec，默认 7200s = 2h，硬底线 >= 1800s，两次自动巡检间隔 >= 600s)
+                    raw_stale_sec = int(cfg.get("quota_stale_refresh_sec", 7200) or 0)
+                    stale_sec = max(1800, raw_stale_sec) if raw_stale_sec > 0 else 0
+                    if stale_sec > 0 and not ENGINE.refreshing_now and (now_t - last_stale_sweep) >= 600.0:
+                        now_ep = int(now_t)
+                        data_stale = ENGINE.load_accounts()
+                        stale_emails = [
+                            em_s for em_s, acc_s in (data_stale.get("accounts") or {}).items()
+                            if isinstance(acc_s, dict)
+                            and not acc_s.get("disabled")
+                            and not acc_s.get("banned")
+                            and not acc_s.get("validation_blocked")
+                            and int(acc_s.get("validation_cooldown_until") or 0) <= now_ep
+                            and (now_ep - int(acc_s.get("last_refreshed_ts") or 0)) >= stale_sec
+                        ]
+                        if stale_emails:
+                            last_stale_sweep = now_t
+                            ENGINE.start_refresh_job(emails=stale_emails, ignore_validation_cooldown=False, probe_meta=True)
             except Exception as e:
                 logger.error(f"后台本地配额同步异常: {e}")
 

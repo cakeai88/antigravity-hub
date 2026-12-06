@@ -86,6 +86,15 @@ QString AccountModel::formatWallClock(qint64 epochSec) {
     return dt.toString(QStringLiteral("MM-dd HH:mm"));
 }
 
+QString AccountModel::formatSyncAge(qint64 refreshedTs, qint64 nowEpoch) {
+    if (refreshedTs <= 0) return QObject::tr("Never synced");
+    const qint64 diff = qMax<qint64>(0, nowEpoch - refreshedTs);
+    if (diff < 60) return QObject::tr("Synced just now");
+    if (diff < 3600) return QObject::tr("Synced %1m ago").arg(diff / 60);
+    if (diff < 86400) return QObject::tr("Synced %1h ago").arg(diff / 3600);
+    return QObject::tr("Synced %1d ago").arg(diff / 86400);
+}
+
 static QString format5hCountdown(qint64 targetEpoch, qint64 nowEpoch, double quota5h) {
     if (targetEpoch > nowEpoch && targetEpoch <= nowEpoch + 18060) {
         return AccountModel::formatCountdown(targetEpoch, nowEpoch);
@@ -214,6 +223,7 @@ void AccountModel::loadFromDisk() {
     const QJsonObject accountsObj = root.value(QStringLiteral("accounts")).toObject();
 
     const qint64 nowEpoch = QDateTime::currentSecsSinceEpoch();
+    qint64 maxPoolTs = root.value(QStringLiteral("last_pool_sync_ts")).toVariant().toLongLong();
     QList<AccountItem> newItems;
     newItems.reserve(accountsObj.size());
 
@@ -223,6 +233,14 @@ void AccountModel::loadFromDisk() {
 
         item.email = a.value(QStringLiteral("email")).toString(it.key());
         item.id = a.value(QStringLiteral("id")).toString();
+        item.lastRefreshedTs = a.value(QStringLiteral("last_refreshed_ts")).toVariant().toLongLong();
+        if (item.lastRefreshedTs > maxPoolTs) {
+            maxPoolTs = item.lastRefreshedTs;
+        }
+        item.lastQuotaSource = a.value(QStringLiteral("last_quota_source")).toString();
+        item.quotaOptimistic = a.value(QStringLiteral("quota_optimistic")).toBool(false);
+        item.weeklyEstimated = a.value(QStringLiteral("weekly_estimated")).toBool(false);
+        item.aicodeScopeMissing = a.value(QStringLiteral("aicode_scope_missing")).toBool(false);
         item.isBlocked = a.value(QStringLiteral("validation_blocked")).toBool(false);
         item.validationUrl = a.value(QStringLiteral("validation_url")).toString();
         item.regionRestricted = a.value(QStringLiteral("region_restricted")).toBool(false);
@@ -421,6 +439,7 @@ void AccountModel::loadFromDisk() {
         if (item.gemini38QuotaW < 0.01 && item.gemini38ResetWTs > 0 && item.gemini38ResetWTs <= nowEpoch - 60) {
             item.gemini38QuotaW = 1.0;
             item.gemini38ResetWTs = 0;
+            item.quotaOptimistic = true;
         }
         item.gemini38ResetW = formatCountdown(item.gemini38ResetWTs, nowEpoch);
 
@@ -441,6 +460,7 @@ void AccountModel::loadFromDisk() {
                 if (item.gemini38Quota5h < 0.01 && item.gemini38Reset5hTs > 0 && item.gemini38Reset5hTs <= nowEpoch - 60) {
                     item.gemini38Quota5h = 1.0;
                     item.gemini38Reset5hTs = 0;
+                    item.quotaOptimistic = true;
                 }
                 item.gemini38Reset5h = format5hCountdown(item.gemini38Reset5hTs, nowEpoch, item.gemini38Quota5h);
             }
@@ -578,9 +598,14 @@ void AccountModel::loadFromDisk() {
     beginResetModel();
     m_accounts = std::move(newItems);
     m_activeEmail = activeEmail;
+    const bool syncTsChanged = (m_lastPoolSyncTs != maxPoolTs);
+    m_lastPoolSyncTs = maxPoolTs;
     endResetModel();
 
     emit activeEmailChanged(m_activeEmail);
+    if (syncTsChanged) {
+        emit lastPoolSyncTsChanged();
+    }
     emit countChanged();
 }
 
@@ -649,6 +674,7 @@ void AccountModel::onSecondTick() {
                 acc.gemini38Reset5hTs > 0 && acc.gemini38Reset5hTs <= nowEpoch - 60) {
                 acc.gemini38Quota5h = 1.0;
                 acc.gemini38Reset5hTs = 0;
+                acc.quotaOptimistic = true;
                 anyChanged = true;
             }
             const QString g38R5 = (acc.gemini38QuotaW < 0.01)
@@ -660,6 +686,7 @@ void AccountModel::onSecondTick() {
         if (acc.gemini38QuotaW < 0.01 && acc.gemini38ResetWTs > 0 && acc.gemini38ResetWTs <= nowEpoch - 60) {
             acc.gemini38QuotaW = 1.0;
             acc.gemini38ResetWTs = 0;
+            acc.quotaOptimistic = true;
             anyChanged = true;
         }
         const QString g38RW = formatCountdown(acc.gemini38ResetWTs, nowEpoch);
@@ -670,6 +697,7 @@ void AccountModel::onSecondTick() {
                 acc.claudeReset5hTs > 0 && acc.claudeReset5hTs <= nowEpoch - 60) {
                 acc.claudeQuota5h = 1.0;
                 acc.claudeReset5hTs = 0;
+                acc.quotaOptimistic = true;
                 anyChanged = true;
             }
             const QString cR5 = (acc.claudeQuotaW < 0.01)
@@ -682,6 +710,7 @@ void AccountModel::onSecondTick() {
             if (acc.claudeQuotaW < 0.01 && acc.claudeResetWTs > 0 && acc.claudeResetWTs <= nowEpoch - 60) {
                 acc.claudeQuotaW = 1.0;
                 acc.claudeResetWTs = 0;
+                acc.quotaOptimistic = true;
                 anyChanged = true;
             }
             const QString cRW = formatCountdown(acc.claudeResetWTs, nowEpoch);
@@ -689,13 +718,15 @@ void AccountModel::onSecondTick() {
         }
     }
 
-    if (anyChanged && !m_accounts.isEmpty()) {
+    const bool syncAgeTick = (nowEpoch % 15 == 0);
+    if ((anyChanged || syncAgeTick) && !m_accounts.isEmpty()) {
         emit dataChanged(index(0), index(m_accounts.size() - 1), {
             ManualLockRemainingRole, ManualLockRemainingStrRole,
             Gemini4ResetRole, Gemini38Quota5hRole, Gemini38Reset5hRole, Gemini38Reset5hSoonRole,
             Gemini38QuotaWRole, Gemini38ResetWRole, Gemini38ResetWSoonRole,
             ClaudeQuota5hRole, ClaudeReset5hRole, ClaudeReset5hSoonRole,
-            ClaudeQuotaWRole, ClaudeResetWRole, ClaudeResetWSoonRole
+            ClaudeQuotaWRole, ClaudeResetWRole, ClaudeResetWSoonRole,
+            QuotaOptimisticRole, QuotaStaleRole, LastSyncAgeStrRole
         });
     }
 }
@@ -915,6 +946,22 @@ QVariant AccountModel::data(const QModelIndex &index, int role) const {
         return item.isUltra;
     case ClaudeDisabledRole:
         return item.claudeDisabled;
+    case LastRefreshedTsRole:
+        return item.lastRefreshedTs;
+    case LastQuotaSourceRole:
+        return item.lastQuotaSource;
+    case QuotaStaleRole: {
+        const qint64 nowEp = QDateTime::currentSecsSinceEpoch();
+        return item.lastRefreshedTs <= 0 || (nowEp - item.lastRefreshedTs) >= 1800;
+    }
+    case QuotaOptimisticRole:
+        return item.quotaOptimistic;
+    case WeeklyEstimatedRole:
+        return item.weeklyEstimated;
+    case AicodeScopeMissingRole:
+        return item.aicodeScopeMissing;
+    case LastSyncAgeStrRole:
+        return formatSyncAge(item.lastRefreshedTs, QDateTime::currentSecsSinceEpoch());
     case IdRole:
         return item.id;
     default:
@@ -973,6 +1020,13 @@ QHash<int, QByteArray> AccountModel::roleNames() const {
     roles[HasNeonRole] = "hasNeon";
     roles[IsUltraRole] = "isUltra";
     roles[ClaudeDisabledRole] = "claudeDisabled";
+    roles[LastRefreshedTsRole] = "lastRefreshedTs";
+    roles[LastQuotaSourceRole] = "lastQuotaSource";
+    roles[QuotaStaleRole] = "quotaStale";
+    roles[QuotaOptimisticRole] = "quotaOptimistic";
+    roles[WeeklyEstimatedRole] = "weeklyEstimated";
+    roles[AicodeScopeMissingRole] = "aicodeScopeMissing";
+    roles[LastSyncAgeStrRole] = "lastSyncAgeStr";
     roles[IdRole] = "id";
     return roles;
 }
@@ -1017,6 +1071,14 @@ QVariantMap AccountModel::getAccount(int row) const {
     map[QStringLiteral("has5h")] = item.has5h;
     map[QStringLiteral("isUltra")] = item.isUltra;
     map[QStringLiteral("claudeDisabled")] = item.claudeDisabled;
+    map[QStringLiteral("lastRefreshedTs")] = item.lastRefreshedTs;
+    map[QStringLiteral("lastQuotaSource")] = item.lastQuotaSource;
+    const qint64 nowEp = QDateTime::currentSecsSinceEpoch();
+    map[QStringLiteral("quotaStale")] = (item.lastRefreshedTs <= 0 || (nowEp - item.lastRefreshedTs) >= 1800);
+    map[QStringLiteral("quotaOptimistic")] = item.quotaOptimistic;
+    map[QStringLiteral("weeklyEstimated")] = item.weeklyEstimated;
+    map[QStringLiteral("aicodeScopeMissing")] = item.aicodeScopeMissing;
+    map[QStringLiteral("lastSyncAgeStr")] = formatSyncAge(item.lastRefreshedTs, nowEp);
     return map;
 }
 

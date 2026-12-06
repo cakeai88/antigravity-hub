@@ -430,20 +430,27 @@ class AntigravityPhysicalManager:
                         b_id = bucket.get("bucketId", "")
                         rem = bucket.get("remainingFraction")
                         reset = bucket.get("resetTime")
-                        if b_id:
-                            if b_id not in quotas:
-                                quotas[b_id] = float(rem) if rem is not None else 0.0
-                            if reset and b_id not in resets:
-                                resets[b_id] = str(reset)
-                            if is_g4_grp or "gemini-4" in b_id.lower() or "gemini4" in b_id.lower():
-                                if "gemini4-weekly" not in quotas:
-                                    quotas["gemini4-weekly"] = float(rem) if rem is not None else 0.0
-                                if reset and "gemini4-weekly" not in resets:
-                                    resets["gemini4-weekly"] = str(reset)
+                        if not b_id:
+                            continue
+                        if rem is not None:
+                            val = float(rem)
+                        elif reset:
+                            val = 0.0
+                        else:
+                            continue
+                        if b_id not in quotas:
+                            quotas[b_id] = val
+                        if reset and b_id not in resets:
+                            resets[b_id] = str(reset)
+                        if is_g4_grp or "gemini-4" in b_id.lower() or "gemini4" in b_id.lower():
+                            if "gemini4-weekly" not in quotas:
+                                quotas["gemini4-weekly"] = val
+                            if reset and "gemini4-weekly" not in resets:
+                                resets["gemini4-weekly"] = str(reset)
 
             _parse_groups(data.get("groups", []))
 
-            if "gemini-weekly" not in quotas and "gemini-5h" not in quotas:
+            if "gemini-weekly" not in quotas or "gemini-5h" not in quotas:
                 try:
                     ai_req = urllib.request.Request(
                         AICODE_QUOTA_SUMMARY_ENDPOINT,
@@ -456,10 +463,11 @@ class AntigravityPhysicalManager:
                     with urllib.request.urlopen(ai_req, timeout=8, context=ctx) as ai_resp:
                         ai_data = json.loads(_safe_decode_resp(ai_resp.read()))
                     ai_groups = (
-                        ai_data.get("summary", {}).get("response", {}).get("groups", [])
-                        if isinstance(ai_data, dict)
-                        else []
-                    )
+                        ai_data.get("summary", {}).get("response", {}).get("groups")
+                        or ai_data.get("response", {}).get("groups")
+                        or ai_data.get("groups")
+                        or []
+                    ) if isinstance(ai_data, dict) else []
                     _parse_groups(ai_groups)
                 except Exception:
                     pass
@@ -936,11 +944,19 @@ class AntigravityPhysicalManager:
                         has_46 = True
                 if ("gemini-4" in m_id_low or "hydrogen" in m_id_low or "argon" in m_id_low) and "disabled" not in m_id_low:
                     qi = m_obj.get("quotaInfo", {})
-                    if qi and qi.get("remainingFraction") is not None:
-                        g4_info = {
-                            "quota_weekly": float(qi["remainingFraction"]),
-                            "reset_time_weekly": str(qi.get("resetTime", ""))
-                        }
+                    if qi:
+                        rem_f = qi.get("remainingFraction")
+                        rst_s = str(qi.get("resetTime") or "")
+                        if rem_f is not None:
+                            g4_info = {
+                                "quota_weekly": float(rem_f),
+                                "reset_time_weekly": rst_s
+                            }
+                        elif rst_s:
+                            g4_info = {
+                                "quota_weekly": 0.0,
+                                "reset_time_weekly": rst_s
+                            }
 
             ver = "5.5" if has_55 else "4.6"
             if ver == "5.5" and not g4_info:

@@ -444,19 +444,40 @@ Item {
         return mo + "-" + dd + " " + hh + ":" + mm;
     }
 
-    function buildQuotaTooltip(label, rawVal, quotaW, is5h, resetTs) {
-        if (is5h && quotaW < 0.01) return label + ": " + qsTr("Depleted");
-        var epoch = (resetTs && resetTs > 0) ? resetTs : 0;
-        if (epoch <= 0) {
-            var sec = parseCountdownSeconds(rawVal);
-            if (sec > 0) {
-                epoch = Math.floor(Date.now() / 1000) + sec;
+    function formatSyncAgeText(ts, syncAgeStr) {
+        if (syncAgeStr && String(syncAgeStr).length > 0) return String(syncAgeStr);
+        if (!ts || ts <= 0) return qsTr("Never synced");
+        var diff = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+        if (diff < 60) return qsTr("Synced just now");
+        if (diff < 3600) return qsTr("Synced %1m ago").arg(Math.floor(diff / 60));
+        return qsTr("Synced %1h ago").arg(Math.floor(diff / 3600));
+    }
+
+    function buildQuotaTooltip(label, rawVal, quotaW, is5h, resetTs, syncAgeStr, isOptimistic, scopeMissing) {
+        var base = "";
+        if (is5h && quotaW < 0.01) {
+            base = label + ": " + qsTr("Depleted");
+        } else if (!is5h && isOptimistic) {
+            base = label + ": " + qsTr("Pending");
+        } else {
+            var epoch = (resetTs && resetTs > 0) ? resetTs : 0;
+            if (epoch <= 0) {
+                var sec = parseCountdownSeconds(rawVal);
+                if (sec > 0) {
+                    epoch = Math.floor(Date.now() / 1000) + sec;
+                }
+            }
+            if (epoch > 0) {
+                base = label + ": " + qsTr("Resets %1").arg(formatWallClockFromEpoch(epoch));
             }
         }
-        if (epoch > 0) {
-            return label + ": " + qsTr("Resets %1").arg(formatWallClockFromEpoch(epoch));
+        if (syncAgeStr && String(syncAgeStr).length > 0) {
+            base = (base ? base + " · " : "") + qsTr("Last sync: %1").arg(syncAgeStr);
         }
-        return "";
+        if (scopeMissing) {
+            base = (base ? base + " · " : "") + qsTr("Re-login unlocks exact cloud weekly quota");
+        }
+        return base;
     }
 
     ColumnLayout {
@@ -1225,6 +1246,7 @@ Item {
                         readonly property bool isManualLockedRow: (model.isActive || false) && ((model.manualLockRemaining || 0) > 0)
                         readonly property bool isKeyboardCurrent: listView.currentIndex === index
                         readonly property bool isUltraRow: Boolean(model.isUltra)
+                        readonly property bool isRowRefreshing: Boolean(backend && backend.isRefreshing && backend.refreshingEmail === model.email)
 
                         readonly property bool isRowHovered: rowMouse.containsMouse ||
                             tierBadgeMouse.containsMouse ||
@@ -1233,6 +1255,7 @@ Item {
                             regionFlagMouse.containsMouse ||
                             pinTopMouse.containsMouse ||
                             copyQuickMouse.containsMouse ||
+                            refreshQuickMouse.containsMouse ||
                             rowCheckBox.hovered ||
                             btnSwitchMouse.containsMouse ||
                             btnRegionUnlockMouse.containsMouse ||
@@ -1334,19 +1357,21 @@ Item {
                                      accountListView.dragFromIndex !== index
                         }
 
-                        // 左侧 3px 语义指示竖条
+                        // 左侧 3px 语义指示竖条 (单行刷新时切为墨绿高亮)
                         Rectangle {
                             anchors.left: parent.left
                             anchors.top: parent.top
                             anchors.bottom: parent.bottom
                             width: 3
                             radius: 0
-                            visible: isRowActive || isUltraRow || isRowBlocked || isRowRegionRestricted
-                            color: isRowActive ?
-                                   ((theme && theme.mode === "light") ? "#1B4D3E" : "#4E947A") :
-                                   ((isRowBlocked || isRowRegionRestricted) ?
-                                       ((theme && theme.dangerText) ? theme.dangerText : "#F87171") :
-                                       ((theme && theme.mode === "light") ? "#D97706" : "#F59E0B"))
+                            visible: isRowActive || isUltraRow || isRowBlocked || isRowRegionRestricted || rowDelegate.isRowRefreshing
+                            color: rowDelegate.isRowRefreshing ?
+                                   ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1") :
+                                   (isRowActive ?
+                                       ((theme && theme.mode === "light") ? "#1B4D3E" : "#4E947A") :
+                                       ((isRowBlocked || isRowRegionRestricted) ?
+                                           ((theme && theme.dangerText) ? theme.dangerText : "#F87171") :
+                                           ((theme && theme.mode === "light") ? "#D97706" : "#F59E0B")))
                             z: 4
                         }
 
@@ -1667,11 +1692,20 @@ Item {
                                             return (theme && theme.text1) ? theme.text1 : "#ECF2EE";
                                         }
 
-                                        ToolTip.visible: nameMouse.containsMouse && !pinTopMouse.containsMouse && !copyQuickMouse.containsMouse && !dragMouse.containsMouse && !regionFlagMouse.containsMouse
+                                        ToolTip.visible: nameMouse.containsMouse && !pinTopMouse.containsMouse && !copyQuickMouse.containsMouse && !refreshQuickMouse.containsMouse && !dragMouse.containsMouse && !regionFlagMouse.containsMouse
                                         ToolTip.delay: 450
-                                        ToolTip.text: (accountListView.isPrivacyMasked ?
-                                                       (model.maskedDisplayName || model.displayUsername || "") :
-                                                       (model.email || "")) + " (" + qsTr("Click to copy") + ")"
+                                        ToolTip.text: {
+                                            var baseName = accountListView.isPrivacyMasked ?
+                                                (model.maskedDisplayName || model.displayUsername || "") :
+                                                (model.email || "");
+                                            var syncAge = accountListView.formatSyncAgeText(model.lastRefreshedTs || 0, model.lastSyncAgeStr || "");
+                                            var srcTag = (model.lastQuotaSource && String(model.lastQuotaSource).length > 0) ? (" · " + model.lastQuotaSource) : "";
+                                            var tip = baseName + " (" + qsTr("Click to copy") + ") · " + qsTr("Last sync: %1").arg(syncAge) + srcTag;
+                                            if (model.aicodeScopeMissing) {
+                                                tip += " · " + qsTr("Re-login unlocks exact cloud weekly quota");
+                                            }
+                                            return tip;
+                                        }
                                     }
 
                                     Rectangle {
@@ -1741,7 +1775,7 @@ Item {
                                     anchors.bottom: parent.bottom
                                     anchors.bottomMargin: 1
                                     width: quickActionsRow.implicitWidth + 10
-                                    visible: (rowDelegate.isRowHovered || rowDelegate.justCopied) && accountListView.dragFromIndex === -1
+                                    visible: (rowDelegate.isRowHovered || rowDelegate.justCopied || rowDelegate.isRowRefreshing) && accountListView.dragFromIndex === -1
                                     z: 5
 
                                     Rectangle {
@@ -1762,10 +1796,65 @@ Item {
                                         spacing: 2
 
                                         Rectangle {
+                                            id: refreshQuickBtn
+                                            width: 14
+                                            height: 14
+                                            radius: 0
+                                            color: rowDelegate.isRowRefreshing ?
+                                                   Qt.alpha((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1", 0.18) :
+                                                   (refreshQuickMouse.containsMouse ?
+                                                       ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
+                                                       ((theme && theme.surface1) ? theme.surface1 : "#13221D"))
+                                            border.width: 1
+                                            border.color: (rowDelegate.isRowRefreshing || refreshQuickMouse.containsMouse) ?
+                                                          ((theme && theme.focusRing) ? theme.focusRing : "#8BCBB1") :
+                                                          ((theme && theme.controlBorder) ? theme.controlBorder : "#38ECF2EE")
+
+                                            Text {
+                                                id: refreshQuickText
+                                                anchors.centerIn: parent
+                                                text: "↻"
+                                                font.family: theme.monoFont
+                                                font.pixelSize: 10
+                                                font.weight: Font.Bold
+                                                renderType: Text.NativeRendering
+                                                color: (rowDelegate.isRowRefreshing || refreshQuickMouse.containsMouse) ?
+                                                       ((theme && theme.accentText) ? theme.accentText : "#8BCBB1") :
+                                                       ((theme && theme.text2) ? theme.text2 : "#DCE7E1")
+
+                                                RotationAnimation on rotation {
+                                                    running: rowDelegate.isRowRefreshing
+                                                    from: 0
+                                                    to: 360
+                                                    duration: 800
+                                                    loops: Animation.Infinite
+                                                    onStopped: rotation = 0
+                                                }
+                                            }
+
+                                            MouseArea {
+                                                id: refreshQuickMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: rowDelegate.isRowRefreshing ? Qt.BusyCursor : Qt.PointingHandCursor
+                                                ToolTip.visible: containsMouse
+                                                ToolTip.delay: 450
+                                                ToolTip.text: qsTr("Refresh Account")
+                                                onClicked: {
+                                                    if (backend && typeof backend.refreshAccount === "function") {
+                                                        backend.refreshAccount(model.email);
+                                                    } else if (backend && typeof backend.refreshQuota === "function") {
+                                                        backend.refreshQuota(true);
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        Rectangle {
                                             id: pinTopBtn
                                             visible: !model.isActive && index > 0
-                                            width: 15
-                                            height: 15
+                                            width: 14
+                                            height: 14
                                             radius: 0
                                             color: pinTopMouse.containsMouse ?
                                                    ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
@@ -1802,8 +1891,8 @@ Item {
 
                                         Rectangle {
                                             id: copyQuickBtn
-                                            width: 15
-                                            height: 15
+                                            width: 14
+                                            height: 14
                                             radius: 0
                                             color: rowDelegate.justCopied ?
                                                    Qt.alpha((theme && theme.goodText) ? theme.goodText : "#8BCBB1", 0.20) :
@@ -1873,6 +1962,7 @@ Item {
                                     anchors.leftMargin: 3
                                     anchors.rightMargin: 3
                                     spacing: 2
+                                    opacity: Boolean(model.quotaStale) ? 0.72 : 1.0
 
                                     // 上轨: 5H 滑动窗口
                                     RowLayout {
@@ -1969,7 +2059,16 @@ Item {
                                                 anchors.fill: parent
                                                 hoverEnabled: true
                                                 acceptedButtons: Qt.NoButton
-                                                property string tip: accountListView.buildQuotaTooltip("Gemini 5H", model.gemini38Reset5h, model.gemini38QuotaW, true, model.gemini38Reset5hTs || 0)
+                                                property string tip: accountListView.buildQuotaTooltip(
+                                                    "Gemini 5H",
+                                                    model.gemini38Reset5h,
+                                                    model.gemini38QuotaW,
+                                                    true,
+                                                    model.gemini38Reset5hTs || 0,
+                                                    accountListView.formatSyncAgeText(model.lastRefreshedTs || 0, model.lastSyncAgeStr || ""),
+                                                    false,
+                                                    Boolean(model.aicodeScopeMissing)
+                                                )
                                                 ToolTip.visible: containsMouse && tip !== ""
                                                 ToolTip.delay: 350
                                                 ToolTip.text: tip
@@ -2046,27 +2145,39 @@ Item {
                                         }
 
                                         Text {
-                                            readonly property bool soon: accountListView.isImminentReset(model.gemini38ResetW, model.gemini38QuotaW, false, model.gemini38ResetWTs || 0)
+                                            readonly property bool isOptimistic: Boolean(model.quotaOptimistic)
+                                            readonly property bool soon: !isOptimistic && accountListView.isImminentReset(model.gemini38ResetW, model.gemini38QuotaW, false, model.gemini38ResetWTs || 0)
                                             Layout.preferredWidth: 50
                                             Layout.minimumWidth: 50
-                                            text: accountListView.formatCountdownText(model.gemini38ResetW, model.gemini38QuotaW, false)
+                                            text: isOptimistic ? qsTr("Pending") : accountListView.formatCountdownText(model.gemini38ResetW, model.gemini38QuotaW, false)
                                             font.family: theme.monoFont
                                             font.pixelSize: 10
-                                            font.weight: soon ? Font.Bold : Font.Medium
+                                            font.weight: (soon || isOptimistic) ? Font.Bold : Font.Medium
                                             renderType: Text.NativeRendering
                                             horizontalAlignment: Text.AlignRight
                                             wrapMode: Text.NoWrap
-                                            color: soon ?
-                                                   ((theme && theme.mode === "light") ? "#164A3B" : "#A3D6BF") :
-                                                   ((rowDelegate.isUltraRow && !rowDelegate.isRowActive) ?
-                                                       ((theme && theme.ultraSubText) ? theme.ultraSubText : ((theme && theme.mode === "light") ? "#57534E" : "#D6C7A9")) :
-                                                       ((theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#56615B" : "#A8BEB4")))
+                                            color: isOptimistic ?
+                                                   ((theme && theme.mode === "light") ? "#8F5E10" : "#DBBC7F") :
+                                                   (soon ?
+                                                       ((theme && theme.mode === "light") ? "#164A3B" : "#A3D6BF") :
+                                                       ((rowDelegate.isUltraRow && !rowDelegate.isRowActive) ?
+                                                           ((theme && theme.ultraSubText) ? theme.ultraSubText : ((theme && theme.mode === "light") ? "#57534E" : "#D6C7A9")) :
+                                                           ((theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#56615B" : "#A8BEB4"))))
 
                                             MouseArea {
                                                 anchors.fill: parent
                                                 hoverEnabled: true
                                                 acceptedButtons: Qt.NoButton
-                                                property string tip: accountListView.buildQuotaTooltip("Gemini W", model.gemini38ResetW, model.gemini38QuotaW, false, model.gemini38ResetWTs || 0)
+                                                property string tip: accountListView.buildQuotaTooltip(
+                                                    "Gemini W",
+                                                    model.gemini38ResetW,
+                                                    model.gemini38QuotaW,
+                                                    false,
+                                                    model.gemini38ResetWTs || 0,
+                                                    accountListView.formatSyncAgeText(model.lastRefreshedTs || 0, model.lastSyncAgeStr || ""),
+                                                    Boolean(model.quotaOptimistic),
+                                                    Boolean(model.aicodeScopeMissing)
+                                                )
                                                 ToolTip.visible: containsMouse && tip !== ""
                                                 ToolTip.delay: 350
                                                 ToolTip.text: tip
@@ -2115,6 +2226,7 @@ Item {
                                     anchors.leftMargin: 3
                                     anchors.rightMargin: 3
                                     spacing: 2
+                                    opacity: Boolean(model.quotaStale) ? 0.72 : 1.0
 
                                     // 上轨: 5H 滑动窗口
                                     RowLayout {
@@ -2211,7 +2323,16 @@ Item {
                                                 anchors.fill: parent
                                                 hoverEnabled: true
                                                 acceptedButtons: Qt.NoButton
-                                                property string tip: accountListView.buildQuotaTooltip("Claude 5H", model.claudeReset5h, model.claudeQuotaW, true, model.claudeReset5hTs || 0)
+                                                property string tip: accountListView.buildQuotaTooltip(
+                                                    "Claude 5H",
+                                                    model.claudeReset5h,
+                                                    model.claudeQuotaW,
+                                                    true,
+                                                    model.claudeReset5hTs || 0,
+                                                    accountListView.formatSyncAgeText(model.lastRefreshedTs || 0, model.lastSyncAgeStr || ""),
+                                                    false,
+                                                    Boolean(model.aicodeScopeMissing)
+                                                )
                                                 ToolTip.visible: containsMouse && tip !== ""
                                                 ToolTip.delay: 350
                                                 ToolTip.text: tip
@@ -2288,27 +2409,39 @@ Item {
                                         }
 
                                         Text {
-                                            readonly property bool soon: accountListView.isImminentReset(model.claudeResetW, model.claudeQuotaW, false, model.claudeResetWTs || 0)
+                                            readonly property bool isOptimistic: Boolean(model.quotaOptimistic)
+                                            readonly property bool soon: !isOptimistic && accountListView.isImminentReset(model.claudeResetW, model.claudeQuotaW, false, model.claudeResetWTs || 0)
                                             Layout.preferredWidth: 50
                                             Layout.minimumWidth: 50
-                                            text: accountListView.formatCountdownText(model.claudeResetW, model.claudeQuotaW, false)
+                                            text: isOptimistic ? qsTr("Pending") : accountListView.formatCountdownText(model.claudeResetW, model.claudeQuotaW, false)
                                             font.family: theme.monoFont
                                             font.pixelSize: 10
-                                            font.weight: soon ? Font.Bold : Font.Medium
+                                            font.weight: (soon || isOptimistic) ? Font.Bold : Font.Medium
                                             renderType: Text.NativeRendering
                                             horizontalAlignment: Text.AlignRight
                                             wrapMode: Text.NoWrap
-                                            color: soon ?
-                                                   ((theme && theme.mode === "light") ? "#164A3B" : "#A3D6BF") :
-                                                   ((rowDelegate.isUltraRow && !rowDelegate.isRowActive) ?
-                                                       ((theme && theme.ultraSubText) ? theme.ultraSubText : ((theme && theme.mode === "light") ? "#57534E" : "#D6C7A9")) :
-                                                       ((theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#56615B" : "#A8BEB4")))
+                                            color: isOptimistic ?
+                                                   ((theme && theme.mode === "light") ? "#8F5E10" : "#DBBC7F") :
+                                                   (soon ?
+                                                       ((theme && theme.mode === "light") ? "#164A3B" : "#A3D6BF") :
+                                                       ((rowDelegate.isUltraRow && !rowDelegate.isRowActive) ?
+                                                           ((theme && theme.ultraSubText) ? theme.ultraSubText : ((theme && theme.mode === "light") ? "#57534E" : "#D6C7A9")) :
+                                                           ((theme && theme.text3) ? theme.text3 : ((theme && theme.mode === "light") ? "#56615B" : "#A8BEB4"))))
 
                                             MouseArea {
                                                 anchors.fill: parent
                                                 hoverEnabled: true
                                                 acceptedButtons: Qt.NoButton
-                                                property string tip: accountListView.buildQuotaTooltip("Claude W", model.claudeResetW, model.claudeQuotaW, false, model.claudeResetWTs || 0)
+                                                property string tip: accountListView.buildQuotaTooltip(
+                                                    "Claude W",
+                                                    model.claudeResetW,
+                                                    model.claudeQuotaW,
+                                                    false,
+                                                    model.claudeResetWTs || 0,
+                                                    accountListView.formatSyncAgeText(model.lastRefreshedTs || 0, model.lastSyncAgeStr || ""),
+                                                    Boolean(model.quotaOptimistic),
+                                                    Boolean(model.aicodeScopeMissing)
+                                                )
                                                 ToolTip.visible: containsMouse && tip !== ""
                                                 ToolTip.delay: 350
                                                 ToolTip.text: tip
@@ -2746,7 +2879,18 @@ Item {
         }
 
         MenuItem {
-            text: qsTr("Refresh Quotas")
+            text: qsTr("Refresh Account")
+            onTriggered: {
+                if (backend && typeof backend.refreshAccount === "function") {
+                    backend.refreshAccount(rowContextMenu.targetEmail);
+                } else if (backend && typeof backend.refreshQuota === "function") {
+                    backend.refreshQuota(true);
+                }
+            }
+        }
+
+        MenuItem {
+            text: qsTr("Refresh All")
             onTriggered: {
                 if (backend && typeof backend.refreshQuota === "function") {
                     backend.refreshQuota(true);
