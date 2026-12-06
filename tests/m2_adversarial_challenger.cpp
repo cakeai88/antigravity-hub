@@ -69,15 +69,15 @@ void M2AdversarialChallenger::setupMockAccountsData(const QString &dataFilePath)
     // Normal account
     {
         QJsonObject a;
-        a["email"] = "cakeai88@gmail.com";
-        a["name"] = "cakeai88";
+        a["email"] = "demo_pro_a@gmail.com";
+        a["name"] = "demo_pro_a";
         a["tier"] = "PRO";
         a["pro"] = true;
         a["validation_blocked"] = false;
         QJsonObject gem; gem["quota_5h"] = 0.85; gem["quota_weekly"] = 0.72; gem["reset_time_5h"] = "2h 15m"; gem["reset_time_weekly"] = "4d 10h"; a["gemini"] = gem;
         QJsonObject cla; cla["quota_5h"] = 0.90; cla["quota_weekly"] = 0.65; cla["reset_time_5h"] = "3h 40m"; cla["reset_time_weekly"] = "3d 12h"; a["claude"] = cla;
         QJsonObject g4; g4["quota_weekly"] = 0.80; g4["reset_time_weekly"] = "5d 08h"; a["gemini4"] = g4;
-        accountsObj["cakeai88@gmail.com"] = a;
+        accountsObj["demo_pro_a@gmail.com"] = a;
     }
 
     // Extreme low quota: 0.001 (0.1%)
@@ -150,7 +150,7 @@ void M2AdversarialChallenger::setupMockAccountsData(const QString &dataFilePath)
     }
 
     QJsonObject root;
-    root["active_email"] = "cakeai88@gmail.com";
+    root["active_email"] = "demo_pro_a@gmail.com";
     root["accounts"] = accountsObj;
 
     QFile file(dataFilePath);
@@ -514,7 +514,7 @@ void M2AdversarialChallenger::testBatchActionBarComprehensive() {
     // 2. Verify selecting accounts
     QSignalSpy spySelection(listViewItem, SIGNAL(selectionChanged(int)));
 
-    QMetaObject::invokeMethod(listViewItem, "toggleSelectRow", Q_ARG(QVariant, QStringLiteral("cakeai88@gmail.com")));
+    QMetaObject::invokeMethod(listViewItem, "toggleSelectRow", Q_ARG(QVariant, QStringLiteral("demo_pro_a@gmail.com")));
     QCOMPARE(listViewItem->property("selectedCount").toInt(), 1);
     QCOMPARE(spySelection.count(), 1);
     QCOMPARE(spySelection.takeFirst().at(0).toInt(), 1);
@@ -535,14 +535,14 @@ void M2AdversarialChallenger::testBatchActionBarComprehensive() {
     QCOMPARE(listViewItem->property("selectedCount").toInt(), 0);
 
     // 5. Select 2 accounts and test method dispatches
-    QMetaObject::invokeMethod(listViewItem, "toggleSelectRow", Q_ARG(QVariant, QStringLiteral("cakeai88@gmail.com")));
+    QMetaObject::invokeMethod(listViewItem, "toggleSelectRow", Q_ARG(QVariant, QStringLiteral("demo_pro_a@gmail.com")));
     QMetaObject::invokeMethod(listViewItem, "toggleSelectRow", Q_ARG(QVariant, QStringLiteral("depleted@gmail.com")));
     QCOMPARE(listViewItem->property("selectedCount").toInt(), 2);
 
     // Verify batchWarmup dispatch
-    backend.batchWarmup(QStringList{QStringLiteral("cakeai88@gmail.com"), QStringLiteral("depleted@gmail.com")});
-    backend.exportSelectedAccounts(QStringList{QStringLiteral("cakeai88@gmail.com"), QStringLiteral("depleted@gmail.com")});
-    backend.deleteAccounts(QStringList{QStringLiteral("cakeai88@gmail.com"), QStringLiteral("depleted@gmail.com")});
+    backend.batchWarmup(QStringList{QStringLiteral("demo_pro_a@gmail.com"), QStringLiteral("depleted@gmail.com")});
+    backend.exportSelectedAccounts(QStringList{QStringLiteral("demo_pro_a@gmail.com"), QStringLiteral("depleted@gmail.com")});
+    backend.deleteAccounts(QStringList{QStringLiteral("demo_pro_a@gmail.com"), QStringLiteral("depleted@gmail.com")});
 
     // 6. Verify deleteConfirmDialog modal properties
     QObject *dlg = listViewItem->findChild<QObject*>(QStringLiteral("deleteConfirmDialog"));
@@ -613,13 +613,13 @@ void M2AdversarialChallenger::testAddAccountDialogOffscreenAndInvocations() {
     QVERIFY(spyBusy.count() >= 1);
 
     backend.startOAuthLogin();
-    backend.importAccounts(QStringLiteral("{\"cakeai88@gmail.com\": {}}"));
+    backend.importAccounts(QStringLiteral("{\"demo_pro_a@gmail.com\": {}}"));
 }
 
 void M2AdversarialChallenger::testUniversalZeroRadiusStaticAndRuntime() {
     qDebug() << "--> Executing Universal Zero-Radius Static Sweep & Runtime Audit...";
 
-    const QString qmlDir = QStringLiteral("/home/dunova/Projects/antigravity-hub/src");
+    const QString qmlDir = QDir::cleanPath(QCoreApplication::applicationDirPath() + QStringLiteral("/../../src"));
     const QStringList m2Files = {
         QStringLiteral("AccountListView.qml"),
         QStringLiteral("HeaderBar.qml"),
@@ -711,7 +711,7 @@ void M2AdversarialChallenger::testThemeZeroRadiusAndNoPolling() {
     QCOMPARE(theme.rounded(), false);
 
     // 3. Verify theme.h/cpp do not contain hyprctl timer polling
-    QFile themeCpp(QStringLiteral("/home/dunova/Projects/antigravity-hub/src/theme.cpp"));
+    QFile themeCpp(QDir::cleanPath(QCoreApplication::applicationDirPath() + QStringLiteral("/../../src/theme.cpp")));
     QVERIFY(themeCpp.open(QIODevice::ReadOnly | QIODevice::Text));
     const QString content = QString::fromUtf8(themeCpp.readAll());
     themeCpp.close();

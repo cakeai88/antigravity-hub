@@ -114,7 +114,7 @@ class V550QuotaRefreshTests(unittest.TestCase):
 
         # 1. Depletion unblock: old_w < 0.05 and model_meta gemini_rem >= 0.90 recovers weekly to 1.0 + weekly_estimated=True
         depleted_acc = {
-            "email": "aicake666@gmail.com",
+            "email": "demo_ultra_a@gmail.com",
             "tier": "PRO",
             "is_ultra": True,
             "has_5h": True,
@@ -141,7 +141,7 @@ class V550QuotaRefreshTests(unittest.TestCase):
                  "claude_rst": future_5h,
              }), \
              patch.object(eng, "_sync_antigravity_tools_cache", return_value=None):
-            ok = eng.refresh_single_account_quota("aicake666@gmail.com", depleted_acc, probe_meta=True)
+            ok = eng.refresh_single_account_quota("demo_ultra_a@gmail.com", depleted_acc, probe_meta=True)
         self.assertTrue(ok)
         self.assertGreaterEqual(depleted_acc["gemini"]["quota_weekly"], 0.99)
         expected_wk = dt.datetime.fromtimestamp(now_ts + 4 * 3600 + 586800, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

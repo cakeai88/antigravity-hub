@@ -428,10 +428,10 @@ void M2StressTests::stressTestMaskingEdgeCases() {
     // 5. Length 4 & standard handles
     QCOMPARE(AccountModel::computeMaskedName("user"), QString("u***er"));
     QCOMPARE(AccountModel::computeMaskedName("root"), QString("r***ot"));
-    QCOMPARE(AccountModel::computeMaskedName("cakeai66"), QString("c***66"));
-    QCOMPARE(AccountModel::computeMaskedName("cakeai66@gmail.com"), QString("c***66"));
-    QCOMPARE(AccountModel::computeMaskedName("novadu99"), QString("n***99"));
-    QCOMPARE(AccountModel::computeMaskedName("novadu99@gmail.com"), QString("n***99"));
+    QCOMPARE(AccountModel::computeMaskedName("demo_pro_b"), QString("c***66"));
+    QCOMPARE(AccountModel::computeMaskedName("demo_pro_b@gmail.com"), QString("c***66"));
+    QCOMPARE(AccountModel::computeMaskedName("demo_warn_a"), QString("n***99"));
+    QCOMPARE(AccountModel::computeMaskedName("demo_warn_a@gmail.com"), QString("n***99"));
 
     // 6. Complex emails: subdomains, multiple dots, plus tags
     QCOMPARE(AccountModel::computeMaskedName("first.last@company.com"), QString("f***st"));

@@ -19,11 +19,11 @@ class TestV545FalseZeroGuard(unittest.TestCase):
 
     def _write_accounts(self, tmpdir: str, g5: float, gw: float):
         doc = {
-            "active_email": "quantgo88@gmail.com",
-            "accounts_order": ["quantgo88@gmail.com", "novadu8@gmail.com"],
+            "active_email": "demo_ultra_b@gmail.com",
+            "accounts_order": ["demo_ultra_b@gmail.com", "demo_ultra_d@gmail.com"],
             "accounts": {
-                "quantgo88@gmail.com": {
-                    "email": "quantgo88@gmail.com",
+                "demo_ultra_b@gmail.com": {
+                    "email": "demo_ultra_b@gmail.com",
                     "tier": "PAID_PRO",
                     "is_ultra": True,
                     "paid_tier_id": "g1-ultra-tier",
@@ -33,8 +33,8 @@ class TestV545FalseZeroGuard(unittest.TestCase):
                     "gemini": {"quota_5h": g5, "quota_weekly": gw},
                     "claude": {"quota_5h": 1.0, "quota_weekly": 0.0},
                 },
-                "novadu8@gmail.com": {
-                    "email": "novadu8@gmail.com",
+                "demo_ultra_d@gmail.com": {
+                    "email": "demo_ultra_d@gmail.com",
                     "tier": "PAID_PRO",
                     "is_ultra": True,
                     "paid_tier_id": "g1-ultra-tier",
@@ -71,7 +71,7 @@ class TestV545FalseZeroGuard(unittest.TestCase):
                 self.assertFalse(rot.check_and_rotate_once())
                 mock_sw.assert_not_called()
                 self.assertTrue(rot.check_and_rotate_once())
-                mock_sw.assert_called_once_with("novadu8@gmail.com", force_hot_switch=True, inject_recovery=True)
+                mock_sw.assert_called_once_with("demo_ultra_d@gmail.com", force_hot_switch=True, inject_recovery=True)
 
     def test_gradual_burn_to_zero_switches_immediately(self):
         with tempfile.TemporaryDirectory() as td:
@@ -88,7 +88,7 @@ class TestV545FalseZeroGuard(unittest.TestCase):
                 self.assertFalse(rot.check_and_rotate_once())
                 self._write_accounts(td, 0.0, 0.0)
                 self.assertTrue(rot.check_and_rotate_once())
-                mock_sw.assert_called_once_with("novadu8@gmail.com", force_hot_switch=True, inject_recovery=True)
+                mock_sw.assert_called_once_with("demo_ultra_d@gmail.com", force_hot_switch=True, inject_recovery=True)
 
     def test_ls_sync_uses_cached_refresh_and_security_timeout_10s(self):
         srv = open("hub/server.py", encoding="utf-8").read()

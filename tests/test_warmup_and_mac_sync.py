@@ -891,7 +891,7 @@ class TestWarmupAndMacSync(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             with patch.object(HubEngine, "_ensure_storage", lambda self: None):
                 eng = HubEngine()
-            em = "dunova888@example.com"
+            em = "demo_user_c@example.com"
             acc = {
                 "id": "acc-d888",
                 "email": em,
@@ -1019,7 +1019,7 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertEqual(acc_p["gemini4"]["reset_time_weekly"], rst_wk)
 
         # Case B: 仅 HDY 账号 (claude-*-5-5-disabled) 不得把 disabled 模型放进 claude_models
-        em_hdy = "cakeai88@example.com"
+        em_hdy = "demo_pro_a@example.com"
         hub_hdy = {
             "active_email": em_hdy,
             "accounts": {

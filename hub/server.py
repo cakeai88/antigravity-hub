@@ -4,7 +4,7 @@ Antigravity Hub 独立控制台与高密看板服务器 (antigravity_hub_server.
 版本: v1.0.0 (20260920-v1.0.0-INDEPENDENT_HUB)
 
 【架构铁律】
-1. 绝对 100% 独立：持久化底表仅读写 08-IOTA挖矿/配置/hub/ 目录；
+1. 绝对 100% 独立：持久化底表仅读写 ~/.antigravity_hub/ 目录；
 2. 绝对零写入外部客户端：严禁对 ~/.antigravity_tools 回写一字节；
 3. 遵循 Neo-Brutalism + HTMX 规范：高密 Table-First，支持数十上百账号清晰展示；
 4. 核心功能闭环：物理切换、4h 随机平滑预热、Gemini 与 Claude 双配额并发定时刷新。

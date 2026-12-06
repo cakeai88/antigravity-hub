@@ -235,7 +235,7 @@ class TestTokenGuardian(unittest.TestCase):
 
     def test_sync_from_local_language_server_captures_argon_and_ignores_carbon(self):
         """测试：sync_from_local_language_server 成功采集 gemini-4-argon 配额且忽略 gemini-4-carbon-disabled"""
-        email = "duxilian88@example.com"
+        email = "demo_ultra_c@example.com"
         fake_hub = {
             "active_email": email,
             "accounts": {

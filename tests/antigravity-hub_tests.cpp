@@ -703,15 +703,15 @@ void AntigravityHubTests::accountModelJsonParsingAndRoles() {
     const QString accountsFile = tempDir.filePath("data/accounts_hub.json");
 
     // Construct mock payload containing:
-    // 1. ACTIVE healthy account (cakeai66@gmail.com)
-    // 2. WARNING account (novadu99@gmail.com)
+    // 1. ACTIVE healthy account (demo_pro_b@gmail.com)
+    // 2. WARNING account (demo_warn_a@gmail.com)
     // 3. EXHAUSTED & BLOCKED account (blocked@gmail.com) with weekly short-circuit
     QJsonObject accountsObj;
 
-    // Account 1: cakeai66
+    // Account 1: demo_pro_b
     QJsonObject a1;
-    a1["email"] = "cakeai66@gmail.com";
-    a1["name"] = "cakeai66";
+    a1["email"] = "demo_pro_b@gmail.com";
+    a1["name"] = "demo_pro_b";
     a1["tier"] = "PRO";
     a1["pro"] = true;
     a1["validation_blocked"] = false;
@@ -731,11 +731,11 @@ void AntigravityHubTests::accountModelJsonParsingAndRoles() {
     a1Gem4["quota_weekly"] = 0.85;
     a1Gem4["reset_time_weekly"] = "2026-11-14T02:17:23Z";
     a1["gemini4"] = a1Gem4;
-    accountsObj["cakeai66@gmail.com"] = a1;
+    accountsObj["demo_pro_b@gmail.com"] = a1;
 
-    // Account 2: novadu99
+    // Account 2: demo_warn_a
     QJsonObject a2;
-    a2["email"] = "novadu99@gmail.com";
+    a2["email"] = "demo_warn_a@gmail.com";
     a2["name"] = "Daniel lu";
     a2["tier"] = "PRO";
     a2["pro"] = true;
@@ -751,7 +751,7 @@ void AntigravityHubTests::accountModelJsonParsingAndRoles() {
     QJsonObject a2Gem4;
     a2Gem4["quota_weekly"] = 0.16;
     a2["gemini4"] = a2Gem4;
-    accountsObj["novadu99@gmail.com"] = a2;
+    accountsObj["demo_warn_a@gmail.com"] = a2;
 
     // Account 3: blocked & weekly exhausted
     QJsonObject a3;
@@ -783,7 +783,7 @@ void AntigravityHubTests::accountModelJsonParsingAndRoles() {
     accountsObj["super46@gmail.com"] = a4;
 
     QJsonObject rootDoc;
-    rootDoc["active_email"] = "cakeai66@gmail.com";
+    rootDoc["active_email"] = "demo_pro_b@gmail.com";
     rootDoc["accounts"] = accountsObj;
 
     QFile file(accountsFile);
@@ -794,15 +794,15 @@ void AntigravityHubTests::accountModelJsonParsingAndRoles() {
     // Instantiate AccountModel
     AccountModel model;
     QCOMPARE(model.rowCount(), 4);
-    QCOMPARE(model.activeEmail(), QString("cakeai66@gmail.com"));
+    QCOMPARE(model.activeEmail(), QString("demo_pro_b@gmail.com"));
 
-    // Find row index for cakeai66@gmail.com
-    int rowCake = model.findIndexByEmail("cakeai66@gmail.com");
+    // Find row index for demo_pro_b@gmail.com
+    int rowCake = model.findIndexByEmail("demo_pro_b@gmail.com");
     QVERIFY(rowCake >= 0);
     QModelIndex idxCake = model.index(rowCake, 0);
 
-    QCOMPARE(model.data(idxCake, AccountModel::EmailRole).toString(), QString("cakeai66@gmail.com"));
-    QCOMPARE(model.data(idxCake, AccountModel::ShortNameRole).toString(), QString("cakeai66"));
+    QCOMPARE(model.data(idxCake, AccountModel::EmailRole).toString(), QString("demo_pro_b@gmail.com"));
+    QCOMPARE(model.data(idxCake, AccountModel::ShortNameRole).toString(), QString("demo_pro_b"));
     QCOMPARE(model.data(idxCake, AccountModel::MaskedNameRole).toString(), QString("******"));
     QCOMPARE(model.data(idxCake, AccountModel::IsActiveRole).toBool(), true);
     QCOMPARE(model.data(idxCake, AccountModel::Gemini4QuotaRole).toDouble(), 0.85);
@@ -837,9 +837,9 @@ void AntigravityHubTests::accountModelMaskingAndStatus() {
     AccountModel model;
 
     // Verify strict 6-asterisk full privacy masking
-    QCOMPARE(model.maskName("cakeai66"), QString("******"));
-    QCOMPARE(model.maskName("novadu99"), QString("******"));
-    QCOMPARE(model.maskName("duxilian88@gmail.com"), QString("******"));
+    QCOMPARE(model.maskName("demo_pro_b"), QString("******"));
+    QCOMPARE(model.maskName("demo_warn_a"), QString("******"));
+    QCOMPARE(model.maskName("demo_ultra_c@gmail.com"), QString("******"));
     QCOMPARE(model.maskName("admin"), QString("******"));
     QCOMPARE(model.maskName("user"), QString("******"));
     QCOMPARE(model.maskName("bob"), QString("******"));
@@ -923,21 +923,21 @@ void AntigravityHubTests::accountFilterProxyModelFiltering() {
 
     // Item 1: Plentiful & Usable
     QJsonObject a1;
-    a1["email"] = "cakeai66@gmail.com";
-    a1["name"] = "cakeai66";
+    a1["email"] = "demo_pro_b@gmail.com";
+    a1["name"] = "demo_pro_b";
     a1["validation_blocked"] = false;
     QJsonObject a1Gem; a1Gem["quota_5h"] = 1.0; a1Gem["quota_weekly"] = 0.8; a1["gemini"] = a1Gem;
     QJsonObject a1Cla; a1Cla["quota_5h"] = 1.0; a1Cla["quota_weekly"] = 0.8; a1["claude"] = a1Cla;
-    accountsObj["cakeai66@gmail.com"] = a1;
+    accountsObj["demo_pro_b@gmail.com"] = a1;
 
     // Item 2: Warning (< 0.15) & Usable
     QJsonObject a2;
-    a2["email"] = "novadu99@gmail.com";
+    a2["email"] = "demo_warn_a@gmail.com";
     a2["name"] = "Daniel";
     a2["validation_blocked"] = false;
     QJsonObject a2Gem; a2Gem["quota_5h"] = 0.10; a2Gem["quota_weekly"] = 0.08; a2["gemini"] = a2Gem;
     QJsonObject a2Cla; a2Cla["quota_5h"] = 0.10; a2Cla["quota_weekly"] = 0.08; a2["claude"] = a2Cla;
-    accountsObj["novadu99@gmail.com"] = a2;
+    accountsObj["demo_warn_a@gmail.com"] = a2;
 
     // Item 3: Exhausted (<= 0.0001)
     QJsonObject a3;
@@ -949,7 +949,7 @@ void AntigravityHubTests::accountFilterProxyModelFiltering() {
     accountsObj["dead@gmail.com"] = a3;
 
     QJsonObject rootDoc;
-    rootDoc["active_email"] = "cakeai66@gmail.com";
+    rootDoc["active_email"] = "demo_pro_b@gmail.com";
     rootDoc["accounts"] = accountsObj;
 
     QFile file(accountsFile);
@@ -967,13 +967,13 @@ void AntigravityHubTests::accountFilterProxyModelFiltering() {
     QCOMPARE(proxy.rowCount(), 3);
 
     // 1. Text filter test
-    proxy.setFilterText("cake");
+    proxy.setFilterText("demo_pro");
     QCOMPARE(proxy.filteredCount(), 1);
     QCOMPARE(proxy.totalCount(), 3);
     QCOMPARE(proxy.rowCount(), 1);
 
     // Case-insensitive search
-    proxy.setFilterText("CAKE");
+    proxy.setFilterText("DEMO_PRO");
     QCOMPARE(proxy.filteredCount(), 1);
 
     // Non-matching text
@@ -987,15 +987,15 @@ void AntigravityHubTests::accountFilterProxyModelFiltering() {
 
     // 2. Status tab filter tests
     proxy.setStatusTab("usable");
-    // cakeai66 and novadu99 are usable; dead is exhausted
+    // demo_pro_b and demo_warn_a are usable; dead is exhausted
     QCOMPARE(proxy.filteredCount(), 2);
 
     proxy.setStatusTab("plentiful");
-    // only cakeai66 has weekly >= 0.50
+    // only demo_pro_b has weekly >= 0.50
     QCOMPARE(proxy.filteredCount(), 1);
 
     proxy.setStatusTab("warning");
-    // only novadu99 has weekly < 0.15
+    // only demo_warn_a has weekly < 0.15
     QCOMPARE(proxy.filteredCount(), 1);
 
     proxy.setStatusTab("exhausted");
@@ -1004,11 +1004,11 @@ void AntigravityHubTests::accountFilterProxyModelFiltering() {
 
     // 3. Combined Filter test
     proxy.setStatusTab("usable");
-    proxy.setFilterText("novadu");
+    proxy.setFilterText("demo_warn");
     QCOMPARE(proxy.filteredCount(), 1);
 
     proxy.setStatusTab("exhausted");
-    proxy.setFilterText("novadu");
+    proxy.setFilterText("demo_warn");
     QCOMPARE(proxy.filteredCount(), 0);
 
     // Reset filters
@@ -1210,10 +1210,10 @@ void AntigravityHubTests::backendControllerExtendedApiMethods() {
     QVERIFY(spyBusy.count() >= 1);
 
     backend.startOAuthLogin();
-    backend.batchWarmup(QStringList{QStringLiteral("cakeai88@gmail.com")});
-    backend.exportSelectedAccounts(QStringList{QStringLiteral("cakeai88@gmail.com")});
-    backend.deleteAccounts(QStringList{QStringLiteral("novadu99@gmail.com")});
-    backend.importAccounts(QStringLiteral("{\"cakeai88@gmail.com\": {}}"));
+    backend.batchWarmup(QStringList{QStringLiteral("demo_pro_a@gmail.com")});
+    backend.exportSelectedAccounts(QStringList{QStringLiteral("demo_pro_a@gmail.com")});
+    backend.deleteAccounts(QStringList{QStringLiteral("demo_warn_a@gmail.com")});
+    backend.importAccounts(QStringLiteral("{\"demo_pro_a@gmail.com\": {}}"));
 
     QCoreApplication::processEvents();
     QVERIFY(true);
@@ -1243,17 +1243,17 @@ void AntigravityHubTests::qmlComponentsInstantiationAndSmoke() {
         QFile::copy(realAccounts, accountsFile);
     } else {
         QJsonObject accountsObj;
-        QJsonObject a1; a1["email"] = "cakeai88@gmail.com"; a1["name"] = "cakeai88"; a1["validation_blocked"] = false;
+        QJsonObject a1; a1["email"] = "demo_pro_a@gmail.com"; a1["name"] = "demo_pro_a"; a1["validation_blocked"] = false;
         QJsonObject a1Gem; a1Gem["quota_5h"] = 0.85; a1Gem["quota_weekly"] = 0.72; a1["gemini"] = a1Gem;
         QJsonObject a1Cla; a1Cla["quota_5h"] = 0.90; a1Cla["quota_weekly"] = 0.65; a1["claude"] = a1Cla;
         QJsonObject a1G4; a1G4["quota_weekly"] = 0.80; a1["gemini4"] = a1G4;
-        accountsObj["cakeai88@gmail.com"] = a1;
+        accountsObj["demo_pro_a@gmail.com"] = a1;
 
-        QJsonObject a2; a2["email"] = "novadu99@gmail.com"; a2["name"] = "novadu99"; a2["validation_blocked"] = false;
+        QJsonObject a2; a2["email"] = "demo_warn_a@gmail.com"; a2["name"] = "demo_warn_a"; a2["validation_blocked"] = false;
         QJsonObject a2Gem; a2Gem["quota_5h"] = 0.12; a2Gem["quota_weekly"] = 0.08; a2["gemini"] = a2Gem;
         QJsonObject a2Cla; a2Cla["quota_5h"] = 0.14; a2Cla["quota_weekly"] = 0.06; a2["claude"] = a2Cla;
         QJsonObject a2G4; a2G4["quota_weekly"] = 0.10; a2["gemini4"] = a2G4;
-        accountsObj["novadu99@gmail.com"] = a2;
+        accountsObj["demo_warn_a@gmail.com"] = a2;
 
         QJsonObject a3; a3["email"] = "deadlock@gmail.com"; a3["name"] = "deadlock"; a3["validation_blocked"] = true;
         QJsonObject a3Gem; a3Gem["quota_5h"] = 0.0; a3Gem["quota_weekly"] = 0.0; a3["gemini"] = a3Gem;
@@ -1262,7 +1262,7 @@ void AntigravityHubTests::qmlComponentsInstantiationAndSmoke() {
         accountsObj["deadlock@gmail.com"] = a3;
 
         QJsonObject rootDoc;
-        rootDoc["active_email"] = "cakeai88@gmail.com";
+        rootDoc["active_email"] = "demo_pro_a@gmail.com";
         rootDoc["accounts"] = accountsObj;
         QFile f(accountsFile);
         if (f.open(QIODevice::WriteOnly)) {

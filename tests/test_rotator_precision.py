@@ -954,16 +954,16 @@ class TestRotatorPrecision(unittest.TestCase):
             {"rotation_strategy": "highest-quota", "gemini_threshold": 0.02, "background_usage_polling": False},
         )
         accounts = {
-            "dunova888@test.com": {
-                "email": "dunova888@test.com",
+            "demo_user_c@test.com": {
+                "email": "demo_user_c@test.com",
                 "tier": "STUDENT_PRO",
                 "has_5h": True,
                 "refresh_token": "rt_d888",
                 "gemini": {"quota_5h": 0.50, "quota_weekly": 0.495, "reset_time_weekly": rst_wk, "reset_time": rst_wk},
                 "claude": {"quota_5h": 1.0, "quota_weekly": 1.0, "reset_time_weekly": rst_wk},
             },
-            "cakeai88@test.com": {
-                "email": "cakeai88@test.com",
+            "demo_pro_a@test.com": {
+                "email": "demo_pro_a@test.com",
                 "tier": "PAID_PRO",
                 "has_5h": True,
                 "refresh_token": "rt_cake",
@@ -972,11 +972,11 @@ class TestRotatorPrecision(unittest.TestCase):
             },
         }
         accounts_path = os.path.join(self.data_dir, "data", "accounts_hub.json")
-        _write_json(accounts_path, {"active_email": "dunova888@test.com", "accounts": accounts})
+        _write_json(accounts_path, {"active_email": "demo_user_c@test.com", "accounts": accounts})
 
         us_resp = {
             "userStatus": {
-                "email": "dunova888@test.com",
+                "email": "demo_user_c@test.com",
                 "cascadeModelConfigData": {
                     "clientModelConfigs": [
                         {"modelId": "gemini-3-flash", "label": "Gemini 3 Flash", "quotaInfo": {"remainingFraction": 0.017, "resetTime": rst_5h}},
@@ -1007,7 +1007,7 @@ class TestRotatorPrecision(unittest.TestCase):
         rotator.log_watcher = None
         with patch("core.rotator.BASE_DATA_DIR", self.data_dir), \
              patch("hub.server.ENGINE", eng), \
-             patch.object(eng, "load_accounts", return_value={"active_email": "dunova888@test.com", "accounts": accounts}), \
+             patch.object(eng, "load_accounts", return_value={"active_email": "demo_user_c@test.com", "accounts": accounts}), \
              patch.object(eng, "save_accounts") as mock_save, \
              patch.object(eng, "ensure_fresh_token", return_value=("at_d888", False)), \
              patch("glob.glob", return_value=[daemon_json]), \
@@ -1017,9 +1017,9 @@ class TestRotatorPrecision(unittest.TestCase):
             rotated = rotator.check_and_rotate_once()
 
         self.assertTrue(rotated)
-        mock_sw.assert_called_once_with("cakeai88@test.com", force_hot_switch=True, inject_recovery=True)
-        self.assertAlmostEqual(accounts["dunova888@test.com"]["gemini"]["quota_5h"], 0.017, places=4)
-        self.assertAlmostEqual(accounts["dunova888@test.com"]["gemini"]["quota_weekly"], 0.495, places=4)
+        mock_sw.assert_called_once_with("demo_pro_a@test.com", force_hot_switch=True, inject_recovery=True)
+        self.assertAlmostEqual(accounts["demo_user_c@test.com"]["gemini"]["quota_5h"], 0.017, places=4)
+        self.assertAlmostEqual(accounts["demo_user_c@test.com"]["gemini"]["quota_weekly"], 0.495, places=4)
         mock_save.assert_called()
 
 

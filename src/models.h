@@ -17,7 +17,7 @@
 struct AccountItem {
     QString id;
     QString email;
-    QString username;           // 剥离 @gmail.com 等后缀的纯净用户名 (如 cakeai88)
+    QString username;           // 剥离 @gmail.com 等后缀的纯净用户名 (如 demo_pro_a)
     QString maskedUsername;     // 脱敏用户名 (如 c***88)
     QString maskedDisplayName;  // 防碰撞脱敏显示名 (冲突时自动扩位或附域首字母)
     QString name;

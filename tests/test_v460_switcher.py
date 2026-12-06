@@ -230,7 +230,7 @@ class TestV460SwitchHardening(unittest.TestCase):
                 "secret_at_token_xyz",
                 "secret_rt_token_abc",
                 expiry_str="2026-12-03T00:00:00+08:00",
-                email="cakeid66@gmail.com",
+                email="demo_pro_c@gmail.com",
             )
 
         self.assertTrue(ok)
@@ -247,7 +247,7 @@ class TestV460SwitchHardening(unittest.TestCase):
         self.assertEqual(decoded["token"]["refresh_token"], "secret_rt_token_abc")
         self.assertEqual(decoded["token"]["expires_in"], 3599)
         self.assertEqual(decoded["auth_method"], "consumer")
-        self.assertEqual(decoded["id_token_email"], "cakeid66@gmail.com")
+        self.assertEqual(decoded["id_token_email"], "demo_pro_c@gmail.com")
         self.assertEqual(decoded["id_token"], "")
         self.assertEqual(decoded["writer_id"], "wid-keep-99")
 
@@ -275,11 +275,11 @@ class TestV461UnblockAndStaleCacheGuard(unittest.TestCase):
         new_url = "https://accounts.google.com/v3/signin/continue?plt=FRESH_PLT&authuser"
         with open(hub_file, "w", encoding="utf-8") as f:
             json.dump({
-                "active_email": "dunova888@gmail.com",
+                "active_email": "demo_user_c@gmail.com",
                 "accounts": {
-                    "dunova8888@gmail.com": {
+                    "demo_user_d@gmail.com": {
                         "id": acc_id,
-                        "email": "dunova8888@gmail.com",
+                        "email": "demo_user_d@gmail.com",
                         "access_token": "expired_at",
                         "refresh_token": "1//valid_rt",
                         "expiry_timestamp": 1000,
@@ -293,7 +293,7 @@ class TestV461UnblockAndStaleCacheGuard(unittest.TestCase):
 
         tools_file = os.path.join(self.tools_acc_dir, f"{acc_id}.json")
         with open(tools_file, "w", encoding="utf-8") as f:
-            json.dump({"id": acc_id, "email": "dunova8888@gmail.com", "validation_blocked": False}, f)
+            json.dump({"id": acc_id, "email": "demo_user_d@gmail.com", "validation_blocked": False}, f)
         os.utime(tools_file, (time.time() - 600, time.time() - 600))
 
         with patch.object(hs, "ACCOUNTS_HUB_FILE", hub_file), \
@@ -302,7 +302,7 @@ class TestV461UnblockAndStaleCacheGuard(unittest.TestCase):
             eng = hs.HubEngine()
             # 1. load_accounts must NOT let older tools file clear validation_blocked
             loaded = eng.load_accounts()
-            self.assertTrue(loaded["accounts"]["dunova8888@gmail.com"]["validation_blocked"])
+            self.assertTrue(loaded["accounts"]["demo_user_d@gmail.com"]["validation_blocked"])
 
             # 2. probe_and_prepare_unblock must refresh token BEFORE fetch_live_quota and update fresh validation_url
             seen_tokens = []
@@ -318,13 +318,13 @@ class TestV461UnblockAndStaleCacheGuard(unittest.TestCase):
 
             with patch.object(eng, "ensure_fresh_token", side_effect=fake_refresh), \
                  patch.object(eng, "fetch_live_quota", side_effect=fake_quota_blocked):
-                prep = eng.probe_and_prepare_unblock("dunova8888@gmail.com")
+                prep = eng.probe_and_prepare_unblock("demo_user_d@gmail.com")
 
             self.assertTrue(prep["found"])
             self.assertFalse(prep["unblocked"])
             self.assertEqual(seen_tokens, ["fresh_at"])
             self.assertIn("FRESH_PLT", urllib.parse.unquote(prep["smart_url"]))
-            self.assertIn("authuser=dunova8888%40gmail.com", urllib.parse.unquote(prep["smart_url"]))
+            self.assertIn("authuser=demo_user_d%40gmail.com", urllib.parse.unquote(prep["smart_url"]))
 
             # 3. watch_unblock_recovery must refresh/use non-expired token and clear validation_blocked on recovery
             watch_tokens = []
@@ -334,10 +334,10 @@ class TestV461UnblockAndStaleCacheGuard(unittest.TestCase):
 
             with patch.object(eng, "ensure_fresh_token", side_effect=fake_refresh), \
                  patch.object(eng, "fetch_live_quota", side_effect=fake_quota_recover):
-                eng.watch_unblock_recovery("dunova8888@gmail.com", acc_id, max_attempts=2, poll_interval=0.0)
+                eng.watch_unblock_recovery("demo_user_d@gmail.com", acc_id, max_attempts=2, poll_interval=0.0)
 
             self.assertEqual(watch_tokens, ["fresh_at"])
-            after = eng.load_accounts()["accounts"]["dunova8888@gmail.com"]
+            after = eng.load_accounts()["accounts"]["demo_user_d@gmail.com"]
             self.assertFalse(after["validation_blocked"])
             self.assertIsNone(after["validation_url"])
             self.assertEqual(after.get("gemini", {}).get("quota_5h"), 1.0)
@@ -387,7 +387,7 @@ class TestV461UnblockAndStaleCacheGuard(unittest.TestCase):
         eng = hs.HubEngine()
         acc = {
             "id": "acc-cd-1",
-            "email": "cakeai99@gmail.com",
+            "email": "demo_blk_a@gmail.com",
             "access_token": "stale_at",
             "refresh_token": "1//valid_rt",
             "expires_at": now_ts + 2000,
@@ -398,7 +398,7 @@ class TestV461UnblockAndStaleCacheGuard(unittest.TestCase):
 
         # 1. Automated refresh (default ignore_validation_cooldown=False) still honors 10-min cooldown
         with patch.object(eng, "fetch_live_quota") as mock_fetch:
-            ok_auto = eng.refresh_single_account_quota("cakeai99@gmail.com", acc, probe_meta=False)
+            ok_auto = eng.refresh_single_account_quota("demo_blk_a@gmail.com", acc, probe_meta=False)
         self.assertFalse(ok_auto)
         mock_fetch.assert_not_called()
 
@@ -420,7 +420,7 @@ class TestV461UnblockAndStaleCacheGuard(unittest.TestCase):
              patch.object(eng, "fetch_code_assist_profile", return_value={"ok": False}), \
              patch.object(eng, "_sync_antigravity_tools_cache", return_value=None):
             ok_manual = eng.refresh_single_account_quota(
-                "cakeai99@gmail.com", acc, probe_meta=False, ignore_validation_cooldown=True
+                "demo_blk_a@gmail.com", acc, probe_meta=False, ignore_validation_cooldown=True
             )
 
         self.assertTrue(ok_manual)
@@ -443,9 +443,9 @@ class TestV461UnblockAndStaleCacheGuard(unittest.TestCase):
             json.dump({
                 "active_email": "active@gmail.com",
                 "accounts": {
-                    "cakeai99@gmail.com": {
+                    "demo_blk_a@gmail.com": {
                         "id": "id-99",
-                        "email": "cakeai99@gmail.com",
+                        "email": "demo_blk_a@gmail.com",
                         "access_token": "cached_at",
                         "refresh_token": "1//rt99",
                         "expires_at": now_ts + 2400,
@@ -474,17 +474,17 @@ class TestV461UnblockAndStaleCacheGuard(unittest.TestCase):
             with patch.object(eng, "ensure_fresh_token", side_effect=fake_ensure), \
                  patch.object(eng, "fetch_live_quota", side_effect=fake_quota), \
                  patch.object(eng, "_sync_antigravity_tools_cache", return_value=None):
-                res = eng.probe_and_prepare_unblock("cakeai99@gmail.com", force_token=True)
+                res = eng.probe_and_prepare_unblock("demo_blk_a@gmail.com", force_token=True)
 
             self.assertTrue(res["found"])
             self.assertTrue(res["unblocked"])
             self.assertEqual(res["status"], "unblocked")
-            saved = eng.load_accounts()["accounts"]["cakeai99@gmail.com"]
+            saved = eng.load_accounts()["accounts"]["demo_blk_a@gmail.com"]
             self.assertFalse(saved["validation_blocked"])
             self.assertEqual(saved["gemini"]["quota_5h"], 0.88)
             self.assertEqual(saved["claude"]["quota_5h"], 0.77)
-            st = eng.get_unblock_status("cakeai99@gmail.com")
-            self.assertEqual(st["items"]["cakeai99@gmail.com"]["status"], "unblocked")
+            st = eng.get_unblock_status("demo_blk_a@gmail.com")
+            self.assertEqual(st["items"]["demo_blk_a@gmail.com"]["status"], "unblocked")
 
 
 class TestV462SwitchHardeningAndAntiBounce(unittest.TestCase):
@@ -499,14 +499,14 @@ class TestV462SwitchHardeningAndAntiBounce(unittest.TestCase):
     def test_perform_real_switch_propagates_force_and_syncs_user_scope(self):
         from core.switch_hardening import compute_credential_user_scope, sync_credential_user_scope
 
-        self.assertEqual(compute_credential_user_scope("101145727051619955651"), "u6497d0078def2579")
-        self.assertEqual(compute_credential_user_scope("104154839235742582631"), "ude517fd647f23c36")
+        self.assertEqual(compute_credential_user_scope("100000000000000000001"), "u12e62a311ecc54b8")
+        self.assertEqual(compute_credential_user_scope("100000000000000000002"), "ub3945db7aa23d3f9")
         self.assertEqual(compute_credential_user_scope(""), "")
 
         scope_file = os.path.join(self.tmp_dir, "credential-user-scope")
-        self.assertTrue(sync_credential_user_scope("104154839235742582631", scope_path=scope_file))
+        self.assertTrue(sync_credential_user_scope("100000000000000000002", scope_path=scope_file))
         with open(scope_file, "r", encoding="utf-8") as f:
-            self.assertEqual(f.read(), "ude517fd647f23c36")
+            self.assertEqual(f.read(), "ub3945db7aa23d3f9")
         self.assertTrue(sync_credential_user_scope("", scope_path=scope_file, remove_if_unknown=True))
         self.assertFalse(os.path.exists(scope_file))
 
@@ -522,7 +522,7 @@ class TestV462SwitchHardeningAndAntiBounce(unittest.TestCase):
             }, f)
 
         hot_calls = []
-        with patch.object(mgr, "fetch_google_sub", return_value="104154839235742582631"), \
+        with patch.object(mgr, "fetch_google_sub", return_value="100000000000000000002"), \
              patch.object(mgr, "write_to_macos_keychain", return_value=True), \
              patch.object(mgr, "write_to_linux_secret", return_value=True), \
              patch.object(mgr, "sync_local_credentials") as mock_sync, \
@@ -532,15 +532,15 @@ class TestV462SwitchHardeningAndAntiBounce(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(len(hot_calls), 1)
         self.assertTrue(hot_calls[0]["force"])
-        self.assertEqual(hot_calls[0]["target_account"]["google_sub"], "104154839235742582631")
-        self.assertEqual(mock_sync.call_args.kwargs["google_sub"], "104154839235742582631")
+        self.assertEqual(hot_calls[0]["target_account"]["google_sub"], "100000000000000000002")
+        self.assertEqual(mock_sync.call_args.kwargs["google_sub"], "100000000000000000002")
         self.assertTrue(mock_sync.call_args.kwargs["clear_stale_user_scope"])
 
         saved = mgr.load_hub_accounts()
         self.assertEqual(saved["active_email"], "new@example.com")
         self.assertEqual(saved["last_switch_from"], "old@example.com")
         self.assertEqual(saved["last_switch_to"], "new@example.com")
-        self.assertEqual(saved["accounts"]["new@example.com"]["google_sub"], "104154839235742582631")
+        self.assertEqual(saved["accounts"]["new@example.com"]["google_sub"], "100000000000000000002")
 
     def test_wait_for_pids_exit_and_auto_ingest_anti_bounce(self):
         import hub.server as hs
@@ -554,19 +554,19 @@ class TestV462SwitchHardeningAndAntiBounce(unittest.TestCase):
 
         now_ts = int(time.time())
         data = {
-            "active_email": "cakeid66@gmail.com",
+            "active_email": "demo_pro_c@gmail.com",
             "last_switch_ts": now_ts - 45,
-            "last_switch_from": "dunova888@gmail.com",
-            "last_switch_to": "cakeid66@gmail.com",
+            "last_switch_from": "demo_user_c@gmail.com",
+            "last_switch_to": "demo_pro_c@gmail.com",
             "accounts": {
-                "cakeid66@gmail.com": {
-                    "email": "cakeid66@gmail.com",
+                "demo_pro_c@gmail.com": {
+                    "email": "demo_pro_c@gmail.com",
                     "access_token": "at_cake",
                     "refresh_token": "rt_cake",
                     "expires_at": now_ts + 3600,
                 },
-                "dunova888@gmail.com": {
-                    "email": "dunova888@gmail.com",
+                "demo_user_c@gmail.com": {
+                    "email": "demo_user_c@gmail.com",
                     "access_token": "at_888",
                     "refresh_token": "rt_888_same",
                     "expires_at": now_ts + 3600,
@@ -576,22 +576,22 @@ class TestV462SwitchHardeningAndAntiBounce(unittest.TestCase):
         }
         # 1. Same refresh_token bouncing back within 120s must be rejected
         rej, reason = hs.HubEngine.should_reject_system_account_bounce(
-            data, "dunova888@gmail.com", incoming_refresh_token="rt_888_same", now_ts=now_ts, active_ls_email="cakeid66@gmail.com"
+            data, "demo_user_c@gmail.com", incoming_refresh_token="rt_888_same", now_ts=now_ts, active_ls_email="demo_pro_c@gmail.com"
         )
         self.assertTrue(rej)
         self.assertEqual(reason, "recent_switch_grace")
 
         # 2. Brand-new refresh_token (genuine user IDE sign-in) must NOT be blocked
         rej2, _ = hs.HubEngine.should_reject_system_account_bounce(
-            data, "dunova888@gmail.com", incoming_refresh_token="rt_888_brand_new", now_ts=now_ts, active_ls_email="cakeid66@gmail.com"
+            data, "demo_user_c@gmail.com", incoming_refresh_token="rt_888_brand_new", now_ts=now_ts, active_ls_email="demo_pro_c@gmail.com"
         )
         self.assertFalse(rej2)
 
-        # 3. End-to-end auto_ingest_system_account re-anchors back to cakeid66 when Keychain bounces to dunova888
+        # 3. End-to-end auto_ingest_system_account re-anchors back to demo_pro_c when Keychain bounces to demo_user_c
         eng = hs.HubEngine()
         bounced_kd = json.dumps({
             "token": {"access_token": "bounced_at", "refresh_token": "rt_888_same", "expiry": "2030-01-01T00:00:00Z"},
-            "id_token_email": "dunova888@gmail.com",
+            "id_token_email": "demo_user_c@gmail.com",
         })
         if sys.platform == "darwin":
             cmd_out = "go-keyring-base64:" + base64.b64encode(bounced_kd.encode()).decode()
@@ -604,14 +604,14 @@ class TestV462SwitchHardeningAndAntiBounce(unittest.TestCase):
              patch.object(hs, "get_manual_override_lock", return_value=None), \
              patch.object(eng, "load_accounts", return_value=data), \
              patch.object(eng, "save_accounts") as mock_save, \
-             patch.object(eng, "_probe_active_language_server_email", return_value="cakeid66@gmail.com"), \
+             patch.object(eng, "_probe_active_language_server_email", return_value="demo_pro_c@gmail.com"), \
              patch.object(eng, "sync_active_credentials_to_system") as mock_reassert:
             res = eng.auto_ingest_system_account()
 
-        self.assertEqual(res, ("cakeid66@gmail.com", False))
-        self.assertEqual(data["active_email"], "cakeid66@gmail.com")
+        self.assertEqual(res, ("demo_pro_c@gmail.com", False))
+        self.assertEqual(data["active_email"], "demo_pro_c@gmail.com")
         mock_reassert.assert_called_once()
-        self.assertEqual(mock_reassert.call_args[0][0], "cakeid66@gmail.com")
+        self.assertEqual(mock_reassert.call_args[0][0], "demo_pro_c@gmail.com")
         mock_save.assert_not_called()
 
     def test_rotator_clears_stale_manual_lock_on_auto_switch(self):

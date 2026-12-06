@@ -257,7 +257,7 @@ class UltraAndDropdownsTests(unittest.TestCase):
 
         # 1. 没有 Claude 且无 5H：即使带 paid_tier_id=g1-pro-tier 与过期 tier_override=PAID_PRO，仍为 FREE
         downgraded = {
-            "email": "novadu8@gmail.com",
+            "email": "demo_ultra_d@gmail.com",
             "paid_tier_id": "g1-pro-tier",
             "is_ultra": True,
             "tier_override": "PAID_PRO",
@@ -273,7 +273,7 @@ class UltraAndDropdownsTests(unittest.TestCase):
 
         # 2. 没有 Claude 但有 5H：即使带 paid_tier_id=g1-pro-tier，也是 FREE (保留 has_5h=True)
         hdy_5h = {
-            "email": "xiliandu@gmail.com",
+            "email": "demo_pro_d@gmail.com",
             "paid_tier_id": "g1-pro-tier",
             "claude_disabled": True,
             "hdy_only": True,
@@ -295,13 +295,13 @@ class UltraAndDropdownsTests(unittest.TestCase):
         }
         self.assertEqual(server.classify_account_tier(has_claude_acct), ("PRO", "PRO", True, True))
 
-        # 4. 实时刷新降级路径：novadu8 返回 gemini-weekly（无 gemini-5h）且 claude_disabled=True 时自动清掉过期 tier_override 与 has_5h
+        # 4. 实时刷新降级路径：demo_ultra_d 返回 gemini-weekly（无 gemini-5h）且 claude_disabled=True 时自动清掉过期 tier_override 与 has_5h
         eng = server.HubEngine()
         now_ts = int(time.time())
         weekly_rst = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_ts + 5 * 86400))
         acc = {
-            "id": "acc-novadu8",
-            "email": "novadu8@gmail.com",
+            "id": "acc-demo_ultra_d",
+            "email": "demo_ultra_d@gmail.com",
             "access_token": "ya29.n8",
             "expires_at": now_ts + 3600,
             "tier": "PAID_PRO",
@@ -329,7 +329,7 @@ class UltraAndDropdownsTests(unittest.TestCase):
                  "claude_rst": "",
              }), \
              patch.object(eng, "_sync_antigravity_tools_cache", return_value=None):
-            ok = eng.refresh_single_account_quota("novadu8@gmail.com", acc, probe_meta=False)
+            ok = eng.refresh_single_account_quota("demo_ultra_d@gmail.com", acc, probe_meta=False)
 
         self.assertTrue(ok)
         self.assertNotIn("tier_override", acc)
@@ -348,10 +348,10 @@ class UltraAndDropdownsTests(unittest.TestCase):
             data_dir.mkdir(parents=True, exist_ok=True)
             initial = {
                 "active_email": "active@gmail.com",
-                "accounts_order": ["active@gmail.com", "novadu8@gmail.com"],
+                "accounts_order": ["active@gmail.com", "demo_ultra_d@gmail.com"],
                 "accounts": {
                     "active@gmail.com": {"email": "active@gmail.com", "tier": "PAID_PRO", "has_5h": True},
-                    "novadu8@gmail.com": {"email": "novadu8@gmail.com", "tier": "FREE", "has_5h": False, "is_ultra": False},
+                    "demo_ultra_d@gmail.com": {"email": "demo_ultra_d@gmail.com", "tier": "FREE", "has_5h": False, "is_ultra": False},
                 },
             }
             (hub_dir / "accounts_hub.json").write_text(json.dumps(initial))
@@ -393,10 +393,10 @@ class UltraAndDropdownsTests(unittest.TestCase):
             (daemon_dir / "hub_1.json").write_text(json.dumps({"pid": os.getpid(), "httpPort": 19999, "csrfToken": "tok"}))
             seed = {
                 "active_email": "other@gmail.com",
-                "accounts_order": ["quantgo88@gmail.com", "other@gmail.com"],
+                "accounts_order": ["demo_ultra_b@gmail.com", "other@gmail.com"],
                 "accounts": {
-                    "quantgo88@gmail.com": {
-                        "email": "quantgo88@gmail.com",
+                    "demo_ultra_b@gmail.com": {
+                        "email": "demo_ultra_b@gmail.com",
                         "tier": "PAID_PRO",
                         "paid_tier_id": "g1-ultra-tier",
                         "has_5h": True,
@@ -422,7 +422,7 @@ class UltraAndDropdownsTests(unittest.TestCase):
                 if "GetUserStatus" in u:
                     return _MockHTTPResp({
                         "userStatus": {
-                            "email": "quantgo88@gmail.com",
+                            "email": "demo_ultra_b@gmail.com",
                             "cascadeModelConfigData": {
                                 "clientModelConfigs": [
                                     {"modelId": "gemini-3-flash", "label": "Flash", "quotaInfo": {"remainingFraction": 0.0, "resetTime": fut_wk}},
@@ -443,17 +443,17 @@ class UltraAndDropdownsTests(unittest.TestCase):
                 changed = eng.sync_from_local_language_server()
                 self.assertTrue(changed)
                 reloaded = eng.load_accounts()
-                self.assertEqual(reloaded["active_email"], "quantgo88@gmail.com")
-                q_g = reloaded["accounts"]["quantgo88@gmail.com"]["gemini"]
+                self.assertEqual(reloaded["active_email"], "demo_ultra_b@gmail.com")
+                q_g = reloaded["accounts"]["demo_ultra_b@gmail.com"]["gemini"]
                 self.assertAlmostEqual(q_g["quota_5h"], 0.96, places=3)
                 self.assertAlmostEqual(q_g["quota_weekly"], 0.9, places=3)
 
         # 3. 过期 5h/周窗口本地展示自愈 + rotator 不误切号
         expired_data = {
-            "active_email": "quantgo88@gmail.com",
+            "active_email": "demo_ultra_b@gmail.com",
             "accounts": {
-                "quantgo88@gmail.com": {
-                    "email": "quantgo88@gmail.com",
+                "demo_ultra_b@gmail.com": {
+                    "email": "demo_ultra_b@gmail.com",
                     "tier": "PAID_PRO",
                     "paid_tier_id": "g1-ultra-tier",
                     "has_5h": True,

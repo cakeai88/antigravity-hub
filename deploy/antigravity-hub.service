@@ -4,14 +4,14 @@ After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=/home/dunova/Projects/antigravity-hub
-ExecStart=/usr/bin/python3 /home/dunova/Projects/antigravity-hub/start_hub.py --port 18088
+WorkingDirectory=%h/Projects/antigravity-hub
+ExecStart=/usr/bin/python3 %h/Projects/antigravity-hub/start_hub.py --port 18088
 Restart=always
 RestartSec=5
 Nice=10
 MemoryMax=256M
 Environment=PYTHONUNBUFFERED=1
-Environment=ANTIGRAVITY_HUB_DIR=/home/dunova/.antigravity_hub
+Environment=ANTIGRAVITY_HUB_DIR=%h/.antigravity_hub
 
 [Install]
 WantedBy=default.target
