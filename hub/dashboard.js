@@ -610,8 +610,8 @@
             }
             if (unwarmed || !rawTs || rawTs <= 0) {
                 el.classList.remove('q-reset-imminent');
-                if (pct >= 100 && winType === 'w') {
-                    el.textContent = t('full');
+                if (winType === 'w') {
+                    el.textContent = (pct === 0 ? t('depleted') : '--');
                 } else if (winType === '5h' && unwarmed) {
                     el.textContent = '4h 59m';
                 }

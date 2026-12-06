@@ -80,7 +80,7 @@ class V550QuotaRefreshTests(unittest.TestCase):
                     "email": "stale_opt@gmail.com",
                     "tier": "PRO",
                     "has_5h": True,
-                    "last_refreshed_ts": now_ts - 3600,
+                    "last_refreshed_ts": now_ts - 10800,
                     "last_quota_source": "live_api",
                     "aicode_scope_missing": True,
                     "weekly_estimated": True,
@@ -226,6 +226,30 @@ class V550QuotaRefreshTests(unittest.TestCase):
         self.assertIn("no-store, no-cache, must-revalidate, max-age=0", src_text)
         self.assertIn("/api/refresh/start", src_text)
         self.assertIn("/api/refresh/status", src_text)
+
+    def test_never_renders_full_label_in_weekly_or_5h_countdown_slot(self):
+        # 无论周额度或 5H 额度为 100% 且无重置时间，倒计时列绝不能出现“满额”或“Full”
+        cell_full = server.render_quota_cell(
+            h5_pct=1.0,
+            weekly_pct=1.0,
+            reset_5h_info="",
+            reset_weekly_info="",
+            model_type="gemini",
+            has_5h=True,
+            reset_5h_ts=0,
+            reset_weekly_ts=0,
+        )
+        self.assertNotIn("满额", cell_full)
+        self.assertNotIn(">Full<", cell_full)
+        self.assertIn(">--<", cell_full)
+        self.assertIn(">4h 59m<", cell_full)
+
+        g4_cell = server.render_gemini4_cell(weekly_pct=1.0, reset_weekly_info="", reset_weekly_ts=0)
+        self.assertNotIn("满额", g4_cell)
+        self.assertIn(">--<", g4_cell)
+
+        js_text = (ROOT / "hub" / "dashboard.js").read_text(encoding="utf-8")
+        self.assertNotIn("el.textContent = t('full')", js_text)
 
 
 if __name__ == "__main__":

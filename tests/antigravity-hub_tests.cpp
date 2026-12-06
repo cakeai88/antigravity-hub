@@ -2875,7 +2875,7 @@ void AntigravityHubTests::v550QuotaRefreshAndFreshnessInvariants() {
     aStale["email"] = "stale@example.com";
     aStale["tier"] = "PRO";
     aStale["has_5h"] = true;
-    aStale["last_refreshed_ts"] = nowEpoch - 3600;
+    aStale["last_refreshed_ts"] = nowEpoch - 10800;
     aStale["last_quota_source"] = "live_api";
     aStale["weekly_estimated"] = true;
     aStale["aicode_scope_missing"] = true;
@@ -2927,6 +2927,7 @@ void AntigravityHubTests::v550QuotaRefreshAndFreshnessInvariants() {
     const QString listText = QString::fromUtf8(listFile.readAll());
     listFile.close();
     QVERIFY(listText.contains(QStringLiteral("backend.refreshAccount")));
+    QVERIFY2(!listText.contains(QStringLiteral("qsTr(\"Full\")")), "v5.5.2 VIOLATION: weekly/5H countdown must never display Full/满额");
 
     QFile settingsFile(QStringLiteral(":/SettingsDialog.qml"));
     QVERIFY(settingsFile.open(QIODevice::ReadOnly | QIODevice::Text));

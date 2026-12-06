@@ -1469,6 +1469,11 @@ tbody tr.acc-row.is-refreshing .q-cell {
     color: var(--ag-ultra-sub);
 }
 
+.q-reset.q-reset-none {
+    color: var(--ag-text-3);
+    font-weight: 500;
+}
+
 .q-reset.q-reset-empty {
     color: var(--ag-q-empty-fg);
     font-weight: 600;
@@ -1483,6 +1488,11 @@ tbody tr.acc-row.is-refreshing .q-cell {
 .acc-row.is-ultra-row .q-reset.q-reset-imminent {
     color: var(--ag-imminent-fg);
     font-weight: 600;
+}
+
+.acc-row.is-ultra-row .q-reset.q-reset-none {
+    color: var(--ag-ultra-sub);
+    font-weight: 500;
 }
 
 .acc-row.is-ultra-row .q-reset.q-reset-empty {

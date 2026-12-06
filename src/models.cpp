@@ -481,6 +481,7 @@ void AccountModel::loadFromDisk() {
             if (item.claudeQuotaW < 0.01 && item.claudeResetWTs > 0 && item.claudeResetWTs <= nowEpoch - 60) {
                 item.claudeQuotaW = 1.0;
                 item.claudeResetWTs = 0;
+                item.quotaOptimistic = true;
             }
             item.claudeResetW = formatCountdown(item.claudeResetWTs, nowEpoch);
 
@@ -500,6 +501,7 @@ void AccountModel::loadFromDisk() {
                     if (item.claudeQuota5h < 0.01 && item.claudeReset5hTs > 0 && item.claudeReset5hTs <= nowEpoch - 60) {
                         item.claudeQuota5h = 1.0;
                         item.claudeReset5hTs = 0;
+                        item.quotaOptimistic = true;
                     }
                     item.claudeReset5h = format5hCountdown(item.claudeReset5hTs, nowEpoch, item.claudeQuota5h);
                 }
@@ -952,7 +954,7 @@ QVariant AccountModel::data(const QModelIndex &index, int role) const {
         return item.lastQuotaSource;
     case QuotaStaleRole: {
         const qint64 nowEp = QDateTime::currentSecsSinceEpoch();
-        return item.lastRefreshedTs <= 0 || (nowEp - item.lastRefreshedTs) >= 1800;
+        return item.lastRefreshedTs <= 0 || (nowEp - item.lastRefreshedTs) >= 9000;
     }
     case QuotaOptimisticRole:
         return item.quotaOptimistic;
@@ -1074,7 +1076,7 @@ QVariantMap AccountModel::getAccount(int row) const {
     map[QStringLiteral("lastRefreshedTs")] = item.lastRefreshedTs;
     map[QStringLiteral("lastQuotaSource")] = item.lastQuotaSource;
     const qint64 nowEp = QDateTime::currentSecsSinceEpoch();
-    map[QStringLiteral("quotaStale")] = (item.lastRefreshedTs <= 0 || (nowEp - item.lastRefreshedTs) >= 1800);
+    map[QStringLiteral("quotaStale")] = (item.lastRefreshedTs <= 0 || (nowEp - item.lastRefreshedTs) >= 9000);
     map[QStringLiteral("quotaOptimistic")] = item.quotaOptimistic;
     map[QStringLiteral("weeklyEstimated")] = item.weeklyEstimated;
     map[QStringLiteral("aicodeScopeMissing")] = item.aicodeScopeMissing;

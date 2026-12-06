@@ -344,7 +344,7 @@ Dialog {
 
                         Text {
                             id: settingsVerText
-                            text: qsTr("v%1").arg(Qt.application.version || "5.5.1")
+                            text: qsTr("v%1").arg(Qt.application.version || "5.5.2")
                             font.family: theme.monoFont
                             font.pixelSize: 10
                             renderType: Text.NativeRendering

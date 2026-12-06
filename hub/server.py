@@ -36,7 +36,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "5.5.1"
+__version__ = "5.5.2"
 __canonical_version_tag__ = "20261203-v4.6.1-MACOS_KEYCHAIN_AND_UNBLOCK_FIX"
 __last_updated__ = "2026-12-03 11:10:00"
 __canonical_doctrine__ = "Antigravity Hub v4.6.1：对齐 Antigravity 2.37+ macOS Keychain 全字段结构体、修复一键解封 Token 续签/401 死循环与跨平台风控状态融合"
@@ -4238,15 +4238,10 @@ def render_gemini4_cell(weekly_pct: Optional[float], reset_weekly_info: str = ""
             f'data-quota-pct="{val_w}" data-window="w" data-unwarmed="0" '
             f'title="{w_title}">{reset_weekly_info}</span>'
         )
-    elif raw_w >= 0.999:
-        reset_w_html = (
-            '<span class="q-reset q-reset-full" data-reset-ts="0" '
-            'data-quota-pct="100" data-window="w" data-unwarmed="0" title="Gemini 4 满额可用">满额</span>'
-        )
     else:
         reset_w_html = (
-            f'<span class="q-reset q-reset-empty" data-reset-ts="0" '
-            f'data-quota-pct="{val_w}" data-window="w" data-unwarmed="0">--</span>'
+            f'<span class="q-reset q-reset-none" data-reset-ts="0" '
+            f'data-quota-pct="{val_w}" data-window="w" data-unwarmed="0" title="尚无周重置倒计时">--</span>'
         )
 
     return (
@@ -4310,11 +4305,6 @@ def render_quota_cell(
             f'data-quota-pct="{val_w}" data-window="w" data-unwarmed="0" '
             f'title="{w_title}">{reset_weekly_info}</span>'
         )
-    elif raw_w >= 0.999:
-        reset_w_html = (
-            f'<span class="q-reset q-reset-full{stale_cls}" data-reset-ts="0" '
-            'data-quota-pct="100" data-window="w" data-unwarmed="0" title="周配额满额可用">满额</span>'
-        )
     elif val_w == 0:
         reset_w_html = (
             f'<span class="q-reset q-reset-empty{stale_cls}" data-reset-ts="0" '
@@ -4322,8 +4312,8 @@ def render_quota_cell(
         )
     else:
         reset_w_html = (
-            f'<span class="q-reset q-reset-empty{stale_cls}" data-reset-ts="0" '
-            f'data-quota-pct="{val_w}" data-window="w" data-unwarmed="0">--</span>'
+            f'<span class="q-reset q-reset-none{stale_cls}" data-reset-ts="0" '
+            f'data-quota-pct="{val_w}" data-window="w" data-unwarmed="0" title="尚无周重置倒计时">--</span>'
         )
 
     cell_title = ' title="Gemini"' if model_type == "gemini" else (' title="Claude 5.5"' if claude_ver == "5.5" else ' title="Claude"')
@@ -4569,7 +4559,7 @@ def render_table_rows(include_oob: bool = False) -> str:
         claude_ver = "5.5" if has_real_55 else "4.6"
 
         refreshed_ts = int(acc.get("last_refreshed_ts") or 0)
-        is_stale = (refreshed_ts <= 0) or ((now - refreshed_ts) >= 1800)
+        is_stale = (refreshed_ts <= 0) or ((now - refreshed_ts) >= 9000)
         is_estimated = bool(acc.get("weekly_estimated"))
         last_source = str(acc.get("last_quota_source") or ("cache" if refreshed_ts <= 0 else "live_api"))
         scope_missing = bool(acc.get("aicode_scope_missing"))
