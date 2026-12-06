@@ -31,6 +31,33 @@ Dialog {
     property bool initialMasked: false
     property bool savedApplied: false
 
+    // Source-of-truth combo values so QQmlEngine::retranslate() model rebuilds
+    // NEVER reset languageCombo or any other ComboBox back to index 0.
+    property string selectedRotMode: "gemini"
+    property string selectedStrategy: "highest-quota"
+    property string selectedThemeMode: "system"
+    property string selectedLang: "system"
+    property int selectedAutoRefresh: 7200
+
+    function syncComboToValue(combo, targetVal, fallbackIdx) {
+        if (!combo || !combo.model) return;
+        for (var i = 0; i < combo.model.length; ++i) {
+            if (combo.model[i].value === targetVal) {
+                combo.currentIndex = i;
+                return;
+            }
+        }
+        combo.currentIndex = (fallbackIdx !== undefined) ? fallbackIdx : 0;
+    }
+
+    function restoreAllComboSelections() {
+        syncComboToValue(rotationModeCombo, selectedRotMode, 0);
+        syncComboToValue(strategyCombo, selectedStrategy, 0);
+        syncComboToValue(themeModeCombo, selectedThemeMode, 0);
+        syncComboToValue(languageCombo, selectedLang, 0);
+        syncComboToValue(autoRefreshCombo, selectedAutoRefresh, 3);
+    }
+
     readonly property color focusColor: (theme && theme.focusRing) ? theme.focusRing :
                                         ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1")
 
@@ -116,6 +143,16 @@ Dialog {
         }
     }
 
+    Connections {
+        target: translator
+        enabled: Boolean(translator)
+        function onChanged() {
+            if (root.visible) {
+                Qt.callLater(root.restoreAllComboSelections);
+            }
+        }
+    }
+
     Shortcut {
         sequence: "Ctrl+S"
         enabled: root.visible
@@ -128,28 +165,10 @@ Dialog {
 
         // 1. Auto-Rotation Mode (6 canonical modes)
         var rawMode = s.rotation_mode || (backend ? backend.rotationMode : "gemini");
-        var normMode = normalizeRotationMode(rawMode);
-        var modeMatched = false;
-        for (var m = 0; m < rotationModeCombo.model.length; ++m) {
-            if (rotationModeCombo.model[m].value === normMode) {
-                rotationModeCombo.currentIndex = m;
-                modeMatched = true;
-                break;
-            }
-        }
-        if (!modeMatched) rotationModeCombo.currentIndex = 0;
+        selectedRotMode = normalizeRotationMode(rawMode);
 
         // 2. Rotation Strategy (never fall back to backend.rotationMode)
-        var strat = s.rotation_strategy || "highest-quota";
-        var stratMatched = false;
-        for (var i = 0; i < strategyCombo.model.length; ++i) {
-            if (strategyCombo.model[i].value === strat) {
-                strategyCombo.currentIndex = i;
-                stratMatched = true;
-                break;
-            }
-        }
-        if (!stratMatched) strategyCombo.currentIndex = 0;
+        selectedStrategy = s.rotation_strategy || "highest-quota";
 
         // 3. Thresholds (0.00 minimum floor invariant)
         geminiSlider.value = (s.gemini_threshold !== undefined) ? Number(s.gemini_threshold) : 0.00;
@@ -164,96 +183,70 @@ Dialog {
                       ((translator && translator.overrideLanguage && translator.overrideLanguage !== "") ?
                        translator.overrideLanguage : "system");
         initialLang = curLang;
-        var langMatched = false;
-        for (var j = 0; j < languageCombo.model.length; ++j) {
-            if (languageCombo.model[j].value === curLang) {
-                languageCombo.currentIndex = j;
-                langMatched = true;
-                break;
-            }
-        }
-        if (!langMatched) languageCombo.currentIndex = 0;
+        selectedLang = curLang;
 
         // 6. Theme Mode
         var thMode = (theme && theme.themeMode && theme.themeMode !== "") ?
                      theme.themeMode :
                      (backend ? backend.themeMode : (s.theme_mode || "system"));
+        if (thMode === "auto") thMode = "system";
         initialThemeMode = thMode;
-        var themeMatched = false;
-        for (var k = 0; k < themeModeCombo.model.length; ++k) {
-            if (themeModeCombo.model[k].value === thMode) {
-                themeModeCombo.currentIndex = k;
-                themeMatched = true;
-                break;
-            }
-        }
-        if (!themeMatched) themeModeCombo.currentIndex = 0;
+        selectedThemeMode = thMode;
 
         // 7. Account Mask
         initialMasked = (backend ? Boolean(backend.masked) : Boolean(s.account_mask || false));
         maskSwitch.checked = initialMasked;
 
         // 8. Auto Refresh Policy (quota_stale_refresh_sec)
-        var autoSec = (s.quota_stale_refresh_sec !== undefined) ? Number(s.quota_stale_refresh_sec) : 7200;
-        var autoMatched = false;
-        for (var a = 0; a < autoRefreshCombo.model.length; ++a) {
-            if (autoRefreshCombo.model[a].value === autoSec) {
-                autoRefreshCombo.currentIndex = a;
-                autoMatched = true;
-                break;
-            }
-        }
-        if (!autoMatched) autoRefreshCombo.currentIndex = 3;
+        selectedAutoRefresh = (s.quota_stale_refresh_sec !== undefined) ? Number(s.quota_stale_refresh_sec) : 7200;
+
+        // Sync all 5 ComboBoxes from canonical state properties
+        restoreAllComboSelections();
     }
 
     function saveAndApply() {
         closeOpenComboPopup();
         savedApplied = true;
-        var selectedRotMode = (rotationModeCombo.currentIndex >= 0 && rotationModeCombo.currentIndex < rotationModeCombo.model.length) ?
-                              rotationModeCombo.model[rotationModeCombo.currentIndex].value : "gemini";
-        var selectedStrat = (strategyCombo.currentIndex >= 0 && strategyCombo.currentIndex < strategyCombo.model.length) ?
-                            strategyCombo.model[strategyCombo.currentIndex].value : "highest-quota";
-        var selectedTheme = (themeModeCombo.currentIndex >= 0 && themeModeCombo.currentIndex < themeModeCombo.model.length) ?
-                            themeModeCombo.model[themeModeCombo.currentIndex].value : "system";
-        var selectedLang = (languageCombo.currentIndex >= 0 && languageCombo.currentIndex < languageCombo.model.length) ?
-                           languageCombo.model[languageCombo.currentIndex].value : "system";
+        var chosenRotMode = selectedRotMode || "gemini";
+        var chosenStrat = selectedStrategy || "highest-quota";
+        var chosenTheme = selectedThemeMode || "system";
+        var chosenLang = selectedLang || "system";
         var isMasked = maskSwitch.checked;
         var isPrewarm = prewarmSwitch.checked;
         var isNotify = notificationSwitch.checked;
         var gemThresh = Number(geminiSlider.value.toFixed(2));
         var claudeThresh = Number(claudeSlider.value.toFixed(2));
-        var selectedAutoRefresh = (autoRefreshCombo.currentIndex >= 0 && autoRefreshCombo.currentIndex < autoRefreshCombo.model.length) ?
-                                  autoRefreshCombo.model[autoRefreshCombo.currentIndex].value : 7200;
+        var chosenAutoRefresh = selectedAutoRefresh;
 
         var payload = {
-            "mode": selectedRotMode,
-            "rotation_strategy": selectedStrat,
+            "mode": chosenRotMode,
+            "rotation_strategy": chosenStrat,
             "gemini_threshold": gemThresh,
             "claude_threshold": claudeThresh,
             "hourly_warmup": isPrewarm,
             "notifications_enabled": isNotify,
             "account_mask": isMasked,
-            "theme_mode": selectedTheme,
-            "language": selectedLang,
-            "quota_stale_refresh_sec": selectedAutoRefresh
+            "theme_mode": chosenTheme,
+            "language": chosenLang,
+            "quota_stale_refresh_sec": chosenAutoRefresh
         };
 
         // 1. Immediately apply Theme Mode live
         if (theme) {
-            theme.setThemeMode(selectedTheme);
+            theme.setThemeMode(chosenTheme);
         }
 
         // 2. Immediately apply Language live
         if (translator) {
-            translator.setLanguage(selectedLang);
+            translator.setLanguage(chosenLang);
         }
 
         // 3. Immediately apply Mask, Rotation Mode & Persist
         if (backend) {
             backend.setMasked(isMasked);
-            backend.setThemeMode(selectedTheme);
+            backend.setThemeMode(chosenTheme);
             if (typeof backend.setRotationMode === "function") {
-                backend.setRotationMode(selectedRotMode);
+                backend.setRotationMode(chosenRotMode);
             }
             backend.saveSettings(payload);
         }
@@ -344,7 +337,7 @@ Dialog {
 
                         Text {
                             id: settingsVerText
-                            text: qsTr("v%1").arg(Qt.application.version || "5.5.3")
+                            text: qsTr("v%1").arg(Qt.application.version || "5.5.4")
                             font.family: theme.monoFont
                             font.pixelSize: 10
                             renderType: Text.NativeRendering
@@ -447,6 +440,7 @@ Dialog {
 
                             ComboBox {
                                 id: rotationModeCombo
+                                objectName: "rotationModeCombo"
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 30
                                 textRole: "text"
@@ -459,6 +453,14 @@ Dialog {
                                     { text: qsTr("FREE Only"), value: "free_only" },
                                     { text: qsTr("Rotation Off"), value: "off" }
                                 ]
+
+                                onModelChanged: root.syncComboToValue(rotationModeCombo, root.selectedRotMode, 0)
+                                onActivated: function(idx) {
+                                    var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
+                                    if (tIdx >= 0 && tIdx < model.length) {
+                                        root.selectedRotMode = model[tIdx].value;
+                                    }
+                                }
 
                                 indicator: Text {
                                     x: rotationModeCombo.width - width - 9
@@ -553,6 +555,7 @@ Dialog {
 
                             ComboBox {
                                 id: strategyCombo
+                                objectName: "strategyCombo"
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 30
                                 textRole: "text"
@@ -563,6 +566,14 @@ Dialog {
                                     { text: qsTr("Least-Used"), value: "least-used" },
                                     { text: qsTr("Sticky Current"), value: "sticky" }
                                 ]
+
+                                onModelChanged: root.syncComboToValue(strategyCombo, root.selectedStrategy, 0)
+                                onActivated: function(idx) {
+                                    var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
+                                    if (tIdx >= 0 && tIdx < model.length) {
+                                        root.selectedStrategy = model[tIdx].value;
+                                    }
+                                }
 
                                 indicator: Text {
                                     x: strategyCombo.width - width - 9
@@ -1064,6 +1075,7 @@ Dialog {
 
                             ComboBox {
                                 id: themeModeCombo
+                                objectName: "themeModeCombo"
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 30
                                 textRole: "text"
@@ -1074,10 +1086,15 @@ Dialog {
                                     { text: qsTr("Light Mode (White Theme)"), value: "light" }
                                 ]
 
-                                onActivated: {
-                                    var val = model[currentIndex].value;
-                                    if (theme) theme.setThemeMode(val);
-                                    if (backend) backend.setThemeMode(val);
+                                onModelChanged: root.syncComboToValue(themeModeCombo, root.selectedThemeMode, 0)
+                                onActivated: function(idx) {
+                                    var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
+                                    if (tIdx >= 0 && tIdx < model.length) {
+                                        var val = model[tIdx].value;
+                                        root.selectedThemeMode = val;
+                                        if (theme) theme.setThemeMode(val);
+                                        if (backend) backend.setThemeMode(val);
+                                    }
                                 }
 
                                 indicator: Text {
@@ -1173,6 +1190,7 @@ Dialog {
 
                             ComboBox {
                                 id: languageCombo
+                                objectName: "languageCombo"
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 30
                                 textRole: "text"
@@ -1183,9 +1201,15 @@ Dialog {
                                     { text: "简体中文", value: "zh-CN" }
                                 ]
 
-                                onActivated: {
-                                    var val = model[currentIndex].value;
-                                    if (translator) translator.setLanguage(val);
+                                onModelChanged: root.syncComboToValue(languageCombo, root.selectedLang, 0)
+                                onActivated: function(idx) {
+                                    var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
+                                    if (tIdx >= 0 && tIdx < model.length) {
+                                        var val = model[tIdx].value;
+                                        root.selectedLang = val;
+                                        if (translator) translator.setLanguage(val);
+                                        root.restoreAllComboSelections();
+                                    }
                                 }
 
                                 indicator: Text {
@@ -1308,6 +1332,14 @@ Dialog {
                                     { text: qsTr("Every 2 hours (Recommended)"), value: 7200 },
                                     { text: qsTr("Every 4 hours"), value: 14400 }
                                 ]
+
+                                onModelChanged: root.syncComboToValue(autoRefreshCombo, root.selectedAutoRefresh, 3)
+                                onActivated: function(idx) {
+                                    var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
+                                    if (tIdx >= 0 && tIdx < model.length) {
+                                        root.selectedAutoRefresh = Number(model[tIdx].value);
+                                    }
+                                }
 
                                 indicator: Text {
                                     x: autoRefreshCombo.width - width - 9

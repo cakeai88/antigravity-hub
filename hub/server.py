@@ -36,7 +36,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "5.5.3"
+__version__ = "5.5.4"
 __canonical_version_tag__ = "20261203-v4.6.1-MACOS_KEYCHAIN_AND_UNBLOCK_FIX"
 __last_updated__ = "2026-12-03 11:10:00"
 __canonical_doctrine__ = "Antigravity Hub v4.6.1：对齐 Antigravity 2.37+ macOS Keychain 全字段结构体、修复一键解封 Token 续签/401 死循环与跨平台风控状态融合"
@@ -4347,7 +4347,7 @@ def render_quota_cell(
     elif val_w == 0:
         reset_w_html = (
             f'<span class="q-reset q-reset-empty{stale_cls}" data-reset-ts="0" '
-            'data-quota-pct="0" data-window="w" data-unwarmed="0" title="周配额已用尽">用尽</span>'
+            'data-quota-pct="0" data-window="w" data-unwarmed="0" title="周配额已用尽">Capped</span>'
         )
     else:
         reset_w_html = (
@@ -4379,7 +4379,7 @@ def render_quota_cell(
         tip = f"周配额已用尽 (0%)，5H 配额归零，等待周重置: {reset_weekly_info}"
         reset_5h_html = (
             f'<span class="q-reset q-reset-empty{stale_cls}" data-reset-ts="0" '
-            f'data-quota-pct="0" data-window="5h" data-unwarmed="0" title="{tip}">用尽</span>'
+            f'data-quota-pct="0" data-window="5h" data-unwarmed="0" title="{tip}">Capped</span>'
         )
     elif is_optimistic_5h:
         reset_5h_html = (
@@ -4695,8 +4695,8 @@ def render_rotation_button_html(oob: bool = False) -> str:
         ("gemini", "全局轮转"),
         ("ultra_only", "仅 Ultra"),
         ("pro_only", "PRO 轮转"),
-        ("opus_55", "Claude 轮转"),
-        ("free_only", "FREE 轮转"),
+        ("opus_55", "Claude"),
+        ("free_only", "FREE"),
         ("off", "关闭轮转"),
     ]
     opts_html = "".join(
@@ -4782,18 +4782,19 @@ def render_dashboard_html() -> str:
             </div>
             <div class="top-right">
                 <button type="button" id="btn-add-account" class="btn-hdr btn-hdr-primary" onclick="openImportModal()" title="添加或导入账号">+ 添加</button>
-                <button type="button" id="btn-refresh-all" class="btn-hdr" onclick="triggerFullRefresh(this)" title="手动刷新全池配额 (快捷键: R)">
-                    <svg class="icon-refresh" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
-                    <span class="btn-lbl" id="btn-refresh-lbl" data-i18n="refresh">刷新</span>
+                <button type="button" id="btn-refresh-all" class="btn-hdr btn-hdr-icon" onclick="triggerFullRefresh(this)" title="手动刷新全池配额 (快捷键: R)" aria-label="刷新配额">
+                    <svg class="icon-refresh" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14-4.5L4 8.5"/><path d="M4 4v4.5h4.5"/><path d="M4 13a8 8 0 0 0 14 4.5l2-2"/><path d="M20 20v-4.5h-4.5"/></svg>
+                    <span class="btn-lbl" id="btn-refresh-lbl" hidden></span>
                 </button>
-                <button type="button" id="btn-mask-toggle" class="btn-hdr" onclick="toggleMask()" title="切换账号打码脱敏 (快捷键: M)">
-                    <span class="btn-lbl" data-i18n="mask">打码</span>
+                <button type="button" id="btn-mask-toggle" class="btn-hdr btn-hdr-icon" onclick="toggleMask()" title="切换账号打码脱敏 (快捷键: M)" aria-label="切换打码">
+                    <svg class="icon-eye" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+                    <svg class="icon-eye-off" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.9 5.8A10.7 10.7 0 0 1 12 5.5c6.2 0 10 6.5 10 6.5a18.2 18.2 0 0 1-3.2 4.1"/><path d="M6.4 7.3A18.3 18.3 0 0 0 2 12s3.8 6.5 10 6.5c1.5 0 2.9-.3 4.2-.9"/><path d="M10.6 10.6a2.5 2.5 0 0 0 2.8 2.8"/><path d="M3 3l18 18"/></svg>
                 </button>
-                <button type="button" id="btn-theme-toggle" class="btn-hdr btn-hdr-icon" onclick="cycleTheme()" title="切换主题 (Auto / Dark / Light)">
+                <button type="button" id="btn-theme-toggle" class="btn-hdr btn-hdr-icon" onclick="cycleTheme()" title="切换主题 (Auto / Dark / Light)" aria-label="切换主题">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
                 </button>
-                <button type="button" id="btn-settings" class="btn-hdr" onclick="openSettingsModal()" title="控制台设置 (快捷键: S)">
-                    <span class="btn-lbl" data-i18n="settings">设置</span>
+                <button type="button" id="btn-settings" class="btn-hdr btn-hdr-icon" onclick="openSettingsModal()" title="控制台设置 (快捷键: S)" aria-label="控制台设置">
+                    <svg class="icon-gear" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/><circle cx="12" cy="12" r="6.5"/></svg>
                 </button>
                 {rot_btn_html}
             </div>

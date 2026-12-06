@@ -538,41 +538,43 @@ body {
     padding: 0;
 }
 
-#btn-refresh-all {
-    min-width: 52px;
-    width: auto;
-    padding: 0 6px;
-}
-
-#btn-mask-toggle {
-    width: 40px;
-    padding: 0;
-}
-
+#btn-refresh-all,
+#btn-mask-toggle,
 #btn-theme-toggle,
+#btn-settings,
 .btn-hdr-icon {
     width: 26px;
     padding: 0;
 }
 
-#btn-settings {
-    width: 40px;
-    padding: 0;
-}
-
-html[lang="en"] #btn-settings {
+#btn-refresh-all.is-refreshing.has-progress {
     width: auto;
-    min-width: 56px;
-    padding: 0 7px;
+    min-width: 54px;
+    padding: 0 6px;
 }
 
-html[lang="en"] #btn-refresh-all {
-    width: auto;
-    min-width: 64px;
-    padding: 0 7px;
+#btn-refresh-all .btn-lbl {
+    font-family: var(--ag-font-mono);
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
 }
 
-#btn-mask-toggle.is-active {
+#btn-mask-toggle .icon-eye-off {
+    display: none;
+}
+
+#btn-mask-toggle.is-active .icon-eye,
+#btn-mask-toggle.active .icon-eye {
+    display: none;
+}
+
+#btn-mask-toggle.is-active .icon-eye-off,
+#btn-mask-toggle.active .icon-eye-off {
+    display: inline-block;
+}
+
+#btn-mask-toggle.is-active,
+#btn-mask-toggle.active {
     background: var(--ag-row-selected);
     color: var(--ag-focus-ring);
     border-color: var(--ag-focus-ring);
@@ -618,9 +620,9 @@ html[lang="en"] #btn-refresh-all {
 
 .hdr-select,
 #btn-rotation-toggle {
-    width: 92px;
-    min-width: 92px;
-    max-width: 92px;
+    width: 88px;
+    min-width: 88px;
+    max-width: 88px;
     padding: 0 20px 0 8px;
     font-weight: 700;
     text-overflow: ellipsis;
@@ -760,7 +762,7 @@ html[lang="en"] #btn-refresh-all {
 }
 
 #tier-filter-select {
-    width: 108px;
+    width: 112px;
 }
 
 .flt-select.filter-active {
@@ -876,11 +878,11 @@ table.acc-table {
 /* Exact 520px Column Sum for 544px Window */
 .col-check { width: 24px; }
 .col-num { width: 20px; }
-.col-tier { width: 62px; }
+.col-tier { width: 70px; }
 .col-email { width: 86px; }
-.col-gemini { width: 140px; }
-.col-claude { width: 140px; }
-.col-actions { width: 48px; }
+.col-gemini { width: 135px; }
+.col-claude { width: 135px; }
+.col-actions { width: 50px; }
 
 /* Sticky Table Header: 26px height */
 thead th {
@@ -1174,20 +1176,20 @@ tbody tr.acc-row > td.col-actions {
     font-variant-numeric: tabular-nums;
 }
 
-/* Tier Badges (uniform 58px centered inside 66px col) */
+/* Tier Badges (uniform 56px centered inside 70px col: 7px breathing space each side) */
 .badge-tier {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     text-align: center;
-    width: 58px;
-    max-width: 58px;
+    width: 56px;
+    max-width: 56px;
     height: 19px;
     padding: 0 2px;
     font-family: var(--ag-font-mono);
     font-size: 9px;
     font-weight: 700;
-    letter-spacing: 0.03em;
+    letter-spacing: 0.01em;
     border: 1px solid transparent;
     cursor: pointer;
     white-space: nowrap;
@@ -1359,7 +1361,7 @@ tbody tr.acc-row.is-refreshing .q-cell {
     50% { box-shadow: inset 3px 0 0 transparent; }
 }
 
-/* Quota Cell (140px total: 3 padL + 16 tag + 3 + 32 bar + 3 + 27 pct + 3 + 50 countdown + 3 padR = 140px) */
+/* Quota Cell (135px total: 3 padL + 16 tag + 3 + 32 bar + 3 + 27 pct + 3 + 45 countdown + 3 padR = 135px) */
 .q-cell {
     padding: 3px 3px;
     vertical-align: middle;
@@ -1450,10 +1452,10 @@ tbody tr.acc-row.is-refreshing .q-cell {
 .q-val.q-lvl-low { color: var(--ag-q-low-fg); }
 .q-val.q-lvl-empty { color: var(--ag-q-empty-fg); }
 
-/* Countdown Slot: 50px right-aligned tabular mono, nowrap, zero ellipsis */
+/* Countdown Slot: 45px right-aligned tabular mono, nowrap, exact 6ch fit for 6d 20h / Capped */
 .q-reset {
-    width: 50px;
-    min-width: 50px;
+    width: 45px;
+    min-width: 45px;
     flex-shrink: 0;
     text-align: right;
     font-family: var(--ag-font-mono);
@@ -1529,9 +1531,9 @@ tbody tr.acc-row.is-refreshing .q-cell {
     user-select: none;
 }
 
-/* Action Buttons: 42px x 22px inside 48px col */
+/* Action Buttons: 44px x 22px inside 50px col */
 .btn-act {
-    width: 42px;
+    width: 44px;
     height: 22px;
     padding: 0;
     display: inline-flex;

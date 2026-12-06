@@ -464,7 +464,7 @@ void AccountModel::loadFromDisk() {
             if (item.gemini38QuotaW < 0.01) {
                 item.gemini38Quota5h = 0.0; // 周耗尽短路 (< 1% 即 0% 用尽)
                 item.gemini38Reset5hTs = 0;
-                item.gemini38Reset5h = tr("Depleted");
+                item.gemini38Reset5h = QStringLiteral("Capped");
             } else {
                 item.gemini38Quota5h = geminiObj.value(QStringLiteral("quota_5h")).toDouble(1.0);
                 const QString gReset5hIso = geminiObj.value(QStringLiteral("reset_time_5h")).toString();
@@ -514,7 +514,7 @@ void AccountModel::loadFromDisk() {
                 if (item.claudeQuotaW < 0.01) {
                     item.claudeQuota5h = 0.0; // 周耗尽短路 (< 1% 即 0% 用尽)
                     item.claudeReset5hTs = 0;
-                    item.claudeReset5h = tr("Depleted");
+                    item.claudeReset5h = QStringLiteral("Capped");
                 } else {
                     item.claudeQuota5h = claudeObj.value(QStringLiteral("quota_5h")).toDouble(1.0);
                     const QString cReset5hIso = claudeObj.value(QStringLiteral("reset_time_5h")).toString();
@@ -705,7 +705,7 @@ void AccountModel::onSecondTick() {
                 anyChanged = true;
             }
             const QString g38R5 = (acc.gemini38QuotaW < 0.01)
-                ? tr("Depleted")
+                ? QStringLiteral("Capped")
                 : format5hCountdown(acc.gemini38Reset5hTs, nowEpoch, acc.gemini38Quota5h);
             if (g38R5 != acc.gemini38Reset5h) { acc.gemini38Reset5h = g38R5; anyChanged = true; }
         }
@@ -728,7 +728,7 @@ void AccountModel::onSecondTick() {
                 anyChanged = true;
             }
             const QString cR5 = (acc.claudeQuotaW < 0.01)
-                ? tr("Depleted")
+                ? QStringLiteral("Capped")
                 : format5hCountdown(acc.claudeReset5hTs, nowEpoch, acc.claudeQuota5h);
             if (cR5 != acc.claudeReset5h) { acc.claudeReset5h = cR5; anyChanged = true; }
         }

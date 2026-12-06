@@ -289,9 +289,11 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertEqual(hub_server._format_live_5h_reset_str("", now_ts), "4h 59m")
 
     def test_sub_half_percent_weekly_shorts_5h_and_skips_warmup(self):
-        """周额度 <0.5% (显示 0%) 时，5H 短路显示 0% 用尽且不显示倒计时，并跳过该桶预热而保留另一健康桶"""
+        """周额度 <0.5% (显示 0%) 时，5H 短路显示 0% Capped 且不显示倒计时，并跳过该桶预热而保留另一健康桶"""
         html_dep = render_quota_cell(1.0, 0.0045, "4h 39m", "5d 12h", model_type="gemini", has_5h=True)
-        self.assertIn("用尽", html_dep)
+        self.assertIn(">Capped<", html_dep)
+        self.assertNotIn(">用尽<", html_dep)
+        self.assertNotIn(">Depleted<", html_dep)
         self.assertIn(">0%<", html_dep)
         self.assertNotIn("100%", html_dep)
         self.assertNotIn("4h 39m", html_dep)

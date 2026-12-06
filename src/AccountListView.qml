@@ -10,7 +10,7 @@ Item {
     // 0. 544px 超瘦锁定宽度的精密列几何常数 (Strict Header-Data Row Synchronization)
     //    innerChromeWidth = 528px (Main 8px L/R margin)
     //    8px 固定开销 = 外框 2px (左右各 1px) + 右侧独立滚动条槽位 6px
-    //    innerTableWidth = 520px = 24 + 20 + 62 + 86 + 140 + 140 + 48
+    //    innerTableWidth = 520px = 24 + 20 + 70 + 86 + 135 + 135 + 50
     // =========================================================================
     readonly property int innerTableWidth: 520
     readonly property int availColsWidth: innerTableWidth
@@ -21,11 +21,11 @@ Item {
 
     readonly property int colCheckWidth: 24
     readonly property int colIndexWidth: 20
-    readonly property int colTierWidth: 62
+    readonly property int colTierWidth: 70
     readonly property int colAccountWidth: 86
-    readonly property int colGeminiWidth: 140
-    readonly property int colClaudeWidth: 140
-    readonly property int colActionWidth: 48
+    readonly property int colGeminiWidth: 135
+    readonly property int colClaudeWidth: 135
+    readonly property int colActionWidth: 50
     readonly property int rowHeight: 38
     readonly property int pageSize: 20
     property int currentPageIndex: 0
@@ -400,10 +400,10 @@ Item {
     }
 
     function formatCountdownText(rawVal, quotaW, is5h) {
-        if (is5h && quotaW < 0.01) return qsTr("Depleted");
+        if (is5h && quotaW < 0.01) return "Capped";
         if (!rawVal || rawVal === "--" || rawVal === "—") return is5h ? "4h 59m" : "6d 23h";
         if (rawVal === "待预热" || rawVal === "满额" || rawVal === "Full") return is5h ? "4h 59m" : "6d 23h";
-        if (rawVal === "用尽") return qsTr("Depleted");
+        if (rawVal === "用尽" || rawVal === "Depleted" || rawVal === "Capped") return "Capped";
         if (rawVal === "即将恢复" || rawVal === "即将重置") return qsTr("Soon");
         return rawVal;
     }
@@ -456,7 +456,7 @@ Item {
     function buildQuotaTooltip(label, rawVal, quotaW, is5h, resetTs, syncAgeStr, isOptimistic, scopeMissing) {
         var base = "";
         if (is5h && quotaW < 0.01) {
-            base = label + ": " + qsTr("Depleted");
+            base = label + ": Capped";
         } else if (!is5h && isOptimistic) {
             base = label + ": " + qsTr("Pending");
         } else {
@@ -1475,7 +1475,7 @@ Item {
                             }
 
                             // -------------------------------------------------
-                            // Col 3: 类别徽章 (68px: 20x ULTRA 60px / PRO / FREE)
+                            // Col 3: 类别徽章 (70px: 56px 统一徽章居中，两侧 7px 舒适留白)
                             // -------------------------------------------------
                             Item {
                                 Layout.preferredWidth: colTierWidth
@@ -1489,7 +1489,7 @@ Item {
                                     readonly property bool isUltraBadge: Boolean(model.isUltra)
                                     readonly property bool isProBadge: !Boolean(model.claudeDisabled) && (model.tier !== "FREE")
                                     anchors.centerIn: parent
-                                    width: 58
+                                    width: 56
                                     height: 19
                                     radius: 0
                                     color: isUltraBadge ?
@@ -1510,7 +1510,7 @@ Item {
                                         font.family: theme.monoFont
                                         font.pixelSize: 9
                                         font.weight: Font.Bold
-                                        font.letterSpacing: 0.3
+                                        font.letterSpacing: 0.1
                                         renderType: Text.NativeRendering
                                         color: tierBadge.isUltraBadge ?
                                                ((theme && theme.badgeUltraFg) ? theme.badgeUltraFg : ((theme && theme.mode === "light") ? "#78350F" : "#FDE68A")) :
@@ -1935,8 +1935,8 @@ Item {
 
                                         Text {
                                             readonly property bool soon: accountListView.isImminentReset(model.gemini38Reset5h, model.gemini38QuotaW, true, model.gemini38Reset5hTs || 0)
-                                            Layout.preferredWidth: 50
-                                            Layout.minimumWidth: 50
+                                            Layout.preferredWidth: 45
+                                            Layout.minimumWidth: 45
                                             text: accountListView.formatCountdownText(model.gemini38Reset5h, model.gemini38QuotaW, true)
                                             font.family: theme.monoFont
                                             font.pixelSize: 10
@@ -2044,8 +2044,8 @@ Item {
                                         Text {
                                             readonly property bool isOptimistic: Boolean(model.quotaOptimistic)
                                             readonly property bool soon: !isOptimistic && accountListView.isImminentReset(model.gemini38ResetW, model.gemini38QuotaW, false, model.gemini38ResetWTs || 0)
-                                            Layout.preferredWidth: 50
-                                            Layout.minimumWidth: 50
+                                            Layout.preferredWidth: 45
+                                            Layout.minimumWidth: 45
                                             text: isOptimistic ? qsTr("Pending") : accountListView.formatCountdownText(model.gemini38ResetW, model.gemini38QuotaW, false)
                                             font.family: theme.monoFont
                                             font.pixelSize: 10
@@ -2199,8 +2199,8 @@ Item {
 
                                         Text {
                                             readonly property bool soon: accountListView.isImminentReset(model.claudeReset5h, model.claudeQuotaW, true, model.claudeReset5hTs || 0)
-                                            Layout.preferredWidth: 50
-                                            Layout.minimumWidth: 50
+                                            Layout.preferredWidth: 45
+                                            Layout.minimumWidth: 45
                                             text: accountListView.formatCountdownText(model.claudeReset5h, model.claudeQuotaW, true)
                                             font.family: theme.monoFont
                                             font.pixelSize: 10
@@ -2308,8 +2308,8 @@ Item {
                                         Text {
                                             readonly property bool isOptimistic: Boolean(model.quotaOptimistic)
                                             readonly property bool soon: !isOptimistic && accountListView.isImminentReset(model.claudeResetW, model.claudeQuotaW, false, model.claudeResetWTs || 0)
-                                            Layout.preferredWidth: 50
-                                            Layout.minimumWidth: 50
+                                            Layout.preferredWidth: 45
+                                            Layout.minimumWidth: 45
                                             text: isOptimistic ? qsTr("Pending") : accountListView.formatCountdownText(model.claudeResetW, model.claudeQuotaW, false)
                                             font.family: theme.monoFont
                                             font.pixelSize: 10
@@ -2371,7 +2371,7 @@ Item {
                                     id: btnInUse
                                     anchors.centerIn: parent
                                     visible: model.isActive
-                                    width: 42
+                                    width: 44
                                     height: 22
                                     radius: 0
                                     color: (theme && theme.mode === "light") ? "#1B4D3E" : "#225D4A"
@@ -2403,7 +2403,7 @@ Item {
                                     id: btnRegionUnlock
                                     anchors.centerIn: parent
                                     visible: !model.isActive && Boolean(model.regionRestricted)
-                                    width: 42
+                                    width: 44
                                     height: 22
                                     radius: 0
                                     color: (theme && theme.mode === "light") ?
@@ -2441,7 +2441,7 @@ Item {
                                 Rectangle {
                                     anchors.centerIn: parent
                                     visible: !model.isActive && !Boolean(model.regionRestricted) && model.isBlocked
-                                    width: 42
+                                    width: 44
                                     height: 22
                                     radius: 0
                                     color: (theme && theme.mode === "light") ?
@@ -2480,7 +2480,7 @@ Item {
                                     id: btnSwitch
                                     anchors.centerIn: parent
                                     visible: !model.isActive && !Boolean(model.regionRestricted) && !model.isBlocked
-                                    width: 42
+                                    width: 44
                                     height: 22
                                     radius: 0
                                     color: btnSwitchMouse.containsMouse ?

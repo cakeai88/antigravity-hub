@@ -28,8 +28,8 @@
             rotGemini: '全局轮转',
             rotUltra: '仅 Ultra',
             rotPro: 'PRO 轮转',
-            rotOpus: 'Claude 轮转',
-            rotFree: 'FREE 轮转',
+            rotOpus: 'Claude',
+            rotFree: 'FREE',
             rotOff: '关闭轮转',
             thTier: '类别',
             thEmail: '账号',
@@ -49,7 +49,7 @@
             unlockBtn: '解锁',
             noClaude: '无 Claude',
             full: '满额',
-            depleted: '用尽',
+            depleted: 'Capped',
             soon: '0s',
             copied: '已复制账号: ',
             copiedMasked: '已复制脱敏保护账号',
@@ -123,18 +123,18 @@
             statusUsable: 'Status: Usable',
             statusPlentiful: 'Status: Plentiful',
             statusWarning: 'Status: Warning',
-            statusExhausted: 'Status: Exhausted',
+            statusExhausted: 'Status: Capped',
             statusBlocked: 'Status: Blocked',
             tierAll: 'Tier: All',
             tierUltra: 'Tier: 20x ULTRA',
             tierPro: 'Tier: PRO',
             tierFree: 'Tier: FREE',
-            rotGemini: 'All · Gemini',
-            rotUltra: 'Ultra Only',
-            rotPro: 'PRO Only',
-            rotOpus: 'Claude Only',
-            rotFree: 'FREE Only',
-            rotOff: 'Rotation Off',
+            rotGemini: 'All',
+            rotUltra: 'Ultra',
+            rotPro: 'PRO',
+            rotOpus: 'Claude',
+            rotFree: 'FREE',
+            rotOff: 'Off',
             thTier: 'Tier',
             thEmail: 'Account',
             thActions: 'Action',
@@ -147,13 +147,13 @@
             batchExport: 'Export',
             batchDelete: 'Delete',
             batchCancel: 'Cancel',
-            inUse: 'Active',
+            inUse: 'In Use',
             switchBtn: 'Switch',
             unblockBtn: 'Unblock',
             unlockBtn: 'Unlock',
             noClaude: 'No Claude',
             full: 'Full',
-            depleted: 'Depleted',
+            depleted: 'Capped',
             soon: '0s',
             copied: 'Copied: ',
             copiedMasked: 'Copied masked account',
@@ -369,6 +369,55 @@
         applyTheme(next);
     }
 
+    function localizeDynamicDom() {
+        const rotSel = document.getElementById('btn-rotation-toggle');
+        if (rotSel) {
+            const map = { gemini: 'rotGemini', ultra_only: 'rotUltra', pro_only: 'rotPro', opus_55: 'rotOpus', free_only: 'rotFree', off: 'rotOff' };
+            Array.from(rotSel.options).forEach(opt => {
+                if (map[opt.value]) opt.textContent = t(map[opt.value]);
+            });
+        }
+
+        const setThLabel = (sel, text) => {
+            const th = document.querySelector(sel);
+            if (!th) return;
+            const ind = th.querySelector('.sort-ind');
+            if (ind) {
+                th.textContent = text + ' ';
+                th.appendChild(ind);
+            } else {
+                th.textContent = text;
+            }
+        };
+        setThLabel('th.th-tier', t('thTier'));
+        setThLabel('th.th-email', t('thEmail'));
+        setThLabel('th.th-actions', t('thActions'));
+
+        getRows().forEach(row => {
+            const inUse = row.querySelector('.btn-in-use');
+            if (inUse) inUse.textContent = t('inUse');
+            const sw = row.querySelector('.btn-switch');
+            if (sw && !sw.classList.contains('is-disabled')) sw.textContent = t('switchBtn');
+            const ul = row.querySelector('.btn-region-unlock');
+            if (ul) ul.textContent = t('unlockBtn');
+            const ub = row.querySelector('.btn-unblock');
+            if (ub) ub.textContent = ub.getAttribute('data-watching') === '1' ? t('unblockWatchingBtn') : t('unblockBtn');
+            const nc = row.querySelector('.q-disabled');
+            if (nc) nc.textContent = t('noClaude');
+        });
+
+        const sc = document.getElementById('footer-shortcuts');
+        if (sc) {
+            sc.innerHTML = state.lang === 'en'
+                ? '<kbd>J/K</kbd> Select <kbd>Enter</kbd> Switch <kbd>/</kbd> Search <kbd>?</kbd> Help'
+                : '<kbd>J/K</kbd> 选择 <kbd>Enter</kbd> 切换 <kbd>/</kbd> 搜索 <kbd>?</kbd> 帮助';
+        }
+        const fSum = document.getElementById('footer-tier-summary');
+        if (fSum && state.lang === 'en' && fSum.textContent.startsWith('共 ')) {
+            fSum.textContent = fSum.textContent.replace(/^共\s+/, '');
+        }
+    }
+
     function applyLanguage(lang) {
         state.lang = VALID_LANGS.includes(lang) ? lang : 'zh-CN';
         lsSet('hub_lang', state.lang);
@@ -381,14 +430,14 @@
             else if (addBtn.childNodes.length === 1 && addBtn.childNodes[0].nodeType === 3) addBtn.textContent = t('add');
         }
         const refBtn = document.getElementById('btn-refresh-all');
-        if (refBtn) {
-            const sp = refBtn.querySelector('.btn-lbl');
-            if (sp) sp.textContent = t('refresh');
+        if (refBtn && !state.isRefreshing) {
+            refBtn.title = state.lang === 'en' ? 'Refresh all pool quotas (R)' : '手动刷新全池配额 (快捷键: R)';
+            refBtn.setAttribute('aria-label', t('refresh'));
         }
         const setBtn = document.getElementById('btn-settings');
         if (setBtn) {
-            const sp = setBtn.querySelector('.btn-lbl');
-            if (sp) sp.textContent = t('settings');
+            setBtn.title = state.lang === 'en' ? 'Console settings (S)' : '控制台设置 (快捷键: S)';
+            setBtn.setAttribute('aria-label', t('settings'));
         }
         const searchIn = getSearchInput();
         if (searchIn) searchIn.placeholder = t('searchPlaceholder');
@@ -415,13 +464,6 @@
                 if (map[opt.value]) opt.textContent = t(map[opt.value]);
             });
         }
-        const rotSel = document.getElementById('btn-rotation-toggle');
-        if (rotSel) {
-            const map = { gemini: 'rotGemini', ultra_only: 'rotUltra', pro_only: 'rotPro', opus_55: 'rotOpus', free_only: 'rotFree', off: 'rotOff' };
-            Array.from(rotSel.options).forEach(opt => {
-                if (map[opt.value]) opt.textContent = t(map[opt.value]);
-            });
-        }
 
         const offlineBanner = document.getElementById('offline-banner');
         if (offlineBanner) {
@@ -429,9 +471,10 @@
             if (sp) sp.textContent = t('offlineMsg');
         }
 
-        const cfgLang = document.getElementById('cfg-lang');
+        const cfgLang = document.getElementById('cfg-language') || document.getElementById('cfg-lang');
         if (cfgLang) cfgLang.value = state.lang;
 
+        localizeDynamicDom();
         applyMask();
         tickCountdowns();
         filterTable();
@@ -598,9 +641,9 @@
             const winType = el.getAttribute('data-window') || 'w';
             const unwarmed = el.getAttribute('data-unwarmed') === '1';
 
-            if (el.classList.contains('q-reset-exhausted')) {
+            if (el.classList.contains('q-reset-exhausted') || el.classList.contains('q-reset-empty')) {
                 el.classList.remove('q-reset-imminent');
-                el.textContent = t('depleted');
+                el.textContent = 'Capped';
                 return;
             }
             if (el.classList.contains('q-reset-optimistic')) {
@@ -655,6 +698,12 @@
         const maskBtn = document.getElementById('btn-mask-toggle');
         if (maskBtn) {
             maskBtn.classList.toggle('active', state.isMasked);
+            maskBtn.classList.toggle('is-active', state.isMasked);
+            const tip = state.isMasked
+                ? (state.lang === 'en' ? 'Unmask accounts (M)' : '切换为明文显示 (快捷键: M)')
+                : (state.lang === 'en' ? 'Mask accounts (M)' : '切换账号打码脱敏 (快捷键: M)');
+            maskBtn.title = tip;
+            maskBtn.setAttribute('aria-label', state.isMasked ? t('unmask') : t('mask'));
             const lbl = maskBtn.querySelector('.btn-lbl') || document.getElementById('btn-mask-text');
             if (lbl) lbl.textContent = state.isMasked ? t('unmask') : t('mask');
         }
@@ -1159,6 +1208,7 @@
             trs.forEach(tr => tbody.appendChild(document.importNode(tr, true)));
             if (emptyRow) tbody.appendChild(emptyRow);
 
+            localizeDynamicDom();
             filterTable();
             applyMask();
             tickCountdowns();
@@ -1302,7 +1352,12 @@
     function setRefreshButtonLabel(targetBtn, text) {
         if (!targetBtn) return;
         const lbl = document.getElementById('btn-refresh-lbl') || targetBtn.querySelector('.btn-lbl');
-        if (lbl) lbl.textContent = text;
+        const hasText = Boolean(text && String(text).trim().length > 0);
+        targetBtn.classList.toggle('has-progress', hasText);
+        if (lbl) {
+            lbl.textContent = hasText ? String(text) : '';
+            lbl.hidden = !hasText;
+        }
     }
 
     function finishRefreshUI(targetBtn) {
@@ -1318,8 +1373,8 @@
         setLoadingBar(false, 0, 0);
         if (targetBtn) {
             targetBtn.disabled = false;
-            targetBtn.classList.remove('is-spinning', 'is-refreshing');
-            setRefreshButtonLabel(targetBtn, t('refresh'));
+            targetBtn.classList.remove('is-spinning', 'is-refreshing', 'has-progress');
+            setRefreshButtonLabel(targetBtn, '');
         }
     }
 
@@ -2245,6 +2300,8 @@
                     warmup_stagger_sec: warmupStagger,
                     background_usage_polling: bgUsage,
                     account_mask: state.isMasked,
+                    theme_mode: themeVal,
+                    language: langVal,
                     quota_stale_refresh_sec: Number.isFinite(autoRefreshSecVal) ? autoRefreshSecVal : 7200,
                     hide_exhausted: state.hideExhausted
                 })

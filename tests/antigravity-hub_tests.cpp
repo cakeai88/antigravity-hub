@@ -92,6 +92,9 @@ private slots:
     // v5.5.0 Quota Refresh Progress, Freshness Roles & Single-Row Refresh Invariants
     void v550QuotaRefreshAndFreshnessInvariants();
 
+    // v5.5.4 Language Switch Non-Reset, Icon-Only Header, Unified Capped & Tier Spacing Invariants
+    void v554LanguageSwitchAndIconHeaderInvariants();
+
     void cleanupTestCase();
 };
 
@@ -1407,9 +1410,11 @@ void AntigravityHubTests::accountListViewVisualDenoisingInvariants() {
     QVERIFY2(!content.contains(QStringLiteral("(周额度)")),
              "MANDATORY DENOISING VIOLATION: '(周额度)' found in AccountListView.qml");
 
-    // 3. Weekly depletion short-circuit to 0% & Depleted, zero decimal pct formats
-    QVERIFY2(content.contains(QStringLiteral("qsTr(\"Depleted\")")) || content.contains(QStringLiteral("qsTr(\"Weekly Depleted\")")) || content.contains(QStringLiteral("qsTr(\"用尽\")")),
-             "AccountListView.qml missing Depleted short-circuit handler");
+    // 3. Weekly depletion short-circuit to 0% & unified 6-char Capped, zero decimal pct formats
+    QVERIFY2(content.contains(QStringLiteral("\"Capped\"")),
+             "AccountListView.qml missing unified 6-char Capped short-circuit handler");
+    QVERIFY2(!content.contains(QStringLiteral("qsTr(\"Depleted\")")),
+             "v5.5.4 VIOLATION: AccountListView.qml must use unified 6-char 'Capped' instead of qsTr(\"Depleted\")");
     QVERIFY2(!content.contains(QStringLiteral("toFixed(1)")),
              "MANDATORY INTEGER PCT VIOLATION: .toFixed(1) found in AccountListView.qml");
     QVERIFY2(!content.contains(QStringLiteral("\"0.0%\"")),
@@ -1442,8 +1447,12 @@ void AntigravityHubTests::accountListViewVisualDenoisingInvariants() {
              "v5.4.3 SettingsDialog.qml must display version badge with live sync dot");
     QVERIFY2(!headerContent.contains(QStringLiteral("#EF4444")),
              "MANDATORY COLOR VIOLATION: Pure red '#EF4444' found in HeaderBar.qml");
-    QVERIFY2(!headerContent.contains(QStringLiteral("name: \"gear\"")),
-             "MANDATORY DENOISING VIOLATION: Gear logo found in HeaderBar settings capsule");
+    QVERIFY2(headerContent.contains(QStringLiteral("name: \"gear\"")),
+             "v5.5.4: HeaderBar settingsCapsule must use universal gear vector icon (zero English truncation)");
+    QVERIFY2(headerContent.contains(QStringLiteral("\"eye-off\"")) && headerContent.contains(QStringLiteral("\"eye\"")),
+             "v5.5.4: HeaderBar maskCapsule must use universal eye/eye-off vector icons");
+    QVERIFY2(!headerContent.contains(QStringLiteral("id: maskText")) && !headerContent.contains(QStringLiteral("id: settText")),
+             "v5.5.4 VIOLATION: HeaderBar mask/settings capsules must be icon-only (no truncated text labels)");
     QVERIFY2(!headerContent.contains(QStringLiteral("topgCapsule")),
              "v4.2.0 VIOLATION: TopG capsule must be removed from HeaderBar.qml");
     QVERIFY2(!headerContent.contains(QStringLiteral("\"TopG\"")),
@@ -1638,18 +1647,20 @@ void AntigravityHubTests::v250TableColumnsFixedGeometryInvariants() {
     QVERIFY2(!content.contains(QStringLiteral("visible: tierBadge.isProRow")), "v4.7.0 VIOLATION: meaningless square dot inside tierBadge must be removed");
     QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolCheckWidth\s*:\s*24\b)"))), "colCheckWidth != 24");
     QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolIndexWidth\s*:\s*20\b)"))), "colIndexWidth != 20");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolTierWidth\s*:\s*62\b)"))), "colTierWidth != 62");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolActionWidth\s*:\s*48\b)"))), "colActionWidth != 48");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolTierWidth\s*:\s*70\b)"))), "colTierWidth != 70");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolGeminiWidth\s*:\s*135\b)"))), "colGeminiWidth != 135");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolClaudeWidth\s*:\s*135\b)"))), "colClaudeWidth != 135");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolActionWidth\s*:\s*50\b)"))), "colActionWidth != 50");
     QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\browHeight\s*:\s*38\b)"))), "rowHeight != 38");
-    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bLayout\.minimumWidth\s*:\s*50\b)"))), "50px countdown slot missing");
+    QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bLayout\.minimumWidth\s*:\s*45\b)"))), "45px countdown slot missing");
 
     QVERIFY2(!content.contains(QStringLiteral("pinTopBtn")), "v5.5.1 VIOLATION: pinTopBtn must be removed from AccountListView");
     QVERIFY2(!content.contains(QStringLiteral("copyQuickBtn")), "v5.5.1 VIOLATION: copyQuickBtn must be removed from AccountListView");
     QVERIFY2(content.contains(QStringLiteral("refreshQuickBtn")), "v5.5.1: refreshQuickBtn must be preserved");
     QVERIFY2(content.contains(QRegularExpression(QStringLiteral(R"(\bcolAccountWidth\s*:\s*86\b)"))), "colAccountWidth != 86");
 
-    // Exact arithmetic base sum check at 544px (innerTableWidth = 520): 24 + 20 + 62 + 86 + 140 + 140 + 48 == 520
-    const int baseColumnWidth = 24 + 20 + 62 + 86 + 140 + 140 + 48;
+    // Exact arithmetic base sum check at 544px (innerTableWidth = 520): 24 + 20 + 70 + 86 + 135 + 135 + 50 == 520
+    const int baseColumnWidth = 24 + 20 + 70 + 86 + 135 + 135 + 50;
     QCOMPARE(baseColumnWidth, 520);
 
     // Verify v4.3.1 paging (20 per page) and adaptive scrollbar (shows when > 15 accounts)
@@ -2440,7 +2451,7 @@ void AntigravityHubTests::v410PrewarmCountdownNeverMaskedAsFullInvariants() {
     QCOMPARE(AccountModel::formatCountdown(nowEpoch + 6 * 86400 + 23 * 3600, nowEpoch), QStringLiteral("6d 23h"));
 
     QCOMPARE(model.data(model.index(rowSubHalf, 0), AccountModel::Gemini38Quota5hRole).toDouble(), 0.0);
-    QCOMPARE(model.data(model.index(rowSubHalf, 0), AccountModel::Gemini38Reset5hRole).toString(), QStringLiteral("Depleted"));
+    QCOMPARE(model.data(model.index(rowSubHalf, 0), AccountModel::Gemini38Reset5hRole).toString(), QStringLiteral("Capped"));
     QCOMPARE(model.data(model.index(rowSubHalf, 0), AccountModel::StatusRole).toString(), QStringLiteral("EXHAUSTED"));
     QVERIFY(model.data(model.index(rowSubHalf, 0), AccountModel::ClaudeReset5hRole).toString().contains(QStringLiteral("h ")));
 
@@ -2452,7 +2463,7 @@ void AntigravityHubTests::v410PrewarmCountdownNeverMaskedAsFullInvariants() {
     QVERIFY(cResetAfterTick.contains(QStringLiteral("h ")));
     QVERIFY(gResetAfterTick != QStringLiteral("满额"));
     QVERIFY(cResetAfterTick != QStringLiteral("满额"));
-    QCOMPARE(model.data(model.index(rowSubHalf, 0), AccountModel::Gemini38Reset5hRole).toString(), QStringLiteral("Depleted"));
+    QCOMPARE(model.data(model.index(rowSubHalf, 0), AccountModel::Gemini38Reset5hRole).toString(), QStringLiteral("Capped"));
 
     if (prevHubDir.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_DIR");
     else qputenv("ANTIGRAVITY_HUB_DIR", prevHubDir);
@@ -2969,6 +2980,137 @@ void AntigravityHubTests::v550QuotaRefreshAndFreshnessInvariants() {
         QVERIFY2(zhObj.contains(k), qPrintable(QStringLiteral("Missing v5.5.0 key in zh-CN.json: ") + k));
     }
 
+    if (prevHubDir.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_DIR");
+    else qputenv("ANTIGRAVITY_HUB_DIR", prevHubDir.toLocal8Bit());
+}
+
+void AntigravityHubTests::v554LanguageSwitchAndIconHeaderInvariants() {
+    const QString prevHubDir = qEnvironmentVariable("ANTIGRAVITY_HUB_DIR");
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    QDir(tempDir.path()).mkpath("data");
+
+    QFile langFile(tempDir.filePath("lang"));
+    QVERIFY(langFile.open(QIODevice::WriteOnly));
+    langFile.write("zh-CN\n");
+    langFile.close();
+
+    QJsonObject accs;
+    QJsonObject depAcc;
+    depAcc["email"] = QStringLiteral("capped@example.com");
+    depAcc["tier"] = QStringLiteral("PRO");
+    depAcc["has_5h"] = true;
+    depAcc["gemini"] = QJsonObject{{"quota_5h", 1.0}, {"quota_weekly", 0.0}};
+    depAcc["claude"] = QJsonObject{{"quota_5h", 1.0}, {"quota_weekly", 0.0}};
+    accs["capped@example.com"] = depAcc;
+
+    QJsonObject rootDoc;
+    rootDoc["active_email"] = QStringLiteral("capped@example.com");
+    rootDoc["accounts"] = accs;
+    QFile f(tempDir.filePath("data/accounts_hub.json"));
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write(QJsonDocument(rootDoc).toJson());
+    f.close();
+    qputenv("ANTIGRAVITY_HUB_DIR", tempDir.path().toLocal8Bit());
+
+    // 1. AccountModel weekly depletion short-circuit must emit exact 6-char 'Capped'
+    AccountModel accountModel;
+    QCOMPARE(accountModel.rowCount(), 1);
+    const QString g5Reset = accountModel.data(accountModel.index(0, 0), AccountModel::Gemini38Reset5hRole).toString();
+    const QString c5Reset = accountModel.data(accountModel.index(0, 0), AccountModel::ClaudeReset5hRole).toString();
+    QCOMPARE(g5Reset, QStringLiteral("Capped"));
+    QCOMPARE(c5Reset, QStringLiteral("Capped"));
+    QCOMPARE(g5Reset.length(), 6);
+
+    // 2. Verify QML Main + SettingsDialog live language switch does NOT reset ComboBoxes back to index 0
+    QQmlEngine engine;
+    engine.addImageProvider(QStringLiteral("icons"), new IconProvider());
+
+    Theme theme(tempDir.path());
+    Translator translator(tempDir.filePath("lang"), ":/i18n");
+    QCoreApplication::installTranslator(&translator);
+    QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
+
+    BackendController backend;
+    AccountFilterProxyModel proxyModel;
+    proxyModel.setSourceModel(&accountModel);
+
+    QQmlContext *ctx = engine.rootContext();
+    ctx->setContextProperty(QStringLiteral("theme"), &theme);
+    ctx->setContextProperty(QStringLiteral("translator"), &translator);
+    ctx->setContextProperty(QStringLiteral("backend"), &backend);
+    ctx->setContextProperty(QStringLiteral("backendController"), &backend);
+    ctx->setContextProperty(QStringLiteral("accountModel"), &accountModel);
+    ctx->setContextProperty(QStringLiteral("proxyModel"), &proxyModel);
+    ctx->setContextProperty(QStringLiteral("accountFilterProxyModel"), &proxyModel);
+
+    QQmlComponent comp(&engine, QUrl(QStringLiteral("qrc:/Main.qml")));
+    QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+    QScopedPointer<QObject> rootObj(comp.create());
+    QVERIFY(rootObj != nullptr);
+    QQuickWindow *win = qobject_cast<QQuickWindow *>(rootObj.data());
+    QVERIFY(win != nullptr);
+    win->show();
+    QCoreApplication::processEvents();
+
+    // 2a. Header icon capsules must be uniform 26px squares (zero text truncation)
+    auto *refCap = rootObj->findChild<QQuickItem *>(QStringLiteral("refreshCapsule"));
+    auto *maskCap = rootObj->findChild<QQuickItem *>(QStringLiteral("maskCapsule"));
+    auto *themeCap = rootObj->findChild<QQuickItem *>(QStringLiteral("themeCapsule"));
+    auto *settCap = rootObj->findChild<QQuickItem *>(QStringLiteral("settingsCapsule"));
+    auto *rotCombo = rootObj->findChild<QQuickItem *>(QStringLiteral("rotationCombo"));
+    QVERIFY(refCap && maskCap && themeCap && settCap && rotCombo);
+    QCOMPARE(qRound(refCap->width()), 26);
+    QCOMPARE(qRound(maskCap->width()), 26);
+    QCOMPARE(qRound(themeCap->width()), 26);
+    QCOMPARE(qRound(settCap->width()), 26);
+    QVERIFY(rotCombo->mapToScene(QPointF(rotCombo->width(), 0)).x() <= 544.0);
+
+    // 2b. Simulate user opening Settings, picking non-zero options, switching to English, and clicking Save & Apply
+    QObject *settingsDlg = rootObj->findChild<QObject *>(QStringLiteral("settingsDialog"));
+    QVERIFY(settingsDlg != nullptr);
+    QVERIFY(QMetaObject::invokeMethod(settingsDlg, "open"));
+    QCoreApplication::processEvents();
+
+    QObject *rotModeCombo = settingsDlg->findChild<QObject *>(QStringLiteral("rotationModeCombo"));
+    QObject *themeModeCombo = settingsDlg->findChild<QObject *>(QStringLiteral("themeModeCombo"));
+    QObject *langCombo = settingsDlg->findChild<QObject *>(QStringLiteral("languageCombo"));
+    QObject *autoRefCombo = settingsDlg->findChild<QObject *>(QStringLiteral("autoRefreshCombo"));
+    QVERIFY(rotModeCombo && themeModeCombo && langCombo && autoRefCombo);
+
+    // Select non-zero options before switching language
+    rotModeCombo->setProperty("currentIndex", 1); // ultra_only
+    QVERIFY(QMetaObject::invokeMethod(rotModeCombo, "activated", Q_ARG(int, 1)));
+    themeModeCombo->setProperty("currentIndex", 1); // dark
+    QVERIFY(QMetaObject::invokeMethod(themeModeCombo, "activated", Q_ARG(int, 1)));
+    autoRefCombo->setProperty("currentIndex", 2); // 3600
+    QVERIFY(QMetaObject::invokeMethod(autoRefCombo, "activated", Q_ARG(int, 2)));
+
+    // Switch language to English (index 1 -> "en"), which fires QQmlEngine::retranslate()
+    langCombo->setProperty("currentIndex", 1);
+    QVERIFY(QMetaObject::invokeMethod(langCombo, "activated", Q_ARG(int, 1)));
+    QCoreApplication::processEvents();
+    QCoreApplication::processEvents();
+
+    // Critical regression check: languageCombo and all sibling combos MUST stay on their chosen indices (never reset to 0)
+    QCOMPARE(langCombo->property("currentIndex").toInt(), 1);
+    QCOMPARE(settingsDlg->property("selectedLang").toString(), QStringLiteral("en"));
+    QCOMPARE(rotModeCombo->property("currentIndex").toInt(), 1);
+    QCOMPARE(themeModeCombo->property("currentIndex").toInt(), 1);
+    QCOMPARE(autoRefCombo->property("currentIndex").toInt(), 2);
+
+    QSignalSpy savedSpy(settingsDlg, SIGNAL(settingsSaved(QVariant)));
+    QVERIFY(QMetaObject::invokeMethod(settingsDlg, "saveAndApply"));
+    QCoreApplication::processEvents();
+    QCOMPARE(savedSpy.count(), 1);
+    const QVariantMap savedPayload = savedSpy.takeFirst().at(0).toMap();
+    QCOMPARE(savedPayload.value(QStringLiteral("language")).toString(), QStringLiteral("en"));
+    QCOMPARE(savedPayload.value(QStringLiteral("mode")).toString(), QStringLiteral("ultra_only"));
+    QCOMPARE(savedPayload.value(QStringLiteral("theme_mode")).toString(), QStringLiteral("dark"));
+    QCOMPARE(savedPayload.value(QStringLiteral("quota_stale_refresh_sec")).toInt(), 3600);
+    QCOMPARE(translator.overrideLanguage(), QStringLiteral("en"));
+
+    QCoreApplication::removeTranslator(&translator);
     if (prevHubDir.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_DIR");
     else qputenv("ANTIGRAVITY_HUB_DIR", prevHubDir.toLocal8Bit());
 }

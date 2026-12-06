@@ -81,8 +81,10 @@ class V540ZeroBlueUiTests(unittest.TestCase):
 
     def test_badge_uniform_width_and_zero_blue_checkbox_layout(self):
         css = (ROOT / "hub" / "dashboard.css").read_text(encoding="utf-8")
-        self.assertRegex(css, r"\.badge-tier\b[\s\S]*?width:\s*58px\s*;")
+        self.assertRegex(css, r"\.badge-tier\b[\s\S]*?width:\s*56px\s*;")
         self.assertRegex(css, r"\.badge-tier\b[\s\S]*?justify-content:\s*center\s*;")
+        self.assertNotIn('html[lang="en"] #btn-settings', css)
+        self.assertNotIn('html[lang="en"] #btn-refresh-all', css)
         self.assertIn(".badge-ultra", css)
         self.assertIn(".badge-pro", css)
         self.assertIn(".badge-free", css)
@@ -127,8 +129,10 @@ class V540ZeroBlueUiTests(unittest.TestCase):
         self.assertIn('id="btn-add-account"', html)
         self.assertIn("+ 添加", html)
         self.assertIn('value="20x_ultra"', html)
-        for col_w in ("24px", "20px", "62px", "86px", "140px", "48px"):
+        for col_w in ("24px", "20px", "70px", "86px", "135px", "50px"):
             self.assertIn(col_w, html)
+        for icon_cls in ("icon-refresh", "icon-eye", "icon-eye-off", "icon-gear"):
+            self.assertIn(icon_cls, html)
         self.assertNotIn('data-act="pin"', html)
         self.assertNotIn('data-act="copy"', html)
         self.assertIn('data-act="refresh"', html)

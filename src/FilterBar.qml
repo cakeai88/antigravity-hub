@@ -283,12 +283,12 @@ Item {
         }
 
         // -------------------------------------------------------------
-        // 3. Simplified Tier Filter Dropdown (108px x 28px: ALL / 20x_ultra / PRO / FREE)
+        // 3. Simplified Tier Filter Dropdown (112px x 28px: ALL / 20x_ultra / PRO / FREE)
         // -------------------------------------------------------------
         ComboBox {
             id: tierCombo
             objectName: "tierCombo"
-            Layout.preferredWidth: 108
+            Layout.preferredWidth: 112
             Layout.preferredHeight: 28
             activeFocusOnTab: true
             textRole: "label"
@@ -348,9 +348,9 @@ Item {
                 leftPadding: 7
                 rightPadding: 18
                 text: tierCombo.displayText
-                font.family: theme.monoFont
+                font.family: tierCombo.isFiltered ? theme.monoFont : theme.uiFont
                 font.pixelSize: 11
-                font.weight: tierCombo.isFiltered ? Font.Bold : Font.DemiBold
+                font.weight: tierCombo.isFiltered ? Font.DemiBold : Font.Normal
                 renderType: Text.NativeRendering
                 elide: Text.ElideRight
                 verticalAlignment: Text.AlignVCenter

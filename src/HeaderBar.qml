@@ -173,13 +173,14 @@ Rectangle {
             }
         }
 
-        // 2. Manual Refresh Capsule (52px fixed width, spinning icon, live done/total)
+        // 2. Manual Refresh Icon Capsule (26px idle, expands to 54px with live done/total)
         Rectangle {
             id: refreshCapsule
             objectName: "refreshCapsule"
             readonly property bool isRefreshing: Boolean(backend && backend.isRefreshing)
+            readonly property bool showProgressText: isRefreshing && Boolean(backend && backend.refreshTotal > 0)
             height: 26
-            Layout.preferredWidth: 52
+            Layout.preferredWidth: showProgressText ? 54 : 26
             radius: 0
             Layout.alignment: Qt.AlignVCenter
             activeFocusOnTab: true
@@ -217,13 +218,12 @@ Rectangle {
 
             RowLayout {
                 anchors.centerIn: parent
-                width: Math.min(implicitWidth, parent.width - 6)
-                spacing: 3
+                spacing: refreshCapsule.showProgressText ? 3 : 0
 
                 AppIcon {
                     id: refreshIcon
                     name: "refresh"
-                    size: 11
+                    size: refreshCapsule.showProgressText ? 11 : 13
                     tint: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                     RotationAnimation on rotation {
                         running: refreshCapsule.isRefreshing
@@ -237,14 +237,11 @@ Rectangle {
 
                 Text {
                     id: refreshLabel
-                    Layout.fillWidth: true
-                    text: (refreshCapsule.isRefreshing && backend && backend.refreshTotal > 0) ?
-                          (backend.refreshDone + "/" + backend.refreshTotal) :
-                          qsTr("Refresh")
-                    font.family: (refreshCapsule.isRefreshing && backend && backend.refreshTotal > 0) ? theme.monoFont : theme.uiFont
-                    font.pixelSize: (refreshCapsule.isRefreshing && backend && backend.refreshTotal > 0) ? 10 : 11
+                    visible: refreshCapsule.showProgressText
+                    text: refreshCapsule.showProgressText ? (backend.refreshDone + "/" + backend.refreshTotal) : ""
+                    font.family: theme.monoFont
+                    font.pixelSize: 10
                     font.weight: Font.DemiBold
-                    elide: Text.ElideRight
                     renderType: Text.NativeRendering
                     color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
                 }
@@ -267,11 +264,12 @@ Rectangle {
             }
         }
 
-        // 3. Mask Capsule (40px fixed width)
+        // 3. Privacy Mask Icon Capsule (26px, eye / eye-off vector icon)
         Rectangle {
             id: maskCapsule
+            objectName: "maskCapsule"
             height: 26
-            Layout.preferredWidth: 40
+            Layout.preferredWidth: 26
             radius: 0
             Layout.alignment: Qt.AlignVCenter
             activeFocusOnTab: true
@@ -285,24 +283,22 @@ Rectangle {
                           ((theme && theme.focusRing) ? theme.focusRing : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")) :
                           ((backend && backend.masked) ?
                               ((theme && theme.accent) ? theme.accent : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")) :
-                              ((theme && theme.controlBorder) ? theme.controlBorder : "#38E6F0EA"))
+                              (maskMouse.containsMouse ?
+                                  ((theme && theme.accent) ? theme.accent : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1")) :
+                                  ((theme && theme.controlBorder) ? theme.controlBorder : "#38E6F0EA")))
             border.width: 1
 
             Keys.onReturnPressed: if (backend) backend.masked = !backend.masked
             Keys.onSpacePressed: if (backend) backend.masked = !backend.masked
 
-            Text {
-                id: maskText
+            AppIcon {
+                id: maskIcon
                 anchors.centerIn: parent
-                width: parent.width - 4
-                horizontalAlignment: Text.AlignHCenter
-                elide: Text.ElideRight
-                text: (backend && backend.masked) ? qsTr("Unmask") : qsTr("Mask")
-                font.family: theme.uiFont
-                font.pixelSize: 11
-                font.weight: Font.DemiBold
-                renderType: Text.NativeRendering
-                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                name: (backend && backend.masked) ? "eye-off" : "eye"
+                size: 13
+                tint: (backend && backend.masked) ?
+                      ((theme && theme.accentText) ? theme.accentText : ((theme && theme.mode === "light") ? "#164436" : "#A7DFC5")) :
+                      ((theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE")
             }
 
             MouseArea {
@@ -311,7 +307,9 @@ Rectangle {
                 cursorShape: Qt.PointingHandCursor
                 hoverEnabled: true
                 ToolTip.visible: containsMouse
-                ToolTip.text: qsTr("Toggle masking (M)")
+                ToolTip.text: (backend && backend.masked) ?
+                              (qsTr("Unmask") + " (M)") :
+                              qsTr("Toggle masking (M)")
                 onClicked: {
                     if (backend) backend.masked = !backend.masked;
                 }
@@ -371,11 +369,12 @@ Rectangle {
             }
         }
 
-        // 5. Settings Capsule (40px)
+        // 5. Settings Icon Capsule (26px, universal gear vector icon)
         Rectangle {
             id: settingsCapsule
+            objectName: "settingsCapsule"
             height: 26
-            Layout.preferredWidth: 40
+            Layout.preferredWidth: 26
             radius: 0
             Layout.alignment: Qt.AlignVCenter
             activeFocusOnTab: true
@@ -393,18 +392,12 @@ Rectangle {
             Keys.onReturnPressed: headerBarRoot.openSettings()
             Keys.onSpacePressed: headerBarRoot.openSettings()
 
-            Text {
-                id: settText
+            AppIcon {
+                id: settingsIcon
                 anchors.centerIn: parent
-                width: parent.width - 4
-                horizontalAlignment: Text.AlignHCenter
-                elide: Text.ElideRight
-                text: qsTr("Settings")
-                font.family: theme.uiFont
-                font.pixelSize: 11
-                font.weight: Font.DemiBold
-                renderType: Text.NativeRendering
-                color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
+                name: "gear"
+                size: 13
+                tint: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#ECF2EE"
             }
 
             MouseArea {
@@ -418,12 +411,12 @@ Rectangle {
             }
         }
 
-        // 6. Simplified 6-Mode Rotation Dropdown Selector (92px, right-aligned popup)
+        // 6. Simplified 6-Mode Rotation Dropdown Selector (88px, zero truncation in EN & ZH)
         ComboBox {
             id: rotationCombo
             objectName: "rotationCombo"
             Layout.preferredHeight: 26
-            Layout.preferredWidth: 92
+            Layout.preferredWidth: 88
             Layout.alignment: Qt.AlignVCenter
             activeFocusOnTab: true
             textRole: "label"

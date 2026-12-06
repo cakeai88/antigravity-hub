@@ -13,6 +13,8 @@
         <!-- Vector Graphic Assets -->
         <file alias="assets/logo.svg">assets/logo.svg</file>
         <file alias="assets/icons/gear.svg">assets/icons/gear.svg</file>
+        <file alias="assets/icons/eye.svg">assets/icons/eye.svg</file>
+        <file alias="assets/icons/eye-off.svg">assets/icons/eye-off.svg</file>
         <file alias="assets/icons/bolt.svg">assets/icons/bolt.svg</file>
         <file alias="assets/icons/sparkle.svg">assets/icons/sparkle.svg</file>
         <file alias="assets/icons/search.svg">assets/icons/search.svg</file>
