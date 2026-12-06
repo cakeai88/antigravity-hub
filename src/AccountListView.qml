@@ -378,7 +378,7 @@ Item {
     // 配额颜色判定阈值逻辑 (WCAG AA+ 语义色)
     function getQuotaColor(ratio) {
         if (ratio === undefined || ratio === null || isNaN(ratio)) return (theme && theme.text3) ? theme.text3 : "#A8BEB4";
-        if (ratio <= 0.0001) return (theme && theme.dangerText) ? theme.dangerText : ((theme && theme.mode === "light") ? "#9E2133" : "#E08E96");
+        if (ratio < 0.01) return (theme && theme.dangerText) ? theme.dangerText : ((theme && theme.mode === "light") ? "#9E2133" : "#E08E96");
         if (ratio >= 0.50) return (theme && theme.goodText) ? theme.goodText : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1");
         if (ratio >= 0.20) return (theme && theme.warningText) ? theme.warningText : ((theme && theme.mode === "light") ? "#8F5E10" : "#DEC17A");
         return (theme && theme.mode === "light") ? "#9A3F14" : "#DEA179";
@@ -386,7 +386,7 @@ Item {
 
     function getQuotaBarColor(ratio) {
         if (ratio === undefined || ratio === null || isNaN(ratio)) return (theme && theme.text3) ? theme.text3 : "#A8BEB4";
-        if (ratio <= 0.0001) return (theme && theme.mode === "light") ? "#AD2B3E" : "#A83A49";
+        if (ratio < 0.01) return (theme && theme.mode === "light") ? "#AD2B3E" : "#A83A49";
         if (ratio >= 0.50) return (theme && theme.mode === "light") ? "#235D4B" : "#3F826A";
         if (ratio >= 0.20) return (theme && theme.mode === "light") ? "#B37A1E" : "#B89339";
         return (theme && theme.mode === "light") ? "#B45222" : "#BD6B3B";

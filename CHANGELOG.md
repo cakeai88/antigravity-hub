@@ -4,6 +4,14 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.5.6] - 2026-12-06
+
+### Changed
+- **Zero-429 Preemptive 5H Cutover (`<= 0.5%`)**: Automatic rotation now preemptively switches once the active account's `5H` bucket reaches `<= 0.5%` (which renders as `0%` in both Linux Qt6 and macOS Web UI) while continuing to burn weekly quota cleanly down to true `0%` (`<= 0.01%`), eliminating avoidable `HTTP 429` bursts.
+- **Adaptive Low-5H Local Watchdog Cadence**: When the active account's `5H` quota drops below `5%`, the local loopback watchdog automatically accelerates from `10s` to `3s` (zero external Google HTTP) to catch the `0.5%` cutover cleanly under heavy multi-agent concurrency.
+- **Immediate 429 Bleed-Stop with Exact Cooldown Alignment**: Removed the 120-second hold on empty buckets so burst `429`s switch away immediately instead of generating repeated `429` retries, while preserving exact short cooldown alignment (`reset_sec + 15s` or known `reset_time_5h`) for both preemptive `5H` switches and `429` switches.
+- **Consistent Empty `0%` Styling**: Aligned Linux Qt6 `getQuotaColor` / `getQuotaBarColor` (`< 1%`) with macOS Web `q-lvl-empty` so `<= 0.5%` renders consistently as `0%` across platforms.
+
 ## [5.5.5] - 2026-12-06
 
 ### Fixed
@@ -81,6 +89,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - Initial v4 release featuring the tight-fit adaptive window, three-tier quota matrix UI, and automated quota-aware account rotation daemon.
 
+[5.5.6]: https://github.com/dunova/antigravity-hub/compare/v5.5.5...v5.5.6
 [5.5.5]: https://github.com/dunova/antigravity-hub/compare/v5.5.4...v5.5.5
 [5.5.4]: https://github.com/dunova/antigravity-hub/compare/v5.5.3...v5.5.4
 [5.5.3]: https://github.com/dunova/antigravity-hub/compare/v5.5.2...v5.5.3

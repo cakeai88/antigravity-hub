@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-v5.5.5 回归门禁测试：
+v5.5.5 / v5.5.6 回归门禁测试：
 1. 权威配额刷新 / 本地 LS 同步 / 真实预热成功后自愈清除僵尸与过期 cooldown_until（绝不误清真正耗尽桶）；
-2. 临门短重置 (<= 120s) 429 与 5H 枯竭免切保护（不中断会话、不清零、不加 30m 惩罚）；
-3. 429 冷却精准对齐 Google 真实重置倒计时或已知 reset_time_5h（绝不无脑罚 30 分钟）；
-4. auto_rotation_config.json 与 hub_settings.json 唯一真源防漂移。
+2. 5H <= 0.5% (H5_PREEMPTIVE_CUT_THRESH) 预切防 429，Hub 界面显示 0%；周额度烧穿至真 0% (<= 0.01%) 再切；
+3. 撞 429 立即切离止血杜绝连续 429，同时冷却精准对齐 Google 真实重置倒计时或已知 reset_time_5h（绝不无脑罚 30 分钟）；
+4. 5H 跌入 < 5% 危险区自动记录 _last_active_5h 触发 3s 本地高敏巡检；
+5. auto_rotation_config.json 与 hub_settings.json 唯一真源防漂移。
 """
 
 import json
@@ -23,7 +24,8 @@ if PROJECT_ROOT not in sys.path:
 import hub.server as hub_server
 from core.rotator import (
     AntigravityQuotaRotator,
-    IMMINENT_RESET_HOLD_SEC,
+    H5_PREEMPTIVE_CUT_THRESH,
+    LOW_5H_FAST_POLL_THRESH,
     PassiveLog429Watcher,
 )
 from core.switcher import AntigravityPhysicalManager
@@ -165,8 +167,8 @@ class TestV555CooldownAnd429Guard(unittest.TestCase):
         self.assertEqual(acc["gemini"]["cooldown_until"], 0)
         self.assertNotIn("cooldown_set_ts", acc["gemini"])
 
-    def test_rotate_on_429_holds_on_imminent_reset_and_aligns_short_cooldown(self):
-        """重现 15:50:21 案发现场：Resets in 1m1s (61s) 绝不强切；900s 429 按 ~915s 精准冷却而非硬罚 1800s"""
+    def test_rotate_on_429_switches_immediately_and_aligns_short_cooldown(self):
+        """撞 429 立即切离止血避免连续 429 风控，同时按真实重置时间精准冷却（61s -> ~76s、900s -> ~915s，绝不硬罚 1800s）"""
         now_ep = int(time.time())
         accounts = {
             "ultra_cur@example.com": {
@@ -198,31 +200,31 @@ class TestV555CooldownAnd429Guard(unittest.TestCase):
                 "claude": {"quota_5h": 1.0, "quota_weekly": 0.9},
             },
         }
+        loaded_state = {"active_email": "ultra_cur@example.com", "accounts": accounts}
         eng = hub_server.HubEngine()
-        with patch.object(eng, "load_accounts", return_value={"active_email": "ultra_cur@example.com", "accounts": accounts}), \
+        with patch.object(eng, "load_accounts", return_value=loaded_state), \
              patch.object(eng, "save_accounts") as mock_save, \
              patch("core.switcher.AntigravityPhysicalManager.switch_account", return_value=(True, "ok")) as mock_sw, \
              patch("core.rotator.BASE_DATA_DIR", self.data_dir), \
              patch("core.switcher.BASE_DATA_DIR", self.data_dir), \
              patch("hub.server.BASE_DATA_DIR", self.data_dir):
-            # Case 1: Google 明确返回 Resets in 61s -> 免切保护
-            res_hold = eng.rotate_on_429(exhausted_email="ultra_cur@example.com", bucket="gemini", reset_sec=61)
-            self.assertTrue(res_hold["ok"])
-            self.assertFalse(res_hold["rotated"])
-            self.assertEqual(res_hold["reason"], "imminent_reset_hold")
-            mock_sw.assert_not_called()
-            mock_save.assert_not_called()
-            self.assertEqual(accounts["ultra_cur@example.com"]["gemini"]["quota_5h"], 0.02)
-            self.assertNotIn("cooldown_until", accounts["ultra_cur@example.com"]["gemini"])
+            # Case 1: Google 返回 Resets in 61s -> 立即切离止血避免连续 429，且冷却精准落在 ~76s 而非 1800s
+            res_short = eng.rotate_on_429(exhausted_email="ultra_cur@example.com", bucket="gemini", reset_sec=61)
+            self.assertTrue(res_short["ok"])
+            self.assertTrue(res_short["rotated"])
+            self.assertEqual(res_short["to"], "ultra_standby@example.com")
+            mock_sw.assert_called_once()
+            mock_save.assert_called()
+            cd_short = accounts["ultra_cur@example.com"]["gemini"]["cooldown_until"]
+            self.assertGreaterEqual(cd_short, now_ep + 60)
+            self.assertLessEqual(cd_short, now_ep + 100)
+            self.assertGreater(accounts["ultra_cur@example.com"]["gemini"]["cooldown_set_ts"], 0)
 
-            # Case 2: 日志缺失 Resets in (reset_sec=0)，但账号已知 reset_time_5h 仅剩 61s -> 同样触发免切保护
-            res_hold_fb = eng.rotate_on_429(exhausted_email="ultra_cur@example.com", bucket="gemini", reset_sec=0)
-            self.assertTrue(res_hold_fb["ok"])
-            self.assertFalse(res_hold_fb["rotated"])
-            self.assertEqual(res_hold_fb["reason"], "imminent_reset_hold")
-            mock_sw.assert_not_called()
-
-            # Case 3: 真正还有 15 分钟 (900s > 120s) 才重置 -> 立刻切号，且冷却精准落在 ~915s 而非 1800s
+            # Case 2: 还有 15 分钟 (900s) 重置 -> 立即切号，且冷却精准落在 ~915s 而非 1800s
+            loaded_state["active_email"] = "ultra_cur@example.com"
+            accounts["ultra_cur@example.com"]["gemini"]["quota_5h"] = 0.02
+            eng._last_429_rotate_ts = 0.0
+            mock_sw.reset_mock()
             res_rot = eng.rotate_on_429(exhausted_email="ultra_cur@example.com", bucket="gemini", reset_sec=900)
             self.assertTrue(res_rot["rotated"])
             self.assertEqual(res_rot["to"], "ultra_standby@example.com")
@@ -230,12 +232,27 @@ class TestV555CooldownAnd429Guard(unittest.TestCase):
             cd_val = accounts["ultra_cur@example.com"]["gemini"]["cooldown_until"]
             self.assertGreaterEqual(cd_val, now_ep + 900)
             self.assertLessEqual(cd_val, now_ep + 940)
-            self.assertGreater(accounts["ultra_cur@example.com"]["gemini"]["cooldown_set_ts"], 0)
 
-    def test_check_and_rotate_once_holds_imminent_5h_but_rotates_on_weekly_exhaustion(self):
-        """主动巡检在 5H=0% 但距重置 <= 120s 且周健康时暂缓切号；若周额度也归 0 则立即切换"""
+            # Case 3: 日志缺省 reset_sec=0 但账号有 reset_time_5h 剩 61s -> 冷却同样精准回退对齐 ~76s
+            loaded_state["active_email"] = "ultra_cur@example.com"
+            accounts["ultra_cur@example.com"]["gemini"]["quota_5h"] = 0.02
+            eng._last_429_rotate_ts = 0.0
+            mock_sw.reset_mock()
+            res_fb = eng.rotate_on_429(exhausted_email="ultra_cur@example.com", bucket="gemini", reset_sec=0)
+            self.assertTrue(res_fb["rotated"])
+            mock_sw.assert_called_once()
+            cd_fb = accounts["ultra_cur@example.com"]["gemini"]["cooldown_until"]
+            self.assertGreaterEqual(cd_fb, now_ep + 60)
+            self.assertLessEqual(cd_fb, now_ep + 100)
+
+    def test_5h_half_percent_preemptive_cut_while_weekly_burns_to_true_zero(self):
+        """5H <= 0.5% (Hub 显示 0%) 提前预切防 429 并按 5H 剩余时间精准冷却；周额度 0.4% 不提前切，烧穿至 <= 0.01% 才切"""
         now_ep = int(time.time())
         accounts_path = os.path.join(self.data_dir, "data", "accounts_hub.json")
+        # 校验 Hub 显示层：0.5% 在 Web 格式化中严格显示为 0%
+        self.assertEqual(hub_server.format_quota_int_pct(H5_PREEMPTIVE_CUT_THRESH), 0)
+        self.assertEqual(hub_server.format_quota_int_pct(0.004), 0)
+
         accounts = {
             "ultra_cur@example.com": {
                 "email": "ultra_cur@example.com",
@@ -244,10 +261,23 @@ class TestV555CooldownAnd429Guard(unittest.TestCase):
                 "has_5h": True,
                 "refresh_token": "rt_cur",
                 "gemini": {
-                    "quota_5h": 0.0,
+                    "quota_5h": 0.02,  # 2% -> 低于 5% 危险区，应进入 3s 快检但尚未触发 0.5% 预切
                     "quota_weekly": 0.55,
-                    "reset_time_5h": _iso_after(min(90, IMMINENT_RESET_HOLD_SEC - 10), now_ep),
+                    "reset_time_5h": _iso_after(300, now_ep),
                     "reset_time_weekly": _iso_after(6 * 86400, now_ep),
+                },
+            },
+            "ultra_low5h@example.com": {
+                "email": "ultra_low5h@example.com",
+                "is_ultra": True,
+                "tier": "PRO",
+                "has_5h": True,
+                "refresh_token": "rt_low",
+                "gemini": {
+                    "quota_5h": 0.005,  # 0.5% 候选不得被选作目标
+                    "quota_weekly": 0.99,
+                    "reset_time_5h": _iso_after(3000, now_ep),
+                    "reset_time_weekly": _iso_after(5 * 86400, now_ep),
                 },
             },
             "ultra_next@example.com": {
@@ -270,16 +300,36 @@ class TestV555CooldownAnd429Guard(unittest.TestCase):
         rot.last_full_refresh_ts = time.time()
 
         with patch.object(rot.switcher, "switch_account", return_value=(True, "ok")) as mock_sw:
-            rotated = rot.check_and_rotate_once()
-            self.assertFalse(rotated)
+            # 1) 5H=2% -> 不切号，但 _last_active_5h 落入 < 5% 危险区触发 3s 高敏巡检
+            self.assertFalse(rot.check_and_rotate_once())
+            mock_sw.assert_not_called()
+            self.assertLess(rot._last_active_5h, LOW_5H_FAST_POLL_THRESH)
+
+            # 2) 周额度=0.4% (0.004)，但 5H=100% -> 周额度烧穿至真 0% 前绝不提前切号
+            accounts["ultra_cur@example.com"]["gemini"]["quota_5h"] = 1.0
+            accounts["ultra_cur@example.com"]["gemini"]["quota_weekly"] = 0.004
+            _write_json(accounts_path, {"active_email": "ultra_cur@example.com", "accounts": accounts})
+            self.assertFalse(rot.check_and_rotate_once())
             mock_sw.assert_not_called()
 
-            # 当周额度真正耗尽 (0.0) 时，哪怕 5H 仅剩 90s 也必须立即切号
-            accounts["ultra_cur@example.com"]["gemini"]["quota_weekly"] = 0.0
+            # 3) 5H=0.5% (0.005)，周=55% -> 立刻预切至 ultra_next（跳过 0.5% 的 ultra_low5h），且原号冷却精准对齐 ~315s 而非 1800s
+            accounts["ultra_cur@example.com"]["gemini"]["quota_5h"] = 0.005
+            accounts["ultra_cur@example.com"]["gemini"]["quota_weekly"] = 0.55
             _write_json(accounts_path, {"active_email": "ultra_cur@example.com", "accounts": accounts})
-            rotated_wk = rot.check_and_rotate_once()
-            self.assertTrue(rotated_wk)
-            mock_sw.assert_called_once()
+            self.assertTrue(rot.check_and_rotate_once())
+            mock_sw.assert_called_once_with("ultra_next@example.com", force_hot_switch=True, inject_recovery=True)
+            cd_rem = rot.exhausted_cooldown_map["ultra_cur@example.com"] - now_ep
+            self.assertGreaterEqual(cd_rem, 290)
+            self.assertLessEqual(cd_rem, 340)
+
+            # 4) 周额度彻底归零 (0.0001) 且 5H=100% -> 立即切号
+            mock_sw.reset_mock()
+            rot.exhausted_cooldown_map.clear()
+            accounts["ultra_cur@example.com"]["gemini"]["quota_5h"] = 1.0
+            accounts["ultra_cur@example.com"]["gemini"]["quota_weekly"] = 0.0001
+            _write_json(accounts_path, {"active_email": "ultra_cur@example.com", "accounts": accounts})
+            self.assertTrue(rot.check_and_rotate_once())
+            mock_sw.assert_called_once_with("ultra_next@example.com", force_hot_switch=True, inject_recovery=True)
 
     def test_passive_watcher_multiline_reset_and_warmup_success_heals_cooldown(self):
         """日志续行 Resets in 解析 + 真实预热成功自动清除账户桶残留 cooldown_until"""

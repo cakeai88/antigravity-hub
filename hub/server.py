@@ -36,10 +36,10 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "5.5.5"
-__canonical_version_tag__ = "20261206-v5.5.5-COOLDOWN_SELF_HEAL_AND_429_GUARD"
-__last_updated__ = "2026-12-06 16:20:00"
-__canonical_doctrine__ = "Antigravity Hub v5.5.5: Zero-proxy multi-account manager, dual-window quota monitor, and auto-rotator for Linux and macOS"
+__version__ = "5.5.6"
+__canonical_version_tag__ = "20261206-v5.5.6-ZERO_429_PREEMPTIVE_CUTOVER"
+__last_updated__ = "2026-12-06 17:25:00"
+__canonical_doctrine__ = "Antigravity Hub v5.5.6: Zero-proxy multi-account manager, dual-window quota monitor, and auto-rotator for Linux and macOS"
 
 # 纳管并注册导入引擎兼容别名，彻底根除跨平台模块丢失隐患
 from hub import importer as import_accounts_hub
@@ -3994,7 +3994,6 @@ class HubEngine:
         """
         from core.rotator import (
             AntigravityQuotaRotator,
-            IMMINENT_RESET_HOLD_SEC,
             MAX_COOLDOWN_SEC,
             MIN_USABLE_WEEKLY,
             _parse_reset_ts,
@@ -4035,28 +4034,8 @@ class HubEngine:
                     if r5_known < float("inf") and 0 < (r5_known - now_ep_pre) <= 6 * 3600:
                         effective_rst_s = int(r5_known - now_ep_pre)
 
-        # 临门短重置免切保护：主监控桶触发 429 但仅剩 <= 120s 即满血重置且周额度健康时，
-        # 不清零 quota_5h、不加 30 分钟冷却惩罚、不中断运行中会话切号，待即将到来的自然重置恢复。
-        if (
-            not is_cross_bucket
-            and rot_mode != "off"
-            and 0 < effective_rst_s <= IMMINENT_RESET_HOLD_SEC
-            and pre_bkt_wk >= MIN_USABLE_WEEKLY
-        ):
-            logger.info(
-                f"⏳ [临门重置免切保护] 账号 {cur_email} ({bkt}) 429 仅剩 {effective_rst_s}s 即满血重置 "
-                f"(周={round(pre_bkt_wk * 100, 1)}%)，暂不中断会话切号"
-            )
-            return {
-                "ok": True,
-                "rotated": False,
-                "from": cur_email,
-                "to": cur_email,
-                "reason": "imminent_reset_hold",
-                "reset_sec": effective_rst_s,
-            }
-
-        # 精准冷却对齐：已知 Google 重置倒计时或 5H 锚点时按真实倒计时 + 15s 冷却，绝不无脑罚 30 分钟；
+        # 精准冷却对齐（防连续 429 优先）：只要已撞 429 立即切离止血，绝不滞留空桶继续刷 429；
+        # 但冷却终点严格紧贴 Google 重置倒计时 (reset_sec + 15s) 或已知 reset_time_5h，绝不无脑罚 30 分钟；
         # 仅在完全无重置倒计时时兜底 1800s 防乒乓。
         cooldown_dur = (
             min(MAX_COOLDOWN_SEC, max(60, effective_rst_s + 15))

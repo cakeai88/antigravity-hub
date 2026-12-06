@@ -31,12 +31,14 @@ from .recovery import AntigravitySessionRecoveryManager
 
 logger = logging.getLogger("QuotaRotator")
 
-EXHAUSTED_EPS = 0.0001          # 周额度与 5H 彻底耗尽物理门禁 (<= 0.01% -> 0%)
-MIN_USABLE_WEEKLY = 0.01        # 备用选号池最低可见周额度 (UI < 1% 显示 0%，不选作新目标；但在用账号必须烧穿至 <= EXHAUSTED_EPS)
+EXHAUSTED_EPS = 0.0001          # 周额度彻底耗尽物理门禁 (<= 0.01% -> 真 0% 才切)
+H5_PREEMPTIVE_CUT_THRESH = 0.005  # 5H 预切安全底线 (<= 0.5%，Hub 界面显示 0%，提前切号避免触发 Google 429)
+MIN_USABLE_WEEKLY = 0.01        # 备用选号池最低可见周额度 (UI < 1% 显示 0%，不选作新目标；但在用账号周额度烧穿至 <= EXHAUSTED_EPS)
 LOW_WEEKLY_SWEEP_MAX = 0.025    # 1% 至 2% 周残余清零优先阈值 (< 2.5% 即 UI 显示 <= 2%)
 SWEEP_MIN_5H = 0.15             # 扫尾清零所需最低 5H (>= 15%)，确保切换过去即可一次烧至 0%
 HEALTHY_5H_MIN = 0.015          # >= 1.5% 避免残丝 5H 抢占健康候选
-IMMINENT_RESET_HOLD_SEC = 120   # 5H 仅剩 <= 120s 即满血自动重置且周额度健康时，暂不强杀会话切号
+LOW_5H_FAST_POLL_THRESH = 0.05  # 活跃账号 5H < 5% 时进入 3s 本地回环高敏巡检 (0 外部 HTTP)，防止并发突发击穿 0.5% 撞 429
+LOW_5H_FAST_POLL_SEC = 3        # 危险区本地回环巡检间隔 (秒)
 MAX_COOLDOWN_SEC = 7 * 86400 + 300  # 冷却上限（7 天 + 5 分钟），防止异常大值永久拉黑账号
 
 _LOG_429_RE = re.compile(
@@ -312,6 +314,7 @@ class AntigravityQuotaRotator:
         self.log_watcher = PassiveLog429Watcher()
         self._last_seen_bucket: Dict[Tuple[str, str], Tuple[float, float]] = {}
         self._cliff_zero_streak: Dict[Tuple[str, str], int] = {}
+        self._last_active_5h: float = 1.0
 
     def _load_runtime_settings(self) -> Tuple[str, float, str]:
         """读取轮换模式 (gemini | ultra_only | paid_pro | opus_55 | all_pro | free_only | off)、对应桶告急阈值与自动选号策略"""
@@ -483,10 +486,10 @@ class AntigravityQuotaRotator:
             if rwk_raw < float("inf") and rwk_raw <= now_ts:
                 k_wk = max(k_wk, 1.0)
 
-            # 周额度 < 1% (UI 显示 0% 用尽) 不作为自动选号新目标；5H 需未触底且不低于设定 5H 软阈值
+            # 周额度 < 1% (UI 显示 0% 用尽) 不作为自动选号新目标；5H 需高于 0.5% 预切底线且不低于设定 5H 软阈值
             if k_wk < MIN_USABLE_WEEKLY:
                 k_5h = 0.0
-            if k_5h <= EXHAUSTED_EPS or (thresh > EXHAUSTED_EPS and k_5h < thresh) or k_wk < MIN_USABLE_WEEKLY:
+            if k_5h <= H5_PREEMPTIVE_CUT_THRESH or (thresh > H5_PREEMPTIVE_CUT_THRESH and k_5h < thresh) or k_wk < MIN_USABLE_WEEKLY:
                 continue
 
             prio_raw = acc.get("priority")
@@ -669,7 +672,7 @@ class AntigravityQuotaRotator:
                     if res429.get("rotated"):
                         return True
                 else:
-                    # 独立运行模式：仅记录触发 429 桶的耗尽与冷却，非主监控桶绝不污染全账号冷却表
+                    # 独立运行模式：仅记录触发 429 桶的耗尽与精准冷却，绝不滞留空桶继续撞 429，非主监控桶绝不污染全账号冷却表
                     now_ev = time.time()
                     bkt_obj = accounts[active_email].setdefault(ev_bkt, {})
                     primary_bkt = "claude" if rot_mode == "opus_55" else "gemini"
@@ -680,16 +683,6 @@ class AntigravityQuotaRotator:
                         r5_ev = _parse_reset_ts(bkt_obj.get("reset_time_5h"), now_ts=0.0)
                         if r5_ev < float("inf") and 0 < (r5_ev - now_ev) <= 6 * 3600:
                             eff_rst_ev = int(r5_ev - now_ev)
-                    if (
-                        ev_bkt == primary_bkt
-                        and 0 < eff_rst_ev <= IMMINENT_RESET_HOLD_SEC
-                        and prev_wk_ev >= MIN_USABLE_WEEKLY
-                    ):
-                        logger.info(
-                            f"⏳ [临门重置免切保护] 账号 {active_email} ({ev_bkt}) 仅剩 {eff_rst_ev}s 即满血重置 "
-                            f"(周={round(prev_wk_ev * 100, 1)}%)，暂不中断会话切号"
-                        )
-                        return False
                     bkt_obj["quota_5h"] = 0.0
                     cd_dur = (
                         min(MAX_COOLDOWN_SEC, max(60, eff_rst_ev + 15))
@@ -795,11 +788,16 @@ class AntigravityQuotaRotator:
                 check_5h = 1.0
         if check_wk <= EXHAUSTED_EPS:
             check_5h = 0.0
+        self._last_active_5h = check_5h
 
-        # 2. 物理用尽门禁：周额度必须彻底烧穿至 0% (<= EXHAUSTED_EPS) 才算用尽，绝不在 1% 至 2% 时提前切号；
-        #    仅当 5H 彻底归 0 或触及用户设置的 5H 软阈值时才轮换至备用账号
-        is_truly_exhausted = (check_5h <= EXHAUSTED_EPS or check_wk <= EXHAUSTED_EPS)
-        if depletion_thresh <= EXHAUSTED_EPS:
+        # 2. 防 429 分层门禁：
+        #    - 5H 触及 <= 0.5% (H5_PREEMPTIVE_CUT_THRESH，Hub 界面显示 0%) 即预切，零 429 避开高峰期中转风控；
+        #    - 周额度必须彻底烧穿至真 0% (<= EXHAUSTED_EPS) 才算周耗尽，绝不提前浪费周余额；
+        #    - 若用户设置了高于 0.5% 的软阈值 (depletion_thresh)，按用户阈值对 5H 生效。
+        is_5h_preemptive = (has_5h is not False and raw_5h is not None and check_5h <= H5_PREEMPTIVE_CUT_THRESH)
+        is_wk_exhausted = (check_wk <= EXHAUSTED_EPS)
+        is_truly_exhausted = (is_5h_preemptive or is_wk_exhausted)
+        if depletion_thresh <= H5_PREEMPTIVE_CUT_THRESH:
             is_depleted = is_truly_exhausted
         else:
             is_depleted = is_truly_exhausted or (check_5h < depletion_thresh)
@@ -821,31 +819,6 @@ class AntigravityQuotaRotator:
             and not tier_mismatch_pro_only
         ):
             return False
-
-        # 2.3 临门 5H 重置免切保护：仅因 5H 触底（周额度仍健康 >= 1%）且 5H 重置点距今 <= 120s 时，
-        #     暂不中断运行中会话与子代理切号，等待即将到来的 100% 自动重置。
-        if (
-            is_depleted
-            and not active_acc.get("validation_blocked")
-            and not tier_mismatch_ultra_only
-            and not tier_mismatch_free_only
-            and not tier_mismatch_pro_only
-            and check_wk >= MIN_USABLE_WEEKLY
-        ):
-            raw_h5_rst = _parse_reset_ts(bucket_info.get("reset_time_5h", ""), now_ts=0.0)
-            rem_h5_sec = (raw_h5_rst - now_ts) if raw_h5_rst < float("inf") else -1.0
-            if 0 < rem_h5_sec <= IMMINENT_RESET_HOLD_SEC:
-                hold_map = getattr(self, "_last_imminent_hold_log_ts", None)
-                if hold_map is None:
-                    hold_map = {}
-                    self._last_imminent_hold_log_ts = hold_map
-                if (now_ts - float(hold_map.get(bkt_track_key, 0.0))) >= 30.0:
-                    hold_map[bkt_track_key] = now_ts
-                    logger.info(
-                        f"⏳ [临门重置免切保护] 账号 {active_email} ({bucket_label}) 仅剩 {int(rem_h5_sec)}s "
-                        f"即满血重置 (5h={round(check_5h * 100, 1)}%, 周={round(check_wk * 100, 1)}%)，暂不切号"
-                    )
-                return False
 
         # 2.5 单帧断崖归零防抖：若上一轮采样周额度 >= 5% 却单帧骤降至 0%（或 5H >= 15% 骤降至 0%），
         #     必须连续 2 轮独立采样均确认归零才允许热切，防止本地 language_server 瞬时毛刺误杀会话
@@ -894,9 +867,10 @@ class AntigravityQuotaRotator:
                 f"👑 [PRO 池保护] 当前活跃账号 {active_email} 属于 FREE 账号，自动切换至 PRO 账号池"
             )
         else:
+            eff_cut_pct = round(max(H5_PREEMPTIVE_CUT_THRESH, depletion_thresh) * 100, 1)
             logger.warning(
-                f"🚨 [{bucket_label} 配额耗尽预警] 账号: {active_email} ({rot_mode}/{rot_strategy}) · "
-                f"5h={round(check_5h * 100, 1)}%, 周={round(check_wk * 100, 1)}%, 阈值={round(depletion_thresh * 100)}%，启动瀑布轮换！"
+                f"🚨 [{bucket_label} 防 429 预切预警] 账号: {active_email} ({rot_mode}/{rot_strategy}) · "
+                f"5h={round(check_5h * 100, 2)}%, 周={round(check_wk * 100, 2)}%, 5H底线={eff_cut_pct}%，启动零 429 瀑布轮换！"
             )
 
         # 4. 寻找最佳备用候选
@@ -919,10 +893,18 @@ class AntigravityQuotaRotator:
             cur_lock = self.get_manual_lock()
             if cur_lock and (cur_lock.get("manual_account") or "").lower() != next_email.lower():
                 self.clear_manual_lock()
-            # 成功切走后再给原账号施加 30 分钟防乒乓冷却锁
+            # 成功切走后精准对齐原账号冷却期：5H 预切且已知未来 reset_time_5h 时按真实剩余时间 + 15s 冷却（不再无脑罚 30 分钟）；
+            # 周耗尽或未知重置时间时保持 1800s 防乒乓冷却锁。
             self._last_seen_bucket.pop(bkt_track_key, None)
             self._cliff_zero_streak.pop(bkt_track_key, None)
-            self.exhausted_cooldown_map[active_email] = time.time() + 1800.0
+            self._last_active_5h = 1.0
+            now_post = time.time()
+            cd_sec = 1800.0
+            if not is_wk_exhausted and check_wk >= MIN_USABLE_WEEKLY:
+                raw_h5_rst = _parse_reset_ts(bucket_info.get("reset_time_5h", ""), now_ts=0.0)
+                if raw_h5_rst < float("inf") and 0 < (raw_h5_rst - now_post) <= 6 * 3600:
+                    cd_sec = float(max(60, int(raw_h5_rst - now_post) + 15))
+            self.exhausted_cooldown_map[active_email] = now_post + cd_sec
             logger.info(f"✅ {msg}")
             return True
         else:
@@ -944,7 +926,14 @@ class AntigravityQuotaRotator:
                 self.check_and_rotate_once()
             except Exception as e:
                 logger.error(f"❌ 看门狗循环异常: {e}")
-            time.sleep(self.check_interval)
+            # 活跃账号 5H 跌入 < 5% 危险区时，自动加速至 3s 本地回环巡检 (0 外部 HTTP)，精准在 0.5% 预切避开 429
+            cur_5h = getattr(self, "_last_active_5h", 1.0)
+            sleep_sec = (
+                min(self.check_interval, LOW_5H_FAST_POLL_SEC)
+                if (H5_PREEMPTIVE_CUT_THRESH < cur_5h < LOW_5H_FAST_POLL_THRESH)
+                else self.check_interval
+            )
+            time.sleep(sleep_sec)
 
 
 if __name__ == "__main__":
