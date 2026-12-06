@@ -1,5 +1,5 @@
-# Antigravity Hub 采用 Python 原生标准库实现，零强制第三方依赖。
-# 适用于 Python 3.9+ 环境 (macOS / Linux)。
+# Antigravity Hub uses the Python standard library only with zero required third-party dependencies.
+# Compatible with Python 3.9+ on Linux and macOS.
 
-# 可选性能优化依赖（非强制）：
+# Optional performance enhancement (not required):
 # urllib3>=2.0.0

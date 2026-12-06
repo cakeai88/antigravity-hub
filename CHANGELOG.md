@@ -1,0 +1,87 @@
+# Changelog
+
+All notable changes to Antigravity Hub are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [5.5.4] - 2026-12-06
+
+### Changed
+- Unified the top navigation bar across Linux Qt6 and macOS WKWebView around compact, language-agnostic icon controls.
+- Standardized the exhausted-weekly status label (`Capped` in English) and refined tier badge spacing inside the locked `544px` layout.
+
+### Fixed
+- Fixed a language reset issue where canceling Settings could override persisted language preferences.
+
+## [5.5.3] - 2026-12-06
+
+### Fixed
+- Derived the weekly reset anchor (`reset_time_5h + 6d 19h`) whenever a `5H` window is active, eliminating ambiguous `Full` or placeholder weekly countdowns.
+- Displayed `6d 23h` for unstarted weekly quota windows across both Linux Qt6 and macOS Web views.
+
+## [5.5.2] - 2026-12-06
+
+### Fixed
+- Removed misleading `Full` labels from weekly and `5H` countdown slots so remaining time and quota percentages remain unambiguous.
+
+## [5.5.1] - 2026-12-06
+
+### Changed
+- Compressed the account column to `86px` within a locked `544px` shell and removed redundant inline pin and copy buttons for cleaner row density.
+
+## [5.5.0] - 2026-12-06
+
+### Added
+- Non-blocking asynchronous singleflight quota refresh (`POST /api/refresh/start` and `GET /api/refresh/status`) with live `done/total` progress, top loading bar, per-row refresh trigger, and `Cache-Control: no-store` headers on all dynamic endpoints.
+- Global reset recovery detection and `last_refreshed_ts` freshness indicators (`Synced just now`, stale dimming, and `Pending` state for unverified expired resets).
+- Configurable `auto_refresh_sec` policy in Settings (manual only, 30 min, 1 hour, 2 hours, or 4 hours) targeting stale accounts.
+
+### Fixed
+- Fixed the macOS Web UI refresh button spin animation selector mismatch and restored visible toast notifications.
+- Fixed `core/switcher.py` proto3 zero-fraction parsing (`remainingFraction` omitted alongside `resetTime`) and aligned `AICODE_QUOTA_SUMMARY_ENDPOINT` fallback conditions.
+
+## [5.4.4] - 2026-12-05
+
+### Changed
+- Overhauled secondary dialogs and modals (`SettingsDialog`, `AddAccountDialog`, `HelpOverlay`) with true overlay centering, visible close buttons, crisp `0px`-radius switches and sliders, keyboard focus rings, and macOS modal CSS parity.
+
+## [5.4.0] - 2026-12-05
+
+### Changed
+- Introduced the zero-blue Omarchy mineral color system (`jade-horse` dark and `flexoki-light` warm paper with ink-pine accents) across Linux Qt6 and macOS WKWebView.
+- Synchronized macOS native window appearance (`NSAppearance`) and transparent titlebar color live with the web theme.
+- Adopted strict `6`-asterisk (`******`) privacy masking across both platforms.
+
+## [5.0.0] - 2026-12-05
+
+### Changed
+- Simplified account tiers to `PRO` and `FREE` (with `20x ULTRA` highlighting for Ultra subscriptions) and streamlined auto-rotation into 6 modes (`gemini`, `ultra_only`, `pro_only`, `opus_55`, `free_only`, `off`).
+- Rebuilt the macOS Web dashboard with modular `hub/dashboard.css` and `hub/dashboard.js` assets matching Linux Qt6 geometry and `<24h` countdown formatting.
+
+## [4.7.0] - 2026-12-04
+
+### Added
+- Added `20x ULTRA` tier detection and Claude-first account classification.
+- Added atomic background synchronization with the local IDE language server and strict primary-bucket `429` isolation (`v4.7.2`) with dual-bucket anti-ping-pong guards.
+
+## [4.4.0] - 2026-12-02
+
+### Added
+- Added Scheme A isolated OAuth onboarding containers, dynamic platform-aligned `User-Agent` headers, token refresh jitter, `403 VALIDATION_REQUIRED` triage with 10-minute adaptive cooldowns, and passive `429` log watching.
+
+## [4.0.0] - 2026-11-20
+
+### Added
+- Initial v4 release featuring the tight-fit adaptive window, three-tier quota matrix UI, and automated quota-aware account rotation daemon.
+
+[5.5.4]: https://github.com/dunova/antigravity-hub/compare/v5.5.3...v5.5.4
+[5.5.3]: https://github.com/dunova/antigravity-hub/compare/v5.5.2...v5.5.3
+[5.5.2]: https://github.com/dunova/antigravity-hub/compare/v5.5.1...v5.5.2
+[5.5.1]: https://github.com/dunova/antigravity-hub/compare/v5.5.0...v5.5.1
+[5.5.0]: https://github.com/dunova/antigravity-hub/compare/v5.4.4...v5.5.0
+[5.4.4]: https://github.com/dunova/antigravity-hub/compare/v5.4.0...v5.4.4
+[5.4.0]: https://github.com/dunova/antigravity-hub/compare/v5.0.0...v5.4.0
+[5.0.0]: https://github.com/dunova/antigravity-hub/compare/v4.7.0...v5.0.0
+[4.7.0]: https://github.com/dunova/antigravity-hub/compare/v4.4.0...v4.7.0
+[4.4.0]: https://github.com/dunova/antigravity-hub/compare/v4.0.0...v4.4.0
+[4.0.0]: https://github.com/dunova/antigravity-hub/releases/tag/v4.0.0

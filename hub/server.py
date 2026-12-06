@@ -37,9 +37,9 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 
 __version__ = "5.5.4"
-__canonical_version_tag__ = "20261203-v4.6.1-MACOS_KEYCHAIN_AND_UNBLOCK_FIX"
-__last_updated__ = "2026-12-03 11:10:00"
-__canonical_doctrine__ = "Antigravity Hub v4.6.1：对齐 Antigravity 2.37+ macOS Keychain 全字段结构体、修复一键解封 Token 续签/401 死循环与跨平台风控状态融合"
+__canonical_version_tag__ = "20261206-v5.5.4-UNIVERSAL_UI_AND_QUOTA_HUB"
+__last_updated__ = "2026-12-06 12:30:00"
+__canonical_doctrine__ = "Antigravity Hub v5.5.4: Zero-proxy multi-account manager, dual-window quota monitor, and auto-rotator for Linux and macOS"
 
 # 纳管并注册导入引擎兼容别名，彻底根除跨平台模块丢失隐患
 from hub import importer as import_accounts_hub

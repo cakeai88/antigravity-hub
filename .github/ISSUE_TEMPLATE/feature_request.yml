@@ -1,0 +1,44 @@
+name: Feature Request
+description: Suggest an improvement or new capability for Antigravity Hub
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for suggesting an improvement. Please describe the use case clearly and keep all examples free of personal account data.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Component / Area
+      options:
+        - Quota Telemetry & Auto-Rotation
+        - Linux Qt6 UI
+        - macOS App / Web UI
+        - Configuration & CLI
+        - Documentation / Packaging
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What workflow friction or limitation does this solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe how you envision this working.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Optional notes on workarounds or alternative designs.

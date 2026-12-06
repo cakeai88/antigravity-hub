@@ -1,208 +1,567 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-scripts/render_mock_preview.py - 生成带 15 个虚拟账号的高密看板 UI 静态预览
-======================================================================
-用于无凭据沙盒环境下的前端渲染测试、视觉审计与文档截图自动生成。
+scripts/render_mock_preview.py
+==============================
+Reproducible synthetic-data screenshot studio for Antigravity Hub.
+Generates 2x Retina Linux Qt6 previews, macOS/Web previews via headless Chrome,
+adaptive GitHub hero banners, platform showcase, and 1280x640 OpenGraph card
+using 12 fictional example.com accounts in an isolated temporary directory.
 """
 
+import argparse
+import json
+import math
 import os
-import sys
-import time
+import shutil
+import socket
 import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
 
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-import hub.server as hs
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+ASSETS_DIR = os.path.join(REPO_ROOT, "docs", "assets")
+QT_BIN = os.path.join(REPO_ROOT, "build", "antigravity-hub")
+CHROME_BIN = "/usr/bin/google-chrome-stable"
+FONT_INTER = os.path.join(REPO_ROOT, "src", "fonts", "InterVariable.ttf")
+FONT_MONO = "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf"
+FONT_MONO_BOLD = "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Bold.ttf"
 
-mock_accounts = {
-    "alex.dev@corp.internal": {
-        "email": "alex.dev@corp.internal",
-        "name": "alex.dev",
-        "tier": "PRO",
-        "refresh_token": "mock_rt_1",
-        "access_token": "mock_at_1",
-        "validation_blocked": False,
-        "gemini": {"quota_5h": 0.924, "quota_weekly": 0.880, "reset_time_5h": "已就绪", "reset_time_weekly": "4d 12h"},
-        "claude": {"quota_5h": 0.950, "quota_weekly": 0.912, "reset_time_5h": "已就绪", "reset_time_weekly": "4d 12h"}
-    },
-    "core.lead@ai-lab.io": {
-        "email": "core.lead@ai-lab.io",
-        "name": "core.lead",
-        "tier": "PRO",
-        "refresh_token": "mock_rt_2",
-        "access_token": "mock_at_2",
-        "validation_blocked": False,
-        "gemini": {"quota_5h": 1.0, "quota_weekly": 0.965, "reset_time_5h": "已就绪", "reset_time_weekly": "5d 08h"},
-        "claude": {"quota_5h": 1.0, "quota_weekly": 0.940, "reset_time_5h": "已就绪", "reset_time_weekly": "5d 08h"}
-    },
-    "sarah.infra@cloud.net": {
-        "email": "sarah.infra@cloud.net",
-        "name": "sarah.infra",
-        "tier": "PRO",
-        "refresh_token": "mock_rt_3",
-        "access_token": "mock_at_3",
-        "validation_blocked": False,
-        "gemini": {"quota_5h": 0.742, "quota_weekly": 0.820, "reset_time_5h": "1h 15m", "reset_time_weekly": "3d 14h"},
-        "claude": {"quota_5h": 0.680, "quota_weekly": 0.850, "reset_time_5h": "1h 15m", "reset_time_weekly": "3d 14h"}
-    },
-    "subagent.pool.01@agent.org": {
-        "email": "subagent.pool.01@agent.org",
-        "name": "subagent.pool.01",
-        "tier": "PRO",
-        "refresh_token": "mock_rt_4",
-        "access_token": "mock_at_4",
-        "validation_blocked": False,
-        "gemini": {"quota_5h": 0.550, "quota_weekly": 0.705, "reset_time_5h": "2h 40m", "reset_time_weekly": "2d 18h"},
-        "claude": {"quota_5h": 0.620, "quota_weekly": 0.760, "reset_time_5h": "2h 40m", "reset_time_weekly": "2d 18h"}
-    },
-    "quantum.opt@matrix.ai": {
-        "email": "quantum.opt@matrix.ai",
-        "name": "quantum.opt",
-        "tier": "PRO",
-        "refresh_token": "mock_rt_5",
-        "access_token": "mock_at_5",
-        "validation_blocked": False,
-        "gemini": {"quota_5h": 0.385, "quota_weekly": 0.640, "reset_time_5h": "3h 10m", "reset_time_weekly": "1d 22h"},
-        "claude": {"quota_5h": 0.420, "quota_weekly": 0.680, "reset_time_5h": "3h 10m", "reset_time_weekly": "1d 22h"}
-    },
-    "vector.search@cluster.io": {
-        "email": "vector.search@cluster.io",
-        "name": "vector.search",
-        "tier": "PRO",
-        "refresh_token": "mock_rt_6",
-        "access_token": "mock_at_6",
-        "validation_blocked": True,
-        "validation_url": "https://accounts.google.com/signin/v2/challenge/pwd",
-        "gemini": {"quota_5h": 0.150, "quota_weekly": 0.520, "reset_time_5h": "3h 55m", "reset_time_weekly": "2d 06h"},
-        "claude": {"quota_5h": 0.180, "quota_weekly": 0.550, "reset_time_5h": "3h 55m", "reset_time_weekly": "2d 06h"}
-    },
-    "pipeline.runner@ci-cd.org": {
-        "email": "pipeline.runner@ci-cd.org",
-        "name": "pipeline.runner",
-        "tier": "PRO",
-        "refresh_token": "mock_rt_7",
-        "access_token": "mock_at_7",
-        "validation_blocked": False,
-        "gemini": {"quota_5h": 0.880, "quota_weekly": 0.840, "reset_time_5h": "已就绪", "reset_time_weekly": "4d 02h"},
-        "claude": {"quota_5h": 0.900, "quota_weekly": 0.865, "reset_time_5h": "已就绪", "reset_time_weekly": "4d 02h"}
-    },
-    "deep.thinker@research.net": {
-        "email": "deep.thinker@research.net",
-        "name": "deep.thinker",
-        "tier": "PRO",
-        "refresh_token": "mock_rt_8",
-        "access_token": "mock_at_8",
-        "validation_blocked": False,
-        "gemini": {"quota_5h": 0.650, "quota_weekly": 0.750, "reset_time_5h": "1h 55m", "reset_time_weekly": "3d 09h"},
-        "claude": {"quota_5h": 0.580, "quota_weekly": 0.720, "reset_time_5h": "1h 55m", "reset_time_weekly": "3d 09h"}
-    },
-    "kernel.daemon@system.io": {
-        "email": "kernel.daemon@system.io",
-        "name": "kernel.daemon",
-        "tier": "PRO",
-        "refresh_token": "mock_rt_9",
-        "access_token": "mock_at_9",
-        "validation_blocked": False,
-        "gemini": {"quota_5h": 1.0, "quota_weekly": 0.920, "reset_time_5h": "已就绪", "reset_time_weekly": "5d 16h"},
-        "claude": {"quota_5h": 0.960, "quota_weekly": 0.890, "reset_time_5h": "已就绪", "reset_time_weekly": "5d 16h"}
-    },
-    "vision.multimodal@ai-lab.io": {
-        "email": "vision.multimodal@ai-lab.io",
-        "name": "vision.multimodal",
-        "tier": "PRO",
-        "refresh_token": "mock_rt_10",
-        "access_token": "mock_at_10",
-        "validation_blocked": False,
-        "gemini": {"quota_5h": 0.480, "quota_weekly": 0.600, "reset_time_5h": "2h 20m", "reset_time_weekly": "1d 15h"},
-        "claude": {"quota_5h": 0.520, "quota_weekly": 0.650, "reset_time_5h": "2h 20m", "reset_time_weekly": "1d 15h"}
-    },
-    "teamwork.sync@collab.net": {
-        "email": "teamwork.sync@collab.net",
-        "name": "teamwork.sync",
-        "tier": "PRO",
-        "refresh_token": "mock_rt_11",
-        "access_token": "mock_at_11",
-        "validation_blocked": False,
-        "gemini": {"quota_5h": 0.820, "quota_weekly": 0.790, "reset_time_5h": "已就绪", "reset_time_weekly": "4d 20h"},
-        "claude": {"quota_5h": 0.850, "quota_weekly": 0.810, "reset_time_5h": "已就绪", "reset_time_weekly": "4d 20h"}
-    },
-    "benchmark.suite@perf.org": {
-        "email": "benchmark.suite@perf.org",
-        "name": "benchmark.suite",
-        "tier": "PRO",
-        "refresh_token": "mock_rt_12",
-        "access_token": "mock_at_12",
-        "validation_blocked": False,
-        "gemini": {"quota_5h": 0.250, "quota_weekly": 0.450, "reset_time_5h": "4h 05m", "reset_time_weekly": "1d 04h"},
-        "claude": {"quota_5h": 0.300, "quota_weekly": 0.480, "reset_time_5h": "4h 05m", "reset_time_weekly": "1d 04h"}
-    },
-    "audit.guardian@sec.io": {
-        "email": "audit.guardian@sec.io",
-        "name": "audit.guardian",
-        "tier": "PRO",
-        "refresh_token": "mock_rt_13",
-        "access_token": "mock_at_13",
-        "validation_blocked": False,
-        "gemini": {"quota_5h": 1.0, "quota_weekly": 0.980, "reset_time_5h": "已就绪", "reset_time_weekly": "6d 10h"},
-        "claude": {"quota_5h": 1.0, "quota_weekly": 0.975, "reset_time_5h": "已就绪", "reset_time_weekly": "6d 10h"}
-    },
-    "token.arbiter@quota.net": {
-        "email": "token.arbiter@quota.net",
-        "name": "token.arbiter",
-        "tier": "PRO",
-        "refresh_token": "mock_rt_14",
-        "access_token": "mock_at_14",
-        "validation_blocked": False,
-        "gemini": {"quota_5h": 0.120, "quota_weekly": 0.380, "reset_time_5h": "3h 50m", "reset_time_weekly": "18h 30m"},
-        "claude": {"quota_5h": 0.150, "quota_weekly": 0.400, "reset_time_5h": "3h 50m", "reset_time_weekly": "18h 30m"}
-    },
-    "fallback.standby@backup.org": {
-        "email": "fallback.standby@backup.org",
-        "name": "fallback.standby",
-        "tier": "PRO",
-        "refresh_token": "mock_rt_15",
-        "access_token": "mock_at_15",
-        "validation_blocked": False,
-        "gemini": {"quota_5h": 0.0, "quota_weekly": 0.0, "reset_time_5h": "周枯竭", "reset_time_weekly": "2d 05h"},
-        "claude": {"quota_5h": 0.0, "quota_weekly": 0.0, "reset_time_5h": "周枯竭", "reset_time_weekly": "2d 05h"}
-    }
-}
 
-mock_data = {
-    "active_email": "alex.dev@corp.internal",
-    "accounts": mock_accounts,
-    "last_updated": int(time.time())
-}
+def _iso_after(base_ts: int, seconds: int) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(base_ts + seconds))
 
-hs.ENGINE.load_accounts = lambda: mock_data
-hs.get_manual_override_lock = lambda: None
 
-output_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "docs", "preview.html"))
-os.makedirs(os.path.dirname(output_path), exist_ok=True)
+def build_synthetic_accounts(now_ts: int | None = None) -> dict:
+    """Build 12 fictional example.com accounts covering all UI states."""
+    if now_ts is None:
+        now_ts = int(time.time())
 
-html = hs.render_dashboard_html()
-with open(output_path, "w", encoding="utf-8") as f:
-    f.write(html)
+    def make_acc(
+        idx: int,
+        email: str,
+        *,
+        tier: str = "PRO",
+        is_ultra: bool = False,
+        has_5h: bool = True,
+        claude_disabled: bool = False,
+        g_5h: float = 1.0,
+        g_5h_off: int | None = 4 * 3600 + 20 * 60,
+        g_w: float = 1.0,
+        g_w_off: int | None = 6 * 86400 + 20 * 3600,
+        c_5h: float = 1.0,
+        c_5h_off: int | None = 4 * 3600 + 40 * 60,
+        c_w: float = 1.0,
+        c_w_off: int | None = 6 * 86400 + 22 * 3600,
+        sync_age_sec: int = 45,
+    ) -> dict:
+        paid_tier = "g1-ultra-tier" if is_ultra else ("g1-pro-tier" if tier == "PRO" else "free-tier")
+        return {
+            "id": f"demo-acc-{idx:02d}",
+            "email": email,
+            "name": email.split("@", 1)[0],
+            "tier": tier,
+            "is_ultra": is_ultra,
+            "paid_tier_id": paid_tier,
+            "has_5h": has_5h,
+            "has_neon": not claude_disabled,
+            "claude_disabled": claude_disabled,
+            "claude_version": "" if claude_disabled else "5.5",
+            "claude_models": [] if claude_disabled else ["claude-opus-5-5-high"],
+            "refresh_token": f"1//demo-refresh-{idx:02d}",
+            "access_token": f"ya29.demo-access-{idx:02d}",
+            "expires_at": now_ts + 3600,
+            "last_refreshed_ts": now_ts - sync_age_sec,
+            "last_quota_source": "live_api" if idx > 1 else "local_ls",
+            "validation_blocked": False,
+            "gemini": {
+                "quota_5h": g_5h,
+                "quota_weekly": g_w,
+                "reset_time_5h": "" if g_5h_off is None else _iso_after(now_ts, g_5h_off),
+                "reset_time_weekly": "" if g_w_off is None else _iso_after(now_ts, g_w_off),
+            },
+            "claude": {
+                "quota_5h": 0.0 if claude_disabled else c_5h,
+                "quota_weekly": 0.0 if claude_disabled else c_w,
+                "reset_time_5h": "" if (claude_disabled or c_5h_off is None) else _iso_after(now_ts, c_5h_off),
+                "reset_time_weekly": "" if (claude_disabled or c_w_off is None) else _iso_after(now_ts, c_w_off),
+            },
+        }
 
-print(f"✅ 成功生成 15 账号测试页面: {output_path}")
-
-# 自动调用 Chrome Headless 生成 2x 视网膜高清截图并裁切
-assets_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "docs", "assets"))
-os.makedirs(assets_dir, exist_ok=True)
-png_path = os.path.join(assets_dir, "preview.png")
-
-chrome_bin = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-if os.path.exists(chrome_bin):
-    cmd = [
-        chrome_bin,
-        "--headless=new",
-        "--disable-gpu",
-        "--hide-scrollbars",
-        "--force-device-scale-factor=2",
-        "--window-size=1100,810",
-        f"--screenshot={png_path}",
-        f"file://{output_path}"
+    specs = [
+        make_acc(1, "alex.dev@example.com", tier="PRO", is_ultra=True,
+                 g_5h=0.98, g_5h_off=4 * 3600 + 12 * 60, g_w=0.99, g_w_off=6 * 86400 + 22 * 3600,
+                 c_5h=1.00, c_5h_off=4 * 3600 + 40 * 60, c_w=1.00, c_w_off=6 * 86400 + 23 * 3600,
+                 sync_age_sec=15),
+        make_acc(2, "elena.ops@example.com", tier="PRO", is_ultra=True,
+                 g_5h=0.84, g_5h_off=2 * 3600 + 18 * 60, g_w=0.91, g_w_off=5 * 86400 + 14 * 3600,
+                 c_5h=0.92, c_5h_off=3 * 3600 + 5 * 60, c_w=0.88, c_w_off=5 * 86400 + 19 * 3600,
+                 sync_age_sec=60),
+        make_acc(3, "marcus.ai@example.com", tier="PRO", is_ultra=True,
+                 g_5h=1.00, g_5h_off=4 * 3600 + 59 * 60, g_w=0.46, g_w_off=3 * 86400 + 8 * 3600,
+                 c_5h=0.00, c_5h_off=8 * 60 + 20, c_w=0.32, c_w_off=4 * 86400 + 11 * 3600,
+                 sync_age_sec=90),
+        make_acc(4, "priya.ml@example.com", tier="PRO",
+                 g_5h=0.76, g_5h_off=1 * 3600 + 45 * 60, g_w=0.82, g_w_off=4 * 86400 + 6 * 3600,
+                 c_5h=0.64, c_5h_off=2 * 3600 + 12 * 60, c_w=0.71, c_w_off=4 * 86400 + 18 * 3600,
+                 sync_age_sec=120),
+        make_acc(5, "kenji.sys@example.com", tier="PRO",
+                 g_5h=0.42, g_5h_off=3 * 3600 + 25 * 60, g_w=0.65, g_w_off=2 * 86400 + 19 * 3600,
+                 c_5h=0.55, c_5h_off=2 * 3600 + 50 * 60, c_w=0.48, c_w_off=3 * 86400 + 4 * 3600,
+                 sync_age_sec=180),
+        make_acc(6, "sara.eng@example.com", tier="PRO",
+                 g_5h=0.18, g_5h_off=8 * 60 + 15, g_w=0.52, g_w_off=3 * 86400 + 21 * 3600,
+                 c_5h=1.00, c_5h_off=4 * 3600 + 59 * 60, c_w=0.94, c_w_off=6 * 86400 + 12 * 3600,
+                 sync_age_sec=40),
+        make_acc(7, "liam.gpu@example.com", tier="PRO",
+                 g_5h=0.00, g_5h_off=None, g_w=0.00, g_w_off=2 * 86400 + 10 * 3600,
+                 c_5h=1.00, c_5h_off=3 * 3600 + 40 * 60, c_w=0.85, c_w_off=5 * 86400 + 2 * 3600,
+                 sync_age_sec=210),
+        make_acc(8, "nina.lab@example.com", tier="PRO",
+                 g_5h=0.91, g_5h_off=3 * 3600 + 30 * 60, g_w=0.77, g_w_off=4 * 86400 + 9 * 3600,
+                 c_5h=0.28, c_5h_off=1 * 3600 + 14 * 60, c_w=0.44, c_w_off=3 * 86400 + 15 * 3600,
+                 sync_age_sec=75),
+        make_acc(9, "omar.net@example.com", tier="PRO",
+                 g_5h=1.00, g_5h_off=4 * 3600 + 59 * 60, g_w=1.00, g_w_off=6 * 86400 + 23 * 3600,
+                 c_5h=1.00, c_5h_off=4 * 3600 + 59 * 60, c_w=1.00, c_w_off=6 * 86400 + 23 * 3600,
+                 sync_age_sec=30),
+        make_acc(10, "chloe.ux@example.com", tier="PRO",
+                 g_5h=0.67, g_5h_off=1 * 3600 + 55 * 60, g_w=0.73, g_w_off=5 * 86400 + 1 * 3600,
+                 c_5h=0.00, c_5h_off=None, c_w=0.00, c_w_off=1 * 86400 + 16 * 3600,
+                 sync_age_sec=300),
+        make_acc(11, "dev.free@example.com", tier="FREE", has_5h=True, claude_disabled=True,
+                 g_5h=0.88, g_5h_off=3 * 3600 + 12 * 60, g_w=0.60, g_w_off=4 * 86400 + 14 * 3600,
+                 sync_age_sec=110),
+        make_acc(12, "guest.lab@example.com", tier="FREE", has_5h=False, claude_disabled=True,
+                 g_5h=0.00, g_5h_off=None, g_w=0.95, g_w_off=5 * 86400 + 18 * 3600,
+                 sync_age_sec=140),
     ]
-    subprocess.run(cmd, check=True)
-    print(f"✅ 成功生成 2x 视网膜高清截图: {png_path}")
+
+    return {
+        "active_email": "alex.dev@example.com",
+        "account_order": [acc["email"] for acc in specs],
+        "accounts": {acc["email"]: acc for acc in specs},
+    }
+
+
+def _find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _wait_for_server(port: int, timeout: float = 10.0) -> None:
+    deadline = time.time() + timeout
+    url = f"http://127.0.0.1:{port}/api/status"
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(url, timeout=1.0) as resp:
+                if resp.status == 200:
+                    return
+        except Exception:
+            time.sleep(0.15)
+    raise RuntimeError(f"Ephemeral hub server on port {port} did not become ready in {timeout}s")
+
+
+def _load_font(path: str, size: int) -> ImageFont.FreeTypeFont:
+    try:
+        return ImageFont.truetype(path, size)
+    except Exception:
+        return ImageFont.load_default()
+
+
+def _add_card_shadow(
+    canvas: Image.Image,
+    card: Image.Image,
+    pos: tuple[int, int],
+    *,
+    shadow_alpha: int = 110,
+    blur_radius: int = 22,
+    offset: tuple[int, int] = (0, 14),
+    border_color: tuple[int, int, int, int] = (255, 255, 255, 28),
+) -> None:
+    """Composite a UI screenshot with soft layered elevation shadow and crisp 1px border."""
+    x, y = pos
+    w, h = card.size
+    shadow_layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(shadow_layer)
+    draw.rectangle(
+        [x + offset[0], y + offset[1], x + w + offset[0], y + h + offset[1]],
+        fill=(4, 10, 8, shadow_alpha),
+    )
+    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(blur_radius))
+    canvas.alpha_composite(shadow_layer)
+
+    framed = card.convert("RGBA")
+    fdraw = ImageDraw.Draw(framed)
+    fdraw.rectangle([0, 0, w - 1, h - 1], outline=border_color, width=2)
+    canvas.alpha_composite(framed, dest=(x, y))
+
+
+def _resize_to_width(img: Image.Image, target_w: int) -> Image.Image:
+    ratio = target_w / img.width
+    return img.resize((target_w, round(img.height * ratio)), Image.Resampling.LANCZOS)
+
+
+def generate_hero_banner(
+    left_path: str,
+    right_path: str,
+    out_path: str,
+    *,
+    bg_rgb: tuple[int, int, int],
+    shadow_alpha: int,
+    border_left: tuple[int, int, int, int],
+    border_right: tuple[int, int, int, int],
+) -> None:
+    left_img = _resize_to_width(Image.open(left_path), 740)
+    right_img = _resize_to_width(Image.open(right_path), 740)
+
+    pad_x = 56
+    pad_y = 48
+    gap = 44
+    total_w = pad_x * 2 + left_img.width + gap + right_img.width
+    total_h = pad_y * 2 + max(left_img.height, right_img.height)
+
+    canvas = Image.new("RGBA", (total_w, total_h), (*bg_rgb, 255))
+    _add_card_shadow(
+        canvas,
+        left_img,
+        (pad_x, pad_y),
+        shadow_alpha=shadow_alpha,
+        blur_radius=24,
+        offset=(0, 14),
+        border_color=border_left,
+    )
+    _add_card_shadow(
+        canvas,
+        right_img,
+        (pad_x + left_img.width + gap, pad_y),
+        shadow_alpha=shadow_alpha,
+        blur_radius=24,
+        offset=(0, 14),
+        border_color=border_right,
+    )
+    canvas.convert("RGB").save(out_path, "PNG", optimize=True)
+
+
+def generate_platform_showcase(qt_path: str, web_path: str, out_path: str) -> None:
+    qt_img = _resize_to_width(Image.open(qt_path), 740)
+    web_img = _resize_to_width(Image.open(web_path), 740)
+
+    pad_x = 56
+    top_label_h = 72
+    pad_bottom = 52
+    gap = 44
+    total_w = pad_x * 2 + qt_img.width + gap + web_img.width
+    total_h = top_label_h + max(qt_img.height, web_img.height) + pad_bottom
+
+    canvas = Image.new("RGBA", (total_w, total_h), (13, 17, 23, 255))
+    draw = ImageDraw.Draw(canvas)
+    font_lbl = _load_font(FONT_MONO_BOLD, 24)
+    font_sub = _load_font(FONT_INTER, 20)
+
+    # Left label
+    lx = pad_x
+    draw.rectangle([lx, 26, lx + 6, 52], fill=(139, 203, 177, 255))
+    draw.text((lx + 18, 25), "LINUX", fill=(139, 203, 177, 255), font=font_lbl)
+    draw.text((lx + 110, 27), "Qt6 QML Native (Omarchy)", fill=(224, 234, 229, 255), font=font_sub)
+
+    # Right label
+    rx = pad_x + qt_img.width + gap
+    draw.rectangle([rx, 26, rx + 6, 52], fill=(219, 188, 127, 255))
+    draw.text((rx + 18, 25), "MACOS", fill=(219, 188, 127, 255), font=font_lbl)
+    draw.text((rx + 110, 27), "WKWebView Native Shell", fill=(224, 234, 229, 255), font=font_sub)
+
+    _add_card_shadow(
+        canvas,
+        qt_img,
+        (lx, top_label_h),
+        shadow_alpha=135,
+        blur_radius=24,
+        offset=(0, 14),
+        border_color=(139, 203, 177, 56),
+    )
+    _add_card_shadow(
+        canvas,
+        web_img,
+        (rx, top_label_h),
+        shadow_alpha=135,
+        blur_radius=24,
+        offset=(0, 14),
+        border_color=(219, 188, 127, 56),
+    )
+    canvas.convert("RGB").save(out_path, "PNG", optimize=True)
+
+
+def generate_social_preview(preview_dark_path: str, out_path: str) -> None:
+    """Create 1280x640 GitHub OpenGraph card."""
+    w, h = 1280, 640
+    canvas = Image.new("RGBA", (w, h), (14, 26, 22, 255))
+    draw = ImageDraw.Draw(canvas)
+
+    # Subtle architectural grid (pre-blended onto dark ink-pine canvas)
+    grid_col = (22, 39, 33, 255)
+    for gx in range(0, w, 40):
+        draw.line([(gx, 0), (gx, h)], fill=grid_col, width=1)
+    for gy in range(0, h, 40):
+        draw.line([(0, gy), (w, gy)], fill=grid_col, width=1)
+
+    # Outer accent hairline
+    draw.rectangle([0, 0, w - 1, h - 1], outline=(48, 76, 66, 255), width=2)
+    draw.rectangle([0, 0, 8, h], fill=(139, 203, 177, 255))
+
+    # Crisp Antigravity silhouette mark (scaled from 24x24 viewBox)
+    mark_pts = [
+        (11.63, 3.27), (12.43, 3.27), (13.60, 3.64), (14.84, 4.75), (16.13, 7.28),
+        (17.74, 12.65), (18.91, 16.04), (20.14, 18.32), (21.50, 20.05), (21.01, 20.73),
+        (20.08, 20.61), (18.66, 19.56), (17.18, 17.83), (15.70, 15.30), (14.10, 13.33),
+        (12.99, 12.77), (11.07, 12.77), (9.96, 13.33), (8.11, 15.73), (6.57, 18.26),
+        (4.97, 19.93), (3.61, 20.73), (2.56, 20.48), (2.93, 19.37), (4.66, 17.15),
+        (6.14, 13.45), (7.37, 8.95), (8.67, 5.62), (10.09, 3.89), (11.32, 3.33),
+    ]
+    scale = 2.5
+    ox, oy = 68, 118
+    poly = [(ox + px * scale, oy + py * scale) for px, py in mark_pts]
+    draw.polygon(poly, fill=(139, 203, 177, 255))
+
+    font_title = _load_font(FONT_INTER, 52)
+    font_sub = _load_font(FONT_INTER, 24)
+    font_pill = _load_font(FONT_MONO_BOLD, 16)
+    font_ver = _load_font(FONT_MONO_BOLD, 18)
+
+    draw.text((146, 124), "Antigravity Hub", fill=(240, 250, 244, 255), font=font_title)
+
+    # Version pill
+    draw.rectangle([72, 204, 154, 234], fill=(22, 41, 34, 255), outline=(139, 203, 177, 110), width=1)
+    draw.text((84, 209), "v5.5.4", fill=(167, 223, 197, 255), font=font_ver)
+    draw.text((170, 207), "MIT Open Source  |  Linux & macOS", fill=(145, 173, 159, 255), font=font_ver)
+
+    # Subtitle
+    draw.text(
+        (72, 266),
+        "Zero-Proxy Multi-Account & Quota Hub",
+        fill=(223, 237, 229, 255),
+        font=font_sub,
+    )
+    draw.text(
+        (72, 302),
+        "for Google Antigravity IDE",
+        fill=(190, 214, 201, 255),
+        font=font_sub,
+    )
+
+    # Feature pills
+    pills = [
+        "5H + Weekly Telemetry",
+        "6-Mode Auto Rotation",
+        "Qt6 & WKWebView Native",
+        "Singleflight Refresh",
+    ]
+    px_cur, py_cur = 72, 376
+    for idx, text in enumerate(pills):
+        bbox = draw.textbbox((0, 0), text, font=font_pill)
+        pw = (bbox[2] - bbox[0]) + 28
+        ph = 36
+        if idx == 2:
+            px_cur = 72
+            py_cur += 48
+        draw.rectangle([px_cur, py_cur, px_cur + pw, py_cur + ph], fill=(20, 38, 32, 255), outline=(100, 136, 123, 140), width=1)
+        draw.text((px_cur + 14, py_cur + 9), text, fill=(223, 237, 229, 255), font=font_pill)
+        px_cur += pw + 14
+
+    # Framed preview on right
+    card = _resize_to_width(Image.open(preview_dark_path), 490)
+    _add_card_shadow(
+        canvas,
+        card,
+        (724, 42),
+        shadow_alpha=160,
+        blur_radius=26,
+        offset=(0, 14),
+        border_color=(139, 203, 177, 80),
+    )
+    canvas.convert("RGB").save(out_path, "PNG", optimize=True)
+
+
+def run_studio(skip_capture: bool = False) -> None:
+    os.makedirs(ASSETS_DIR, exist_ok=True)
+    if not os.path.exists(QT_BIN):
+        raise FileNotFoundError(f"Missing Qt binary at {QT_BIN}; run ./bin/build first.")
+    if not os.path.exists(CHROME_BIN):
+        raise FileNotFoundError(f"Missing Chrome binary at {CHROME_BIN}")
+
+    tmp_root = tempfile.mkdtemp(prefix="agy_studio_")
+    server_proc = None
+    try:
+        data_dir = os.path.join(tmp_root, "data")
+        os.makedirs(data_dir, exist_ok=True)
+        payload = build_synthetic_accounts()
+        for target in (
+            os.path.join(tmp_root, "accounts_hub.json"),
+            os.path.join(data_dir, "accounts_hub.json"),
+        ):
+            with open(target, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False, indent=2)
+
+        settings = {
+            "theme_mode": "dark",
+            "language": "en",
+            "account_mask": False,
+            "rotation_mode": "pro_only",
+            "rotation_strategy": "balanced",
+            "quota_stale_refresh_sec": 7200,
+            "auto_verify_expired": True,
+            "background_usage_polling": False,
+            "hourly_warmup": True,
+        }
+        with open(os.path.join(data_dir, "hub_settings.json"), "w", encoding="utf-8") as fh:
+            json.dump(settings, fh, ensure_ascii=False, indent=2)
+
+        port = _find_free_port()
+        srv_env = os.environ.copy()
+        srv_env["HOME"] = tmp_root
+        srv_env["ANTIGRAVITY_HUB_DIR"] = tmp_root
+        srv_code = (
+            "import os, sys; "
+            f"sys.path.insert(0, {REPO_ROOT!r}); "
+            "import hub.server as s; "
+            "from http.server import ThreadingHTTPServer; "
+            "s.ENGINE.sync_from_local_language_server = lambda *a, **kw: False; "
+            "s.ENGINE.auto_ingest_system_account = lambda *a, **kw: None; "
+            f"ThreadingHTTPServer(('127.0.0.1', {port}), s.HubHTTPRequestHandler).serve_forever()"
+        )
+        server_proc = subprocess.Popen(
+            [sys.executable, "-c", srv_code],
+            cwd=REPO_ROOT,
+            env=srv_env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        _wait_for_server(port)
+        base_url = f"http://127.0.0.1:{port}"
+
+        if not skip_capture:
+            qt_env = os.environ.copy()
+            qt_env["HOME"] = tmp_root
+            qt_env["ANTIGRAVITY_HUB_DIR"] = tmp_root
+            qt_env["ANTIGRAVITY_HUB_BASE_URL"] = base_url
+            qt_env["QT_QPA_PLATFORM"] = "offscreen"
+            qt_env["QT_SCALE_FACTOR"] = "2"
+
+            qt_jobs = [
+                ("preview-dark.png", ["--theme", "dark", "--lang", "en"], False),
+                ("preview-light.png", ["--theme", "light", "--lang", "zh-CN"], False),
+                ("preview-masked.png", ["--theme", "dark", "--lang", "en", "--masked"], True),
+                ("preview-settings.png", ["--theme", "dark", "--lang", "en", "--dialog", "settings"], False),
+                ("preview-add-account.png", ["--theme", "dark", "--lang", "en", "--dialog", "add"], False),
+                ("preview-help.png", ["--theme", "dark", "--lang", "en", "--dialog", "help"], False),
+            ]
+            settings_path = os.path.join(data_dir, "hub_settings.json")
+            for filename, extra_args, mask_on in qt_jobs:
+                settings["account_mask"] = mask_on
+                settings["theme_mode"] = "light" if ("--theme" in extra_args and "light" in extra_args) else "dark"
+                settings["language"] = "zh-CN" if ("--lang" in extra_args and "zh-CN" in extra_args) else "en"
+                with open(settings_path, "w", encoding="utf-8") as fh:
+                    json.dump(settings, fh, ensure_ascii=False, indent=2)
+                out_file = os.path.join(ASSETS_DIR, filename)
+                cmd = [QT_BIN, "--screenshot", out_file] + extra_args
+                subprocess.run(cmd, env=qt_env, check=True, timeout=25)
+                print(f"Captured Qt6: {out_file}")
+
+            web_dark_tmp = os.path.join(tmp_root, "web_dark.png")
+            chrome_home = os.path.join(tmp_root, "chrome_home")
+            os.makedirs(chrome_home, exist_ok=True)
+            chrome_env = os.environ.copy()
+            chrome_env["HOME"] = chrome_home
+            chrome_proc = subprocess.Popen(
+                [
+                    CHROME_BIN,
+                    "--headless=old",
+                    "--disable-gpu",
+                    "--no-sandbox",
+                    "--password-store=basic",
+                    "--remote-debugging-port=0",
+                    f"--user-data-dir={chrome_home}",
+                    "--window-size=544,614",
+                    "--force-device-scale-factor=2",
+                    f"--screenshot={web_dark_tmp}",
+                    f"{base_url}/?theme=dark&lang=en&refresh=0",
+                ],
+                env=chrome_env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                deadline = time.time() + 15.0
+                last_sz = -1
+                while time.time() < deadline:
+                    if os.path.exists(web_dark_tmp):
+                        sz = os.path.getsize(web_dark_tmp)
+                        if sz > 10000 and sz == last_sz:
+                            break
+                        last_sz = sz
+                    if chrome_proc.poll() is not None:
+                        break
+                    time.sleep(0.25)
+                if not os.path.exists(web_dark_tmp) or os.path.getsize(web_dark_tmp) <= 10000:
+                    raise RuntimeError("Headless Chrome failed to write web_dark.png")
+            finally:
+                if chrome_proc.poll() is None:
+                    chrome_proc.terminate()
+                    try:
+                        chrome_proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        chrome_proc.kill()
+            print(f"Captured Web: {web_dark_tmp}")
+
+            generate_platform_showcase(
+                os.path.join(ASSETS_DIR, "preview-dark.png"),
+                web_dark_tmp,
+                os.path.join(ASSETS_DIR, "showcase-platforms.png"),
+            )
+            generate_hero_banner(
+                os.path.join(ASSETS_DIR, "preview-dark.png"),
+                os.path.join(ASSETS_DIR, "preview-light.png"),
+                os.path.join(ASSETS_DIR, "hero-dark.png"),
+                bg_rgb=(13, 17, 23),
+                shadow_alpha=140,
+                border_left=(139, 203, 177, 50),
+                border_right=(255, 255, 255, 36),
+            )
+            generate_hero_banner(
+                os.path.join(ASSETS_DIR, "preview-light.png"),
+                os.path.join(ASSETS_DIR, "preview-dark.png"),
+                os.path.join(ASSETS_DIR, "hero-light.png"),
+                bg_rgb=(246, 248, 250),
+                shadow_alpha=55,
+                border_left=(27, 77, 62, 42),
+                border_right=(15, 23, 42, 40),
+            )
+            generate_social_preview(
+                os.path.join(ASSETS_DIR, "preview-dark.png"),
+                os.path.join(ASSETS_DIR, "social-preview.png"),
+            )
+            print("Generated showcase-platforms.png, hero-dark.png, hero-light.png, social-preview.png")
+    finally:
+        if server_proc is not None:
+            server_proc.terminate()
+            try:
+                server_proc.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                server_proc.kill()
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Render Antigravity Hub synthetic 2x Retina screenshots")
+    parser.add_argument("--skip-capture", action="store_true", help="Only verify fixture generation")
+    args = parser.parse_args()
+    run_studio(skip_capture=args.skip_capture)
+
+
+if __name__ == "__main__":
+    main()

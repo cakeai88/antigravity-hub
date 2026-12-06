@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Report
+    url: https://github.com/dunova/antigravity-hub/security/advisories/new
+    about: Please report security issues privately through GitHub Security Advisories instead of public issues.
+  - name: Documentation & Guides
+    url: https://github.com/dunova/antigravity-hub/tree/main/docs
+    about: Browse architecture, macOS, Linux, and configuration guides before opening an issue.

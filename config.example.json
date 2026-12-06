@@ -4,66 +4,59 @@
     "port": 18088,
     "log_level": "INFO"
   },
-  "oauth": {
-    "client_id": "YOUR_GOOGLE_CLIENT_ID.apps.googleusercontent.com",
-    "client_secret": "YOUR_GOOGLE_CLIENT_SECRET",
-    "token_endpoint": "https://oauth2.googleapis.com/token",
-    "quota_endpoint": "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
-    "user_agent": "vscode/1.X.X (Antigravity/4.3.0)"
+  "settings": {
+    "rotation_strategy": "highest-quota",
+    "gemini_threshold": 0.0,
+    "claude_threshold": 0.0,
+    "default_sort": "gemini_5h_desc",
+    "hourly_warmup": true,
+    "warmup_model": "dual",
+    "warmup_stagger_sec": 60,
+    "background_usage_polling": false,
+    "account_mask": false,
+    "auto_refresh_sec": 0,
+    "quota_stale_refresh_sec": 7200,
+    "auto_verify_expired": true,
+    "hide_exhausted": false,
+    "table_density": "standard"
   },
-  "rotator": {
-    "check_interval_seconds": 60,
-    "pro_depletion_threshold": 0.05,
-    "flash_depletion_threshold": 0.05,
-    "cooldown_period_seconds": 1800,
-    "enable_hot_switch": true,
-    "enable_session_recovery": true
-  },
-  "unblock_wizard": {
-    "default_browser": "Google Chrome",
-    "profile_base_dir": "~/.antigravity_hub/browser_profiles",
-    "watch_interval_seconds": 5
+  "rotation": {
+    "mode": "gemini",
+    "enabled": true,
+    "policy": "gemini_first"
   },
   "accounts_pool_example": [
     {
-      "id": "acc_sample_01",
-      "email": "user1@example.com",
-      "name": "Dev Account 1",
+      "email": "alex.dev@example.com",
       "tier": "PRO",
-      "priority": 1,
-      "token": {
-        "access_token": "ya29.sample_token_mock_placeholder_1",
-        "refresh_token": "1//sample_refresh_token_mock_1",
-        "expiry_timestamp": 1770000000
-      },
+      "is_ultra": true,
+      "tier_display": "20x ULTRA",
+      "refresh_token": "1//sample_refresh_token_placeholder_1",
+      "proxy_url": "",
       "validation_blocked": false,
       "gemini": {
         "quota_5h": 1.0,
-        "quota_weekly": 0.85
+        "quota_weekly": 0.92
       },
       "claude": {
         "quota_5h": 1.0,
-        "quota_weekly": 0.90
+        "quota_weekly": 0.95
       }
     },
     {
-      "id": "acc_sample_02",
-      "email": "user2@example.com",
-      "name": "Dev Account 2",
+      "email": "elena.ops@example.com",
       "tier": "PRO",
-      "priority": 2,
-      "token": {
-        "access_token": "ya29.sample_token_mock_placeholder_2",
-        "refresh_token": "1//sample_refresh_token_mock_2",
-        "expiry_timestamp": 1770000000
-      },
+      "is_ultra": false,
+      "tier_display": "PRO",
+      "refresh_token": "1//sample_refresh_token_placeholder_2",
+      "proxy_url": "",
       "validation_blocked": false,
       "gemini": {
-        "quota_5h": 0.95,
+        "quota_5h": 0.85,
         "quota_weekly": 0.80
       },
       "claude": {
-        "quota_5h": 0.92,
+        "quota_5h": 0.90,
         "quota_weekly": 0.88
       }
     }

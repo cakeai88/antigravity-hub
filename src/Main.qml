@@ -420,6 +420,7 @@ ApplicationWindow {
         // Shortcut Help Overlay
         HelpOverlay {
             id: helpOverlay
+            objectName: "helpOverlay"
             anchors.centerIn: parent
         }
 
