@@ -2883,6 +2883,16 @@ void AntigravityHubTests::v550QuotaRefreshAndFreshnessInvariants() {
     aStale["gemini"] = sg;
     accs["stale@example.com"] = aStale;
 
+    QJsonObject aDerived;
+    aDerived["email"] = "derived5h@example.com";
+    aDerived["tier"] = "PRO";
+    aDerived["has_5h"] = true;
+    aDerived["last_refreshed_ts"] = nowEpoch - 10;
+    const QString active5hIso = QDateTime::fromSecsSinceEpoch(nowEpoch + 3 * 3600 + 20 * 60, QTimeZone::utc()).toString(Qt::ISODate);
+    QJsonObject dg; dg["quota_5h"] = 1.0; dg["quota_weekly"] = 1.0; dg["reset_time_5h"] = active5hIso; dg["reset_time_weekly"] = "";
+    aDerived["gemini"] = dg;
+    accs["derived5h@example.com"] = aDerived;
+
     QJsonObject rootDoc;
     rootDoc["active_email"] = "fresh@example.com";
     rootDoc["accounts"] = accs;
@@ -2893,10 +2903,14 @@ void AntigravityHubTests::v550QuotaRefreshAndFreshnessInvariants() {
     f.close();
 
     AccountModel model;
-    QCOMPARE(model.rowCount(), 2);
+    QCOMPARE(model.rowCount(), 3);
     const int rFresh = model.findIndexByEmail("fresh@example.com");
     const int rStale = model.findIndexByEmail("stale@example.com");
-    QVERIFY(rFresh >= 0 && rStale >= 0);
+    const int rDerived = model.findIndexByEmail("derived5h@example.com");
+    QVERIFY(rFresh >= 0 && rStale >= 0 && rDerived >= 0);
+    QCOMPARE(model.data(model.index(rDerived, 0), AccountModel::Gemini38ResetWRole).toString(), QStringLiteral("6d 22h"));
+    QCOMPARE(model.data(model.index(rDerived, 0), AccountModel::Gemini38ResetWTsRole).toLongLong(),
+             model.data(model.index(rDerived, 0), AccountModel::Gemini38Reset5hTsRole).toLongLong() + 586800);
 
     QCOMPARE(model.data(model.index(rFresh, 0), AccountModel::QuotaStaleRole).toBool(), false);
     QCOMPARE(model.data(model.index(rFresh, 0), AccountModel::LastQuotaSourceRole).toString(), QStringLiteral("live_api"));

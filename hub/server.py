@@ -36,7 +36,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "5.5.2"
+__version__ = "5.5.3"
 __canonical_version_tag__ = "20261203-v4.6.1-MACOS_KEYCHAIN_AND_UNBLOCK_FIX"
 __last_updated__ = "2026-12-03 11:10:00"
 __canonical_doctrine__ = "Antigravity Hub v4.6.1：对齐 Antigravity 2.37+ macOS Keychain 全字段结构体、修复一键解封 Token 续签/401 死循环与跨平台风控状态融合"
@@ -655,19 +655,35 @@ def _extract_quota_fraction(rem: Any, rst: Any) -> Optional[float]:
     return None
 
 
+WEEKLY_OFFSET_FROM_5H_SEC = 586800  # 7d - 5h = 163h = 6d 19h 0m 0s (5H 与周窗口同秒启动)
+
+
+def _derive_weekly_iso_from_5h(r5_iso: str, now_ep: int) -> str:
+    """当 5H 已激活锁定且无有效未来周重置锚点时，按 Google 物理规律推导周重置时间 (r5 + 6d 19h)。"""
+    r5_ts = _parse_iso_to_epoch(str(r5_iso or ""))
+    if r5_ts > now_ep and (r5_ts - now_ep) <= 18060:
+        return datetime.datetime.fromtimestamp(
+            r5_ts + WEEKLY_OFFSET_FROM_5H_SEC, tz=datetime.timezone.utc
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return ""
+
+
 def _resolve_display_bucket_quota(bucket: Dict[str, Any], has_5h: bool, now_ep: int) -> Tuple[Optional[float], float, str, str]:
-    """计算单个配额分组在界面层的有效百分比与重置倒计时（仅对已耗尽且已过期的窗口本地自愈）。"""
+    """计算单个配额分组在界面层的有效百分比与重置倒计时（仅对已耗尽且已过期的窗口本地自愈；5H 已启动时周锚点同步推导）。"""
     bkt = bucket if isinstance(bucket, dict) else {}
     raw_w_rst = str(bkt.get("reset_time_weekly", bkt.get("reset_time", "")) or "")
     w_rst_ts = _parse_iso_to_epoch(raw_w_rst)
     w_val = _safe_float(bkt.get("quota_weekly", 1.0), 1.0)
     if w_val < 0.01 and w_rst_ts > 0 and w_rst_ts <= (now_ep - 60):
         w_val = 1.0
-        reset_w_str = "--"
+        reset_w_str = "6d 23h"
+        w_rst_ts = 0
     else:
         reset_w_str = format_reset_time(raw_w_rst)
 
     if not has_5h:
+        if w_rst_ts <= 0 and w_val >= 0.01:
+            reset_w_str = "6d 23h"
         return None, w_val, "", reset_w_str
 
     if w_val < 0.01:
@@ -680,7 +696,13 @@ def _resolve_display_bucket_quota(bucket: Dict[str, Any], has_5h: bool, now_ep: 
     val_5h = _safe_float(raw_5h, 1.0)
     if val_5h < 0.01 and rst_5h_ts > 0 and rst_5h_ts <= (now_ep - 60) and cd_until <= now_ep:
         val_5h = 1.0
+        rst_5h_ts = 0
     reset_5h_str = _format_live_5h_reset_str(raw_5h_rst, now_ep)
+    if w_rst_ts <= 0 and rst_5h_ts > now_ep and (rst_5h_ts - now_ep) <= 18060:
+        w_rst_ts = rst_5h_ts + WEEKLY_OFFSET_FROM_5H_SEC
+        reset_w_str = format_countdown_sec(w_rst_ts - now_ep)
+    elif w_rst_ts <= 0 and w_val >= 0.01:
+        reset_w_str = "6d 23h"
     return val_5h, w_val, reset_5h_str, reset_w_str
 
 
@@ -849,6 +871,15 @@ class HubEngine:
             self._record_5h_clock_state(email, "gemini", rem_val, rst_str, g_d, sched_entry=sched_entry)
             if g_d.get("reset_time_5h", "") != prev_rst5:
                 changed = True
+            # 物理铁律：一旦 5H 已被激活开始倒数，若当前无有效未来周锚点，周窗口必同步自同秒起算 (r5 + 6d 19h)
+            cur_r5_iso = str(g_d.get("reset_time_5h") or "")
+            cur_rw_ts = _parse_iso_to_epoch(str(g_d.get("reset_time_weekly") or ""))
+            if cur_r5_iso and cur_rw_ts <= now_ep:
+                derived_rw = _derive_weekly_iso_from_5h(cur_r5_iso, now_ep)
+                if derived_rw:
+                    g_d["reset_time_weekly"] = derived_rw
+                    g_d["reset_time"] = derived_rw
+                    changed = True
         else:
             old_rw_ts = _parse_iso_to_epoch(str(g_d.get("reset_time_weekly") or ""))
             is_genuine_weekly = (not has_5h_bucket) or (rst_ts > (now_ep + 6 * 3600))
@@ -3623,8 +3654,9 @@ class HubEngine:
                         gw_p = _safe_float(g_p.get("quota_weekly"), 1.0)
                         if g5_p >= 0.95 and gw_p < 0.95:
                             g_p["quota_weekly"] = max(gw_p, g5_p)
-                            g_p["reset_time_weekly"] = ""
-                            g_p["reset_time"] = ""
+                            derived_rw_p = _derive_weekly_iso_from_5h(str(g_p.get("reset_time_5h") or ""), int(time.time()))
+                            g_p["reset_time_weekly"] = derived_rw_p
+                            g_p["reset_time"] = derived_rw_p
                             g_p["weekly_estimated"] = True
                             acc_p["weekly_estimated"] = True
                             propagated = True
@@ -4121,6 +4153,8 @@ def _resolve_display_bucket_quota_with_ts(bucket: Dict[str, Any], has_5h: bool, 
         reset_w_str = format_reset_time(raw_w_rst)
 
     if not has_5h:
+        if w_rst_ts <= 0 and w_val >= 0.01:
+            reset_w_str = "6d 23h"
         return None, w_val, "", reset_w_str, 0, max(0, int(w_rst_ts))
 
     if w_val < 0.01:
@@ -4136,6 +4170,11 @@ def _resolve_display_bucket_quota_with_ts(bucket: Dict[str, Any], has_5h: bool, 
         rst_5h_ts = 0
     reset_5h_str = _format_live_5h_reset_str(raw_5h_rst, now_ep)
     valid_5h_ts = int(rst_5h_ts) if (rst_5h_ts > 0 and (rst_5h_ts - now_ep) > -60 and (rst_5h_ts - now_ep) <= 18060) else 0
+    if w_rst_ts <= 0 and valid_5h_ts > now_ep:
+        w_rst_ts = valid_5h_ts + WEEKLY_OFFSET_FROM_5H_SEC
+        reset_w_str = format_countdown_sec(w_rst_ts - now_ep)
+    elif w_rst_ts <= 0 and w_val >= 0.01:
+        reset_w_str = "6d 23h"
     return val_5h, w_val, reset_5h_str, reset_w_str, valid_5h_ts, max(0, int(w_rst_ts))
 
 
@@ -4240,8 +4279,8 @@ def render_gemini4_cell(weekly_pct: Optional[float], reset_weekly_info: str = ""
         )
     else:
         reset_w_html = (
-            f'<span class="q-reset q-reset-none" data-reset-ts="0" '
-            f'data-quota-pct="{val_w}" data-window="w" data-unwarmed="0" title="尚无周重置倒计时">--</span>'
+            f'<span class="q-reset" data-reset-ts="0" '
+            f'data-quota-pct="{val_w}" data-window="w" data-unwarmed="1" title="周窗口待激活 (首次请求后从 6d 23h 开始倒计时)">6d 23h</span>'
         )
 
     return (
@@ -4312,8 +4351,8 @@ def render_quota_cell(
         )
     else:
         reset_w_html = (
-            f'<span class="q-reset q-reset-none{stale_cls}" data-reset-ts="0" '
-            f'data-quota-pct="{val_w}" data-window="w" data-unwarmed="0" title="尚无周重置倒计时">--</span>'
+            f'<span class="q-reset{stale_cls}" data-reset-ts="0" '
+            f'data-quota-pct="{val_w}" data-window="w" data-unwarmed="1" title="周窗口待激活 (首次请求后从 6d 23h 开始倒计时)">6d 23h</span>'
         )
 
     cell_title = ' title="Gemini"' if model_type == "gemini" else (' title="Claude 5.5"' if claude_ver == "5.5" else ' title="Claude"')

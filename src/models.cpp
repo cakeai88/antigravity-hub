@@ -95,6 +95,18 @@ QString AccountModel::formatSyncAge(qint64 refreshedTs, qint64 nowEpoch) {
     return QObject::tr("Synced %1d ago").arg(diff / 86400);
 }
 
+static constexpr qint64 kWeeklyOffsetFrom5hSec = 586800; // 7d - 5h = 163h = 6d 19h 0m 0s
+
+static QString formatWeeklyCountdown(qint64 targetEpoch, qint64 nowEpoch, double quotaW) {
+    if (targetEpoch > 0) {
+        return AccountModel::formatCountdown(targetEpoch, nowEpoch);
+    }
+    if (quotaW >= 0.01) {
+        return QStringLiteral("6d 23h");
+    }
+    return QStringLiteral("--");
+}
+
 static QString format5hCountdown(qint64 targetEpoch, qint64 nowEpoch, double quota5h) {
     if (targetEpoch > nowEpoch && targetEpoch <= nowEpoch + 18060) {
         return AccountModel::formatCountdown(targetEpoch, nowEpoch);
@@ -463,7 +475,16 @@ void AccountModel::loadFromDisk() {
                     item.quotaOptimistic = true;
                 }
                 item.gemini38Reset5h = format5hCountdown(item.gemini38Reset5hTs, nowEpoch, item.gemini38Quota5h);
+                // 物理铁律：一旦 5H 已被激活开始倒数且无存储周锚点，周窗口必同步自同秒起算 (r5 + 6d 19h)
+                if (item.gemini38ResetWTs <= 0 && item.gemini38Reset5hTs > nowEpoch && item.gemini38Reset5hTs <= nowEpoch + 18060) {
+                    item.gemini38ResetWTs = item.gemini38Reset5hTs + kWeeklyOffsetFrom5hSec;
+                }
             }
+        }
+        item.gemini38ResetW = formatWeeklyCountdown(item.gemini38ResetWTs, nowEpoch, item.gemini38QuotaW);
+        if (item.gemini4Valid && item.gemini4ResetTs <= 0 && item.gemini38ResetWTs > nowEpoch) {
+            item.gemini4ResetTs = item.gemini38ResetWTs;
+            item.gemini4Reset = formatCountdown(item.gemini4ResetTs, nowEpoch);
         }
 
         // Claude 配额解析 (带过期自动归满与周耗尽短路；FREE/无 Claude 权限账号归零)
@@ -504,8 +525,12 @@ void AccountModel::loadFromDisk() {
                         item.quotaOptimistic = true;
                     }
                     item.claudeReset5h = format5hCountdown(item.claudeReset5hTs, nowEpoch, item.claudeQuota5h);
+                    if (item.claudeResetWTs <= 0 && item.claudeReset5hTs > nowEpoch && item.claudeReset5hTs <= nowEpoch + 18060) {
+                        item.claudeResetWTs = item.claudeReset5hTs + kWeeklyOffsetFrom5hSec;
+                    }
                 }
             }
+            item.claudeResetW = formatWeeklyCountdown(item.claudeResetWTs, nowEpoch, item.claudeQuotaW);
         }
 
         // 活跃状态与状态胶囊
@@ -691,7 +716,7 @@ void AccountModel::onSecondTick() {
             acc.quotaOptimistic = true;
             anyChanged = true;
         }
-        const QString g38RW = formatCountdown(acc.gemini38ResetWTs, nowEpoch);
+        const QString g38RW = formatWeeklyCountdown(acc.gemini38ResetWTs, nowEpoch, acc.gemini38QuotaW);
         if (g38RW != acc.gemini38ResetW) { acc.gemini38ResetW = g38RW; anyChanged = true; }
 
         if (!acc.claudeDisabled && acc.has5h) {
@@ -715,7 +740,7 @@ void AccountModel::onSecondTick() {
                 acc.quotaOptimistic = true;
                 anyChanged = true;
             }
-            const QString cRW = formatCountdown(acc.claudeResetWTs, nowEpoch);
+            const QString cRW = formatWeeklyCountdown(acc.claudeResetWTs, nowEpoch, acc.claudeQuotaW);
             if (cRW != acc.claudeResetW) { acc.claudeResetW = cRW; anyChanged = true; }
         }
     }

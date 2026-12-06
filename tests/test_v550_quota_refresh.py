@@ -144,7 +144,8 @@ class V550QuotaRefreshTests(unittest.TestCase):
             ok = eng.refresh_single_account_quota("aicake666@gmail.com", depleted_acc, probe_meta=True)
         self.assertTrue(ok)
         self.assertGreaterEqual(depleted_acc["gemini"]["quota_weekly"], 0.99)
-        self.assertEqual(depleted_acc["gemini"]["reset_time_weekly"], "")
+        expected_wk = dt.datetime.fromtimestamp(now_ts + 4 * 3600 + 586800, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.assertEqual(depleted_acc["gemini"]["reset_time_weekly"], expected_wk)
         self.assertTrue(depleted_acc.get("weekly_estimated"))
         self.assertGreater(depleted_acc.get("last_refreshed_ts", 0), 0)
 
@@ -228,8 +229,8 @@ class V550QuotaRefreshTests(unittest.TestCase):
         self.assertIn("/api/refresh/status", src_text)
 
     def test_never_renders_full_label_in_weekly_or_5h_countdown_slot(self):
-        # 无论周额度或 5H 额度为 100% 且无重置时间，倒计时列绝不能出现“满额”或“Full”
-        cell_full = server.render_quota_cell(
+        # 1. 未预热空闲满额账号：5H 显示 4h 59m，W 显示 6d 23h，绝不出现“满额”“Full”或“--”
+        cell_idle = server.render_quota_cell(
             h5_pct=1.0,
             weekly_pct=1.0,
             reset_5h_info="",
@@ -239,14 +240,24 @@ class V550QuotaRefreshTests(unittest.TestCase):
             reset_5h_ts=0,
             reset_weekly_ts=0,
         )
-        self.assertNotIn("满额", cell_full)
-        self.assertNotIn(">Full<", cell_full)
-        self.assertIn(">--<", cell_full)
-        self.assertIn(">4h 59m<", cell_full)
+        self.assertNotIn("满额", cell_idle)
+        self.assertNotIn(">Full<", cell_idle)
+        self.assertIn(">6d 23h<", cell_idle)
+        self.assertIn(">4h 59m<", cell_idle)
+
+        # 2. 5H 已经开始倒数 (剩 3h 20m) 且周锚点缺失：必须物理推导 w_ts = r5_ts + 6d 19h (= 6d 22h)
+        now_ep = int(time.time())
+        r5_ts = now_ep + 3 * 3600 + 20 * 60
+        r5_iso = dt.datetime.fromtimestamp(r5_ts, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        bkt = {"quota_5h": 1.0, "quota_weekly": 1.0, "reset_time_5h": r5_iso, "reset_time_weekly": ""}
+        v5, vw, s5, sw, t5, tw = server._resolve_display_bucket_quota_with_ts(bkt, has_5h=True, now_ep=now_ep)
+        self.assertEqual(t5, r5_ts)
+        self.assertEqual(tw, r5_ts + 586800)
+        self.assertEqual(sw, "6d 22h")
 
         g4_cell = server.render_gemini4_cell(weekly_pct=1.0, reset_weekly_info="", reset_weekly_ts=0)
         self.assertNotIn("满额", g4_cell)
-        self.assertIn(">--<", g4_cell)
+        self.assertIn(">6d 23h<", g4_cell)
 
         js_text = (ROOT / "hub" / "dashboard.js").read_text(encoding="utf-8")
         self.assertNotIn("el.textContent = t('full')", js_text)

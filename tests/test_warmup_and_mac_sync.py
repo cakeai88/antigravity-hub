@@ -1152,23 +1152,30 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertAlmostEqual(acc_skew["gemini"]["quota_weekly"], 0.65)
         self.assertEqual(acc_skew["gemini"]["reset_time_weekly"], rst_wk_future)
 
-        # 3. 1-token 扣减到 0.99993336 立即锁定 5H，但绝不伪造 reset_time_weekly
+        # 3. 1-token 扣减到 0.99993336 立即锁定 5H，且无周锚点时按物理规律同步推导周重置 (r5 + 6d 19h)
         acc_warm = {"has_5h": True, "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0, "reset_time_5h": "", "reset_time_weekly": ""}}
         eng._apply_gemini_model_fallback("warm@example.com", acc_warm, 0.99993336, rst_5h_locked, has_5h_bucket=True)
         self.assertEqual(acc_warm["gemini"]["reset_time_5h"], rst_5h_locked)
         self.assertTrue(acc_warm["gemini"]["warmup_active"])
-        self.assertEqual(acc_warm["gemini"]["reset_time_weekly"], "")
+        expected_wk_from_warm = (
+            datetime.fromisoformat(rst_5h_locked.replace("Z", "+00:00")) + timedelta(seconds=586800)
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.assertEqual(acc_warm["gemini"]["reset_time_weekly"], expected_wk_from_warm)
 
-        # 4. 周中 49.5% 在 5H 回满 1.0 时绝不被虚抬回 100%；仅周重置真实过期才归 1.0
+        # 4. 周中 49.5% 在 5H 回满 1.0 时绝不被虚抬回 100%，且保留已有未来周锚点；周重置真实过期后才归 1.0 并按活跃 5H 重锚
         acc_mid = {"has_5h": True, "gemini": {"quota_5h": 0.02, "quota_weekly": 0.495, "reset_time_weekly": rst_wk_future, "reset_time": rst_wk_future}}
         eng._apply_gemini_model_fallback("mid@example.com", acc_mid, 1.0, rst_5h, has_5h_bucket=True)
         self.assertAlmostEqual(acc_mid["gemini"]["quota_5h"], 1.0)
         self.assertAlmostEqual(acc_mid["gemini"]["quota_weekly"], 0.495, places=4)
+        self.assertEqual(acc_mid["gemini"]["reset_time_weekly"], rst_wk_future)
 
         acc_exp = {"has_5h": True, "gemini": {"quota_5h": 0.02, "quota_weekly": 0.495, "reset_time_weekly": rst_wk_past, "reset_time": rst_wk_past}}
         eng._apply_gemini_model_fallback("exp@example.com", acc_exp, 1.0, rst_5h, has_5h_bucket=True)
         self.assertAlmostEqual(acc_exp["gemini"]["quota_weekly"], 1.0)
-        self.assertEqual(acc_exp["gemini"]["reset_time_weekly"], "")
+        expected_wk_from_exp = (
+            datetime.fromisoformat(rst_5h.replace("Z", "+00:00")) + timedelta(seconds=586800)
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.assertEqual(acc_exp["gemini"]["reset_time_weekly"], expected_wk_from_exp)
 
         # 5. 5H=0% 但 reset_time_5h 已过期 -> 必须放行预热；未过期 -> 继续跳过
         acc_5h_expired = {"tier": "PAID_PRO", "has_5h": True, "gemini": {"quota_5h": 0.0, "quota_weekly": 0.75, "reset_time_5h": rst_5h_just_past}}

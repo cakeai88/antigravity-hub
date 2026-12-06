@@ -401,8 +401,8 @@ Item {
 
     function formatCountdownText(rawVal, quotaW, is5h) {
         if (is5h && quotaW < 0.01) return qsTr("Depleted");
-        if (!rawVal || rawVal === "--" || rawVal === "—") return is5h ? "4h 59m" : "--";
-        if (rawVal === "待预热" || rawVal === "满额" || rawVal === "Full") return is5h ? "4h 59m" : "--";
+        if (!rawVal || rawVal === "--" || rawVal === "—") return is5h ? "4h 59m" : "6d 23h";
+        if (rawVal === "待预热" || rawVal === "满额" || rawVal === "Full") return is5h ? "4h 59m" : "6d 23h";
         if (rawVal === "用尽") return qsTr("Depleted");
         if (rawVal === "即将恢复" || rawVal === "即将重置") return qsTr("Soon");
         return rawVal;
