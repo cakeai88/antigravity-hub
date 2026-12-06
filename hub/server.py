@@ -36,7 +36,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "5.5.0"
+__version__ = "5.5.1"
 __canonical_version_tag__ = "20261203-v4.6.1-MACOS_KEYCHAIN_AND_UNBLOCK_FIX"
 __last_updated__ = "2026-12-03 11:10:00"
 __canonical_doctrine__ = "Antigravity Hub v4.6.1：对齐 Antigravity 2.37+ macOS Keychain 全字段结构体、修复一键解封 Token 续签/401 死循环与跨平台风控状态融合"
@@ -4636,8 +4636,6 @@ def render_table_rows(include_oob: bool = False) -> str:
             f'<span class="acct-name" data-short-name="{short_name}" title="{sync_tip}">{short_name}</span>{region_flag_html}'
             f'<span class="row-quick-actions">'
             f'<button type="button" class="qact-btn qact-refresh" data-act="refresh" title="刷新此账号">↻</button>'
-            f'<button type="button" class="qact-btn" data-act="pin" title="置顶">↑</button>'
-            f'<button type="button" class="qact-btn" data-act="copy" title="复制邮箱">⧉</button>'
             f'</span></div></td>'
             f'<td class="col-gemini">{g_cell}</td>'
             f'<td class="col-claude">{c_cell}</td>'

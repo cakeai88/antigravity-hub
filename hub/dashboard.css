@@ -287,7 +287,7 @@ body {
     margin: 0;
     padding: 0;
     width: 100%;
-    min-width: 560px;
+    min-width: 544px;
     height: 100%;
     background-color: var(--ag-bg-canvas);
     color: var(--ag-text-1);
@@ -312,7 +312,7 @@ body {
     top: 47px;
     left: 50%;
     transform: translateX(-50%);
-    width: 544px;
+    width: 528px;
     max-width: calc(100vw - 16px);
     height: 2px;
     background: transparent;
@@ -372,11 +372,11 @@ body {
     100% { background-position: 160% 0; }
 }
 
-/* Slim 560px Shell: 8px top/bottom, 8px left/right, 6px vertical gaps */
+/* Slim 544px Shell: 8px top/bottom, 8px left/right, 6px vertical gaps */
 .app-container {
-    width: 560px;
-    min-width: 560px;
-    max-width: 560px;
+    width: 544px;
+    min-width: 544px;
+    max-width: 544px;
     margin: 0 auto;
     height: 100vh;
     padding: 8px 8px;
@@ -873,11 +873,11 @@ table.acc-table {
     text-align: left;
 }
 
-/* Exact 536px Column Sum for 560px Window */
+/* Exact 520px Column Sum for 544px Window */
 .col-check { width: 24px; }
 .col-num { width: 20px; }
 .col-tier { width: 62px; }
-.col-email { width: 102px; }
+.col-email { width: 86px; }
 .col-gemini { width: 140px; }
 .col-claude { width: 140px; }
 .col-actions { width: 48px; }
@@ -915,6 +915,10 @@ thead th.th-check {
     width: 24px;
     text-align: center;
     padding: 0 0 0 3px;
+}
+
+thead th.th-email {
+    padding: 0 2px 0 10px;
 }
 
 thead th.th-gemini,
@@ -1212,17 +1216,17 @@ tbody tr.acc-row > td.col-actions {
     position: relative;
     display: flex;
     align-items: center;
-    gap: 4px;
-    padding: 0 4px;
+    gap: 1px;
+    padding: 0 1px;
     height: 37px;
     min-width: 0;
 }
 
 .drag-grip {
-    width: 12px;
+    width: 8px;
     flex-shrink: 0;
     text-align: center;
-    font-size: 11px;
+    font-size: 10.5px;
     color: var(--ag-text-3);
     opacity: 0.45;
     cursor: grab;

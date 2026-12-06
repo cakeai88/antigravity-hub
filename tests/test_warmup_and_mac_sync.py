@@ -359,7 +359,7 @@ class TestWarmupAndMacSync(unittest.TestCase):
         self.assertNotIn("btn-warmup-all", html)
         self.assertNotIn("doWarmupAccount", html)
         self.assertIn("cfg-hourly-warmup", html)
-        self.assertIn("min-width: 560px", html)
+        self.assertIn("min-width: 544px", html)
         self.assertIn("20 / 页", html)
         self.assertIn("const PAGE_SIZE = 20;", html)
 

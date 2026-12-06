@@ -1746,9 +1746,7 @@
         if (!menu) return;
         const rows = [
             { act: 'switch', label: t('ctxSwitch') },
-            { act: 'pin', label: t('ctxPin') },
             { act: 'refresh', label: t('ctxRefresh') },
-            { act: 'copy', label: t('ctxCopy') },
             { sep: true, blockedOnly: true },
             { act: 'unblock', label: t('ctxUnblock'), blockedOnly: true },
             { act: 'recheck-unblock', label: t('ctxRecheckUnblock'), blockedOnly: true },
@@ -1808,9 +1806,7 @@
         closeContextMenu();
         if (!email) return;
         if (act === 'switch') doSwitchAccount(email);
-        else if (act === 'pin') pinAccountToTop(email);
         else if (act === 'refresh') refreshSingleAccount(email, false);
-        else if (act === 'copy') copyText(email, null);
         else if (act === 'unblock') doUnblockAccount(email);
         else if (act === 'recheck-unblock') recheckUnblockAccount(email);
         else if (act === 'copy-unblock-url') copyUnblockUrl(email);
@@ -2604,17 +2600,8 @@
                 const email = row ? row.getAttribute('data-email') : '';
                 if (!email) return;
                 const act = qact.getAttribute('data-act');
-                if (act === 'pin') pinAccountToTop(email);
-                else if (act === 'copy') copyText(email, qact);
-                else if (act === 'refresh') refreshSingleAccount(email, false);
+                if (act === 'refresh') refreshSingleAccount(email, false);
                 return;
-            }
-
-            const acctName = e.target.closest('.acct-name, .email-text');
-            if (acctName) {
-                const row = acctName.closest('tr.acc-row, tr.account-row');
-                const email = row ? row.getAttribute('data-email') : acctName.getAttribute('data-raw-email');
-                if (email) copyText(email, null);
             }
         });
 

@@ -552,7 +552,7 @@ class UltraAndDropdownsTests(unittest.TestCase):
         self.assertIn(">5H<", html)
         self.assertIn(">W<", html)
         self.assertIn('data-full="1"', html)
-        self.assertIn("min-width: 560px", html)
+        self.assertIn("min-width: 544px", html)
 
         # 3. <600s imminent reset class & wall-clock title tooltip
         with patch("hub.server.time.time", return_value=float(now_ts)):

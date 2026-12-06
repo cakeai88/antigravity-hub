@@ -8,8 +8,8 @@ ApplicationWindow {
     id: appWindow
     visible: true
 
-    // Slim locked 560px width with adaptive height (9 to 20 rows, max 20 per page)
-    readonly property int defaultWindowWidth: 560
+    // Slim locked 544px width with adaptive height (9 to 20 rows, max 20 per page)
+    readonly property int defaultWindowWidth: 544
     readonly property int baseChromeHeight: 154
     readonly property int rowHeightPx: 38
     readonly property int minAdaptiveRows: 9
@@ -29,12 +29,12 @@ ApplicationWindow {
         baseChromeHeight + adaptiveVisibleRows * rowHeightPx + extraChromeHeight
     )
 
-    minimumWidth: 560
-    maximumWidth: 560
-    width: 560
+    minimumWidth: 544
+    maximumWidth: 544
+    width: 544
     onWidthChanged: {
-        if (width !== 560) {
-            width = 560;
+        if (width !== 544) {
+            width = 544;
         }
     }
     minimumHeight: 496

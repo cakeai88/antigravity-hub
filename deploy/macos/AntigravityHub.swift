@@ -8,10 +8,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var backendProcess: Process?
     private let hubURL = URL(string: "http://127.0.0.1:18088")!
 
-    private let fixedContentWidth: CGFloat = 560.0
-    private let defaultContentSize = NSSize(width: 560, height: 762)
-    private let minContentSize = NSSize(width: 560, height: 496)
-    private var fixedFrameWidth: CGFloat = 560.0
+    private let fixedContentWidth: CGFloat = 544.0
+    private let defaultContentSize = NSSize(width: 544, height: 762)
+    private let minContentSize = NSSize(width: 544, height: 496)
+    private var fixedFrameWidth: CGFloat = 544.0
     private let darkTitlebarColor = NSColor(srgbRed: 0x12 / 255.0, green: 0x22 / 255.0, blue: 0x1D / 255.0, alpha: 1.0)
     private let lightTitlebarColor = NSColor(srgbRed: 0xFF / 255.0, green: 0xFF / 255.0, blue: 0xFF / 255.0, alpha: 1.0)
     private var screenshotPath: String?

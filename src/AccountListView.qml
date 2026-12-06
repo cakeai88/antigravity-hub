@@ -7,12 +7,12 @@ Item {
     id: accountListView
 
     // =========================================================================
-    // 0. 560px 超瘦锁定宽度的精密列几何常数 (Strict Header-Data Row Synchronization)
-    //    innerChromeWidth = 544px (Main 8px L/R margin)
+    // 0. 544px 超瘦锁定宽度的精密列几何常数 (Strict Header-Data Row Synchronization)
+    //    innerChromeWidth = 528px (Main 8px L/R margin)
     //    8px 固定开销 = 外框 2px (左右各 1px) + 右侧独立滚动条槽位 6px
-    //    innerTableWidth = 536px = 24 + 20 + 62 + 102 + 140 + 140 + 48
+    //    innerTableWidth = 520px = 24 + 20 + 62 + 86 + 140 + 140 + 48
     // =========================================================================
-    readonly property int innerTableWidth: 536
+    readonly property int innerTableWidth: 520
     readonly property int availColsWidth: innerTableWidth
     readonly property int extraColsWidth: 0
     readonly property int extraAccWidth: 0
@@ -22,7 +22,7 @@ Item {
     readonly property int colCheckWidth: 24
     readonly property int colIndexWidth: 20
     readonly property int colTierWidth: 62
-    readonly property int colAccountWidth: 102
+    readonly property int colAccountWidth: 86
     readonly property int colGeminiWidth: 140
     readonly property int colClaudeWidth: 140
     readonly property int colActionWidth: 48
@@ -702,7 +702,7 @@ Item {
                             }
                         }
 
-                        // Col 4: 账号 (114px)
+                        // Col 4: 账号 (86px)
                         Rectangle {
                             Layout.preferredWidth: colAccountWidth
                             Layout.minimumWidth: colAccountWidth
@@ -712,8 +712,8 @@ Item {
 
                             RowLayout {
                                 anchors.fill: parent
-                                anchors.leftMargin: 16
-                                anchors.rightMargin: 4
+                                anchors.leftMargin: 11
+                                anchors.rightMargin: 2
                                 spacing: 2
 
                                 Text {
@@ -1253,31 +1253,12 @@ Item {
                             dragMouse.containsMouse ||
                             nameMouse.containsMouse ||
                             regionFlagMouse.containsMouse ||
-                            pinTopMouse.containsMouse ||
-                            copyQuickMouse.containsMouse ||
                             refreshQuickMouse.containsMouse ||
                             rowCheckBox.hovered ||
                             btnSwitchMouse.containsMouse ||
                             btnRegionUnlockMouse.containsMouse ||
                             btnUnblockMouse.containsMouse ||
                             btnInUseMouse.containsMouse
-
-                        property bool justCopied: false
-
-                        Timer {
-                            id: copyFlashTimer
-                            interval: 900
-                            repeat: false
-                            onTriggered: rowDelegate.justCopied = false
-                        }
-
-                        function triggerCopyEmail() {
-                            if (backend && typeof backend.copyToClipboard === "function") {
-                                backend.copyToClipboard(model.email);
-                            }
-                            rowDelegate.justCopied = true;
-                            copyFlashTimer.restart();
-                        }
 
                         readonly property color rowBgColor: (index % 2 === 0) ?
                             ((theme && theme.rowEven) ? theme.rowEven : ((theme && theme.mode === "light") ? "#FFFFFF" : "#111C18")) :
@@ -1588,7 +1569,7 @@ Item {
 
                                 Item {
                                     id: dragHandle
-                                    width: 16
+                                    width: 10
                                     height: parent.height
                                     anchors.left: parent.left
                                     anchors.leftMargin: 1
@@ -1652,16 +1633,16 @@ Item {
                                     }
                                 }
 
-                                // 用户名固定锚定到 parent.right，悬浮快捷按钮浮层绝对不挤压邮箱文本
+                                // 用户名紧凑锚定，悬浮单行刷新浮层绝不挤压用户名文本
                                 Row {
                                     id: accountNameRow
                                     z: 2
                                     anchors.left: dragHandle.right
-                                    anchors.leftMargin: 4
+                                    anchors.leftMargin: 2
                                     anchors.right: parent.right
-                                    anchors.rightMargin: 4
+                                    anchors.rightMargin: 2
                                     anchors.verticalCenter: parent.verticalCenter
-                                    spacing: 3
+                                    spacing: 2
                                     clip: true
 
                                     Text {
@@ -1692,7 +1673,7 @@ Item {
                                             return (theme && theme.text1) ? theme.text1 : "#ECF2EE";
                                         }
 
-                                        ToolTip.visible: nameMouse.containsMouse && !pinTopMouse.containsMouse && !copyQuickMouse.containsMouse && !refreshQuickMouse.containsMouse && !dragMouse.containsMouse && !regionFlagMouse.containsMouse
+                                        ToolTip.visible: nameMouse.containsMouse && !refreshQuickMouse.containsMouse && !dragMouse.containsMouse && !regionFlagMouse.containsMouse
                                         ToolTip.delay: 450
                                         ToolTip.text: {
                                             var baseName = accountListView.isPrivacyMasked ?
@@ -1700,7 +1681,7 @@ Item {
                                                 (model.email || "");
                                             var syncAge = accountListView.formatSyncAgeText(model.lastRefreshedTs || 0, model.lastSyncAgeStr || "");
                                             var srcTag = (model.lastQuotaSource && String(model.lastQuotaSource).length > 0) ? (" · " + model.lastQuotaSource) : "";
-                                            var tip = baseName + " (" + qsTr("Click to copy") + ") · " + qsTr("Last sync: %1").arg(syncAge) + srcTag;
+                                            var tip = baseName + " · " + qsTr("Last sync: %1").arg(syncAge) + srcTag;
                                             if (model.aicodeScopeMissing) {
                                                 tip += " · " + qsTr("Re-login unlocks exact cloud weekly quota");
                                             }
@@ -1754,18 +1735,16 @@ Item {
                                     anchors.bottom: parent.bottom
                                     hoverEnabled: true
                                     acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                    cursorShape: Qt.PointingHandCursor
+                                    cursorShape: Qt.ArrowCursor
                                     onClicked: function(mouse) {
                                         listView.currentIndex = index;
                                         if (mouse.button === Qt.RightButton) {
                                             rowContextMenu.openForRow(index, model, nameMouse, mouse.x, mouse.y);
-                                        } else {
-                                            rowDelegate.triggerCopyEmail();
                                         }
                                     }
                                 }
 
-                                // 悬浮快捷动作浮层 (平滑渐变遮罩覆盖右边缘，零文本抖动)
+                                // 悬浮快捷动作浮层 (仅保留单行刷新微按钮，平滑渐变遮罩覆盖右边缘)
                                 Item {
                                     id: quickActionsOverlay
                                     anchors.right: parent.right
@@ -1774,8 +1753,8 @@ Item {
                                     anchors.topMargin: 1
                                     anchors.bottom: parent.bottom
                                     anchors.bottomMargin: 1
-                                    width: quickActionsRow.implicitWidth + 10
-                                    visible: (rowDelegate.isRowHovered || rowDelegate.justCopied || rowDelegate.isRowRefreshing) && accountListView.dragFromIndex === -1
+                                    width: quickActionsRow.implicitWidth + 8
+                                    visible: (rowDelegate.isRowHovered || rowDelegate.isRowRefreshing) && accountListView.dragFromIndex === -1
                                     z: 5
 
                                     Rectangle {
@@ -1791,7 +1770,7 @@ Item {
                                     Row {
                                         id: quickActionsRow
                                         anchors.right: parent.right
-                                        anchors.rightMargin: 2
+                                        anchors.rightMargin: 1
                                         anchors.verticalCenter: parent.verticalCenter
                                         spacing: 2
 
@@ -1847,88 +1826,6 @@ Item {
                                                         backend.refreshQuota(true);
                                                     }
                                                 }
-                                            }
-                                        }
-
-                                        Rectangle {
-                                            id: pinTopBtn
-                                            visible: !model.isActive && index > 0
-                                            width: 14
-                                            height: 14
-                                            radius: 0
-                                            color: pinTopMouse.containsMouse ?
-                                                   ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
-                                                   ((theme && theme.surface1) ? theme.surface1 : "#13221D")
-                                            border.width: 1
-                                            border.color: pinTopMouse.containsMouse ?
-                                                          ((theme && theme.focusRing) ? theme.focusRing : "#8BCBB1") :
-                                                          ((theme && theme.controlBorder) ? theme.controlBorder : "#38ECF2EE")
-
-                                            Text {
-                                                id: pinTopText
-                                                anchors.centerIn: parent
-                                                text: "↑"
-                                                font.family: theme.monoFont
-                                                font.pixelSize: 10
-                                                font.weight: Font.Bold
-                                                renderType: Text.NativeRendering
-                                                color: pinTopMouse.containsMouse ?
-                                                       ((theme && theme.accentText) ? theme.accentText : "#8BCBB1") :
-                                                       ((theme && theme.text2) ? theme.text2 : "#DCE7E1")
-                                            }
-
-                                            MouseArea {
-                                                id: pinTopMouse
-                                                anchors.fill: parent
-                                                hoverEnabled: true
-                                                cursorShape: Qt.PointingHandCursor
-                                                ToolTip.visible: containsMouse
-                                                ToolTip.delay: 450
-                                                ToolTip.text: qsTr("Pin to top")
-                                                onClicked: accountListView.moveAccountToTop(model.email)
-                                            }
-                                        }
-
-                                        Rectangle {
-                                            id: copyQuickBtn
-                                            width: 14
-                                            height: 14
-                                            radius: 0
-                                            color: rowDelegate.justCopied ?
-                                                   Qt.alpha((theme && theme.goodText) ? theme.goodText : "#8BCBB1", 0.20) :
-                                                   (copyQuickMouse.containsMouse ?
-                                                       ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
-                                                       ((theme && theme.surface1) ? theme.surface1 : "#13221D"))
-                                            border.width: 1
-                                            border.color: rowDelegate.justCopied ?
-                                                          ((theme && theme.goodText) ? theme.goodText : "#8BCBB1") :
-                                                          (copyQuickMouse.containsMouse ?
-                                                              ((theme && theme.focusRing) ? theme.focusRing : "#8BCBB1") :
-                                                              ((theme && theme.controlBorder) ? theme.controlBorder : "#38ECF2EE"))
-
-                                            Text {
-                                                anchors.centerIn: parent
-                                                text: rowDelegate.justCopied ? "✓" : "⧉"
-                                                font.family: theme.monoFont
-                                                font.pixelSize: 9
-                                                font.weight: Font.Bold
-                                                renderType: Text.NativeRendering
-                                                color: rowDelegate.justCopied ?
-                                                       ((theme && theme.goodText) ? theme.goodText : "#8BCBB1") :
-                                                       (copyQuickMouse.containsMouse ?
-                                                           ((theme && theme.accentText) ? theme.accentText : "#8BCBB1") :
-                                                           ((theme && theme.text2) ? theme.text2 : "#DCE7E1"))
-                                            }
-
-                                            MouseArea {
-                                                id: copyQuickMouse
-                                                anchors.fill: parent
-                                                hoverEnabled: true
-                                                cursorShape: Qt.PointingHandCursor
-                                                ToolTip.visible: containsMouse
-                                                ToolTip.delay: 450
-                                                ToolTip.text: rowDelegate.justCopied ? qsTr("Copied") : qsTr("Copy email")
-                                                onClicked: rowDelegate.triggerCopyEmail()
                                             }
                                         }
                                     }
@@ -2872,13 +2769,6 @@ Item {
         }
 
         MenuItem {
-            text: qsTr("Pin to Top")
-            visible: rowContextMenu.targetIndex > 0
-            height: visible ? 28 : 0
-            onTriggered: accountListView.moveAccountToTop(rowContextMenu.targetEmail)
-        }
-
-        MenuItem {
             text: qsTr("Refresh Account")
             onTriggered: {
                 if (backend && typeof backend.refreshAccount === "function") {
@@ -2894,15 +2784,6 @@ Item {
             onTriggered: {
                 if (backend && typeof backend.refreshQuota === "function") {
                     backend.refreshQuota(true);
-                }
-            }
-        }
-
-        MenuItem {
-            text: qsTr("Copy Email")
-            onTriggered: {
-                if (backend && typeof backend.copyToClipboard === "function") {
-                    backend.copyToClipboard(rowContextMenu.targetEmail);
                 }
             }
         }
@@ -3042,7 +2923,7 @@ Item {
         closePolicy: Popup.CloseOnEscape
         parent: Overlay.overlay
         anchors.centerIn: parent
-        width: Math.min(380, (Overlay.overlay ? Overlay.overlay.width : 560) - 32)
+        width: Math.min(380, (Overlay.overlay ? Overlay.overlay.width : 544) - 32)
         header: null
         footer: null
         padding: 20
