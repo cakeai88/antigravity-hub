@@ -168,11 +168,21 @@ class RepoHygieneAndPrivacyTests(unittest.TestCase):
 
     def test_zero_backup_or_obsolete_tracked_files(self):
         bad = []
+        seen_lower = {}
+        collisions = []
         for path in _git_tracked_files():
             rel = str(path.relative_to(ROOT))
             if ".bak" in path.name or rel.startswith("backups/"):
                 bad.append(rel)
+            top = rel.split("/", 1)[0].lower()
+            is_dir = "/" in rel
+            prev = seen_lower.get(top)
+            if prev is not None and prev[1] != is_dir:
+                collisions.append(f"{prev[0]} <-> {rel}")
+            else:
+                seen_lower[top] = (rel, is_dir)
         self.assertEqual(bad, [], f"Obsolete backup files tracked in git: {bad}")
+        self.assertEqual(collisions, [], f"macOS APFS case-insensitive path collisions: {collisions}")
 
 
 if __name__ == "__main__":
