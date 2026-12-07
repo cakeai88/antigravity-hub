@@ -40,6 +40,12 @@ ApplicationWindow {
     minimumHeight: 496
     height: adaptiveWindowHeight
 
+    onActiveChanged: {
+        if (!active && accountListView && typeof accountListView.clearKeyboardFocus === "function") {
+            accountListView.clearKeyboardFocus();
+        }
+    }
+
     // Pulse Wayland xdg_toplevel min_size briefly when compositor (e.g. Omarchy workspace-modes.lua 0.68x cap)
     // shrinks a newly opened floating window below adaptiveWindowHeight, then restore 496 so manual resize stays unlocked.
     property int _heightEnforceTicks: 0
@@ -277,6 +283,8 @@ ApplicationWindow {
                 filterBar.closeModals();
             } else if (accountListView && accountListView.isModalOpen && typeof accountListView.closeModals === "function") {
                 accountListView.closeModals();
+            } else if (accountListView && accountListView.keyboardFocusVisible && typeof accountListView.clearKeyboardFocus === "function") {
+                accountListView.clearKeyboardFocus();
             } else if (filterBar && typeof filterBar.clearOrUnfocus === "function") {
                 filterBar.clearOrUnfocus();
             }
@@ -688,6 +696,16 @@ ApplicationWindow {
         LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
         LayoutMirroring.childrenInherit: true
         Component.onCompleted: appWindow.applyHubToolTipStyle()
+
+        // Passive window-wide pointer observer: any mouse click anywhere dismisses keyboard J/K focus ring without stealing events
+        PointHandler {
+            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+            onActiveChanged: {
+                if (active && accountListView && accountListView.keyboardFocusVisible) {
+                    accountListView.clearKeyboardFocus();
+                }
+            }
+        }
 
         ColumnLayout {
             id: mainColumn

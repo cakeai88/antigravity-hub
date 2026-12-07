@@ -364,8 +364,17 @@
     }
 
     function cycleTheme() {
-        const idx = VALID_THEMES.indexOf(state.theme);
-        const next = VALID_THEMES[(idx + 1) % VALID_THEMES.length];
+        const sysLight = Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
+        const sysEffective = sysLight ? 'light' : 'dark';
+        const curEffective = (state.theme === 'auto') ? sysEffective : state.theme;
+        let next;
+        if (state.theme === 'auto') {
+            next = (curEffective === 'dark') ? 'light' : 'dark';
+        } else if (state.theme === 'dark') {
+            next = (sysEffective === 'light') ? 'auto' : 'light';
+        } else {
+            next = (sysEffective === 'dark') ? 'auto' : 'dark';
+        }
         applyTheme(next);
     }
 
@@ -2515,11 +2524,19 @@
     /* ------------------------------------------------------------
      * 11. Keyboard Navigation (J/K/Enter///?/F1/Esc)
      * ------------------------------------------------------------ */
+    function clearKeyboardFocus() {
+        if (!state.focusedEmail) return;
+        state.focusedEmail = '';
+        applyFocusHighlight();
+    }
+
     function applyFocusHighlight() {
         const rows = getVisibleRows();
         rows.forEach(r => {
             const em = r.getAttribute('data-email') || '';
-            r.classList.toggle('is-focused', Boolean(state.focusedEmail && em === state.focusedEmail));
+            const match = Boolean(state.focusedEmail && em === state.focusedEmail);
+            r.classList.toggle('is-kbd-focus', match);
+            r.classList.toggle('is-focused', match);
         });
     }
 
@@ -2550,6 +2567,7 @@
             if (impEl && impEl.classList.contains('show')) { closeImportModal(); return; }
             const setEl = document.getElementById('settings-modal') || document.getElementById('settings-modal-backdrop');
             if (setEl && setEl.classList.contains('show')) { closeSettingsModal(); return; }
+            if (state.focusedEmail) { clearKeyboardFocus(); return; }
             if (inField && e.target.blur) e.target.blur();
             return;
         }
@@ -2607,7 +2625,9 @@
             moveKeyboardFocus(-1);
         } else if (e.key === 'Enter' && state.focusedEmail) {
             e.preventDefault();
-            doSwitchAccount(state.focusedEmail);
+            const targetEm = state.focusedEmail;
+            clearKeyboardFocus();
+            doSwitchAccount(targetEm);
         } else if (e.key === 'r' || e.key === 'R') {
             e.preventDefault();
             triggerFullRefresh();
@@ -2631,6 +2651,9 @@
         if (state.watchedUnblockEmails.size > 0) {
             startUnblockStatusPoll();
         }
+        document.addEventListener('mousedown', () => {
+            if (state.focusedEmail) clearKeyboardFocus();
+        });
         document.addEventListener('click', (e) => {
             const menu = document.getElementById('row-context-menu');
             if (menu && menu.classList.contains('show') && !menu.contains(e.target)) {

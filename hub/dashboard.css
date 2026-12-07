@@ -31,7 +31,9 @@
     --ag-track-bg: rgba(223, 237, 229, 0.095);
     --ag-focus-ring: #8BCBB1;
     --ag-top-highlight: rgba(240, 250, 244, 0.05);
-    --ag-active-edge: rgba(139, 203, 177, 0.38);
+    --ag-active-edge: #55B38F;
+    --ag-accent-active-strong: #58B894;
+    --ag-kbd-focus-edge: rgba(139, 203, 177, 0.52);
 
     --ag-text-1: #E6F0EA;
     --ag-text-2: #CEE0D6;
@@ -120,7 +122,9 @@
         --ag-track-bg: rgba(24, 32, 28, 0.09);
         --ag-focus-ring: #1B4D3E;
         --ag-top-highlight: #FFFFFF;
-        --ag-active-edge: rgba(27, 77, 62, 0.34);
+        --ag-active-edge: #1B5E4A;
+        --ag-accent-active-strong: #1B5E4A;
+        --ag-kbd-focus-edge: rgba(27, 77, 62, 0.50);
 
         --ag-text-1: #18201C;
         --ag-text-2: #27302B;
@@ -209,7 +213,9 @@
     --ag-track-bg: rgba(24, 32, 28, 0.09);
     --ag-focus-ring: #1B4D3E;
     --ag-top-highlight: #FFFFFF;
-    --ag-active-edge: rgba(27, 77, 62, 0.34);
+    --ag-active-edge: #1B5E4A;
+    --ag-accent-active-strong: #1B5E4A;
+    --ag-kbd-focus-edge: rgba(27, 77, 62, 0.50);
 
     --ag-text-1: #18201C;
     --ag-text-2: #27302B;
@@ -1010,7 +1016,11 @@ tbody tr.acc-row.is-active > td {
 }
 
 tbody tr.acc-row.is-active > td:first-child {
-    box-shadow: inset 3px 0 0 var(--ag-accent-active), inset 0 1px 0 var(--ag-active-edge), inset 0 -1px 0 var(--ag-active-edge);
+    box-shadow: inset 4px 0 0 var(--ag-accent-active-strong), inset 0 1px 0 var(--ag-active-edge), inset 0 -1px 0 var(--ag-active-edge);
+}
+
+tbody tr.acc-row.is-active > td:last-child {
+    box-shadow: inset -1px 0 0 var(--ag-active-edge), inset 0 1px 0 var(--ag-active-edge), inset 0 -1px 0 var(--ag-active-edge);
 }
 
 tbody tr.acc-row.is-active.is-ultra-row {
@@ -1028,20 +1038,20 @@ tbody tr.acc-row.is-active.is-ultra-row {
 }
 
 tbody tr.acc-row.is-active.is-ultra-row > td:first-child {
-    box-shadow: inset 3px 0 0 var(--ag-accent-active), inset 0 1px 0 var(--ag-active-edge), inset 0 -1px 0 var(--ag-active-edge);
+    box-shadow: inset 4px 0 0 var(--ag-accent-active-strong), inset 0 1px 0 var(--ag-active-edge), inset 0 -1px 0 var(--ag-active-edge);
 }
 
-/* Keyboard J/K Navigation Focus Ring */
-tbody tr.acc-row.is-kbd-focus > td {
-    box-shadow: inset 0 1px 0 var(--ag-focus-ring), inset 0 -1px 0 var(--ag-focus-ring);
+/* Keyboard J/K Navigation Focus Ring (:focus-visible semantics, subordinate to In Use active frame) */
+tbody tr.acc-row.is-kbd-focus:not(.is-active) > td {
+    box-shadow: inset 0 1px 0 var(--ag-kbd-focus-edge), inset 0 -1px 0 var(--ag-kbd-focus-edge);
 }
 
-tbody tr.acc-row.is-kbd-focus > td:first-child {
-    box-shadow: inset 2px 0 0 var(--ag-focus-ring), inset 0 1px 0 var(--ag-focus-ring), inset 0 -1px 0 var(--ag-focus-ring);
+tbody tr.acc-row.is-kbd-focus:not(.is-active) > td:first-child {
+    box-shadow: inset 1px 0 0 var(--ag-kbd-focus-edge), inset 0 1px 0 var(--ag-kbd-focus-edge), inset 0 -1px 0 var(--ag-kbd-focus-edge);
 }
 
-tbody tr.acc-row.is-kbd-focus > td:last-child {
-    box-shadow: inset -1px 0 0 var(--ag-focus-ring), inset 0 1px 0 var(--ag-focus-ring), inset 0 -1px 0 var(--ag-focus-ring);
+tbody tr.acc-row.is-kbd-focus:not(.is-active) > td:last-child {
+    box-shadow: inset -1px 0 0 var(--ag-kbd-focus-edge), inset 0 1px 0 var(--ag-kbd-focus-edge), inset 0 -1px 0 var(--ag-kbd-focus-edge);
 }
 
 /* Drag Feedback (Pointer Events, zero WKWebView DnD freeze) */

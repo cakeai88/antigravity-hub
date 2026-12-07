@@ -98,6 +98,9 @@ private slots:
     // v5.5.7 Global Zero-Radius Compact Omarchy ToolTip & Denoised Hover Copy Invariants
     void v557GlobalToolTipOmarchyStyleInvariants();
 
+    // v5.5.9 Mainstream :focus-visible Row Focus, Enhanced In-Use Frame & Visual-First Theme Toggle Invariants
+    void v559FocusVisibleAndThemeToggleInvariants();
+
     void cleanupTestCase();
 };
 
@@ -3232,6 +3235,127 @@ void AntigravityHubTests::v557GlobalToolTipOmarchyStyleInvariants() {
     listFile.close();
     QVERIFY2(!listText.contains(QStringLiteral("model.lastQuotaSource")),
              "Account hover tooltip must not leak raw internal source identifiers like local_ls");
+
+    if (prevHubDir.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_DIR");
+    else qputenv("ANTIGRAVITY_HUB_DIR", prevHubDir.toLocal8Bit());
+}
+
+void AntigravityHubTests::v559FocusVisibleAndThemeToggleInvariants() {
+    const QString prevHubDir = qEnvironmentVariable("ANTIGRAVITY_HUB_DIR");
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    QDir(tempDir.path()).mkpath("data");
+    {
+        QFile f(tempDir.filePath("data/accounts_hub.json"));
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        const qint64 nowTs = QDateTime::currentSecsSinceEpoch();
+        const QString h5Iso = QDateTime::fromSecsSinceEpoch(nowTs + 2 * 3600 + 7 * 60, QTimeZone::utc()).toString(Qt::ISODate);
+        const QString wIso = QDateTime::fromSecsSinceEpoch(nowTs + 6 * 86400 + 6 * 3600, QTimeZone::utc()).toString(Qt::ISODate);
+        const QByteArray payload = QStringLiteral(
+            "{\"active_email\":\"ultra_active@example.com\","
+            "\"account_order\":[\"ultra_idle@example.com\",\"ultra_active@example.com\",\"pro_idle@example.com\",\"pro_second@example.com\"],"
+            "\"accounts\":{"
+            "\"ultra_idle@example.com\":{\"id\":\"u1\",\"email\":\"ultra_idle@example.com\",\"name\":\"ultra_idle\",\"tier\":\"PRO\",\"is_ultra\":true,\"paid_tier_id\":\"g1-ultra-tier\",\"has_5h\":true,\"has_neon\":true,\"claude_disabled\":false,\"last_refreshed_ts\":%1,\"gemini\":{\"quota_5h\":0.98,\"quota_weekly\":0.91,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"},\"claude\":{\"quota_5h\":1.0,\"quota_weekly\":0.50,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"}},"
+            "\"ultra_active@example.com\":{\"id\":\"u2\",\"email\":\"ultra_active@example.com\",\"name\":\"ultra_active\",\"tier\":\"PRO\",\"is_ultra\":true,\"paid_tier_id\":\"g1-ultra-tier\",\"has_5h\":true,\"has_neon\":true,\"claude_disabled\":false,\"last_refreshed_ts\":%1,\"gemini\":{\"quota_5h\":0.66,\"quota_weekly\":0.76,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"},\"claude\":{\"quota_5h\":0.0,\"quota_weekly\":0.0,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"}},"
+            "\"pro_idle@example.com\":{\"id\":\"p1\",\"email\":\"pro_idle@example.com\",\"name\":\"pro_idle\",\"tier\":\"PRO\",\"is_ultra\":false,\"paid_tier_id\":\"g1-pro-tier\",\"has_5h\":true,\"has_neon\":true,\"claude_disabled\":false,\"last_refreshed_ts\":%1,\"gemini\":{\"quota_5h\":1.0,\"quota_weekly\":1.0,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"},\"claude\":{\"quota_5h\":1.0,\"quota_weekly\":0.88,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"}},"
+            "\"pro_second@example.com\":{\"id\":\"p2\",\"email\":\"pro_second@example.com\",\"name\":\"pro_second\",\"tier\":\"PRO\",\"is_ultra\":false,\"paid_tier_id\":\"g1-pro-tier\",\"has_5h\":true,\"has_neon\":true,\"claude_disabled\":false,\"last_refreshed_ts\":%1,\"gemini\":{\"quota_5h\":1.0,\"quota_weekly\":1.0,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"},\"claude\":{\"quota_5h\":1.0,\"quota_weekly\":0.38,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"}}"
+            "}}"
+        ).arg(nowTs).arg(h5Iso, wIso).toUtf8();
+        f.write(payload);
+        f.close();
+    }
+    qputenv("ANTIGRAVITY_HUB_DIR", tempDir.path().toLocal8Bit());
+
+    QQmlEngine engine;
+    engine.addImageProvider(QStringLiteral("icons"), new IconProvider());
+
+    Theme theme(tempDir.path());
+    Translator translator(tempDir.filePath("lang"), ":/i18n");
+    AccountModel accountModel;
+    AccountFilterProxyModel proxyModel;
+    proxyModel.setSourceModel(&accountModel);
+    BackendController backend;
+
+    QQmlContext *ctx = engine.rootContext();
+    ctx->setContextProperty(QStringLiteral("theme"), &theme);
+    ctx->setContextProperty(QStringLiteral("translator"), &translator);
+    ctx->setContextProperty(QStringLiteral("backend"), &backend);
+    ctx->setContextProperty(QStringLiteral("backendController"), &backend);
+    ctx->setContextProperty(QStringLiteral("accountModel"), &accountModel);
+    ctx->setContextProperty(QStringLiteral("proxyModel"), &proxyModel);
+    ctx->setContextProperty(QStringLiteral("accountFilterProxyModel"), &proxyModel);
+    ctx->setContextProperty(QStringLiteral("cliStartupDialog"), QString());
+    ctx->setContextProperty(QStringLiteral("cliHeightLocked"), true);
+
+    QQmlComponent comp(&engine, QUrl(QStringLiteral("qrc:/Main.qml")));
+    QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+    QScopedPointer<QObject> rootObj(comp.create());
+    QVERIFY(rootObj != nullptr);
+    QQuickWindow *win = qobject_cast<QQuickWindow *>(rootObj.data());
+    QVERIFY(win != nullptr);
+    win->setHeight(330);
+    win->show();
+    QTest::qWait(80);
+
+    QObject *listViewWrap = rootObj->findChild<QObject *>(QStringLiteral("accountListView"));
+    QVERIFY2(listViewWrap != nullptr, "accountListView must exist");
+    // 1. Default startup: NO stray keyboard focus box!
+    QCOMPARE(listViewWrap->property("keyboardFocusVisible").toBool(), false);
+
+    // Verify Active (In Use) row has 1px full emerald frame & 4px left accent bar, and ZERO keyboardFocusFrame visible
+    int visibleActiveFrames = 0;
+    int visibleKbdFrames = 0;
+    int activeLeftBarWidth = 0;
+    std::function<void(QQuickItem *)> walkItems = [&](QQuickItem *item) {
+        if (!item) return;
+        const QString name = item->objectName();
+        if (name == QLatin1String("activeRowFrame") && item->isVisible()) visibleActiveFrames++;
+        if (name == QLatin1String("keyboardFocusFrame") && item->isVisible()) visibleKbdFrames++;
+        if (name == QLatin1String("rowLeftAccentBar") && item->isVisible() && item->width() >= 4.0) {
+            activeLeftBarWidth = static_cast<int>(item->width());
+        }
+        for (QQuickItem *ch : item->childItems()) walkItems(ch);
+    };
+    walkItems(win->contentItem());
+    QCOMPARE(visibleActiveFrames, 1);
+    QCOMPARE(visibleKbdFrames, 0);
+    QCOMPARE(activeLeftBarWidth, 4);
+
+    // 2. Pressing J (selectNext) activates transient subordinate keyboard focus frame
+    QVERIFY(QMetaObject::invokeMethod(listViewWrap, "selectNext"));
+    QTest::qWait(40);
+    QCOMPARE(listViewWrap->property("keyboardFocusVisible").toBool(), true);
+    QVERIFY(QMetaObject::invokeMethod(listViewWrap, "selectNext"));
+    QVERIFY(QMetaObject::invokeMethod(listViewWrap, "selectNext"));
+    QTest::qWait(40);
+
+    // 3. clearKeyboardFocus() immediately dismisses the focus frame
+    QVERIFY(QMetaObject::invokeMethod(listViewWrap, "clearKeyboardFocus"));
+    QTest::qWait(30);
+    QCOMPARE(listViewWrap->property("keyboardFocusVisible").toBool(), false);
+
+    // 4. Visual-first Theme Toggle: every single click immediately flips Dark <-> Light (zero no-op clicks!)
+    QObject *themeCapsule = rootObj->findChild<QObject *>(QStringLiteral("themeCapsule"));
+    QVERIFY2(themeCapsule != nullptr, "themeCapsule must exist");
+    // System detectedMode is dark in tempDir (no Omarchy light file)
+    QCOMPARE(theme.detectedMode(), QStringLiteral("dark"));
+    // Start explicit "dark" (visually dark) -> click 1 MUST flip immediately to "light"
+    backend.setThemeMode(QStringLiteral("dark"));
+    theme.setThemeMode(QStringLiteral("dark"));
+    QTest::qWait(20);
+    QVERIFY(QMetaObject::invokeMethod(themeCapsule, "cycleTheme"));
+    QCOMPARE(backend.themeMode(), QStringLiteral("light"));
+    theme.setThemeMode(QStringLiteral("light"));
+    QTest::qWait(20);
+    // Click 2 from "light" when OS is dark -> flips immediately back to "auto" (which renders dark!)
+    QVERIFY(QMetaObject::invokeMethod(themeCapsule, "cycleTheme"));
+    QCOMPARE(backend.themeMode(), QStringLiteral("auto"));
+    theme.setThemeMode(QStringLiteral("auto"));
+    QTest::qWait(20);
+    QCOMPARE(theme.mode(), QStringLiteral("dark"));
+    // Click 3 from "auto" (dark) -> flips immediately to "light" (never no-ops to "dark"!)
+    QVERIFY(QMetaObject::invokeMethod(themeCapsule, "cycleTheme"));
+    QCOMPARE(backend.themeMode(), QStringLiteral("light"));
 
     if (prevHubDir.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_DIR");
     else qputenv("ANTIGRAVITY_HUB_DIR", prevHubDir.toLocal8Bit());

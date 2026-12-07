@@ -26,6 +26,7 @@ class Theme : public QObject {
 
     // Additional Omarchy Shell Tokens
     Q_PROPERTY(QString mode READ mode NOTIFY changed)
+    Q_PROPERTY(QString detectedMode READ detectedMode NOTIFY changed)
     Q_PROPERTY(QString selection READ selection NOTIFY changed)
     Q_PROPERTY(QString muted READ muted NOTIFY changed)
     Q_PROPERTY(QString themeMode READ themeMode WRITE setThemeMode NOTIFY themeModeChanged)
@@ -93,6 +94,7 @@ public:
     int radius() const { return 0; }
 
     QString mode() const { return m_mode; }
+    QString detectedMode() const { return m_detectedMode; }
     QString selection() const { return m_selection; }
     QString muted() const { return m_muted; }
 

@@ -4,6 +4,12 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.5.9] - 2026-12-07
+
+### Changed
+- **Mainstream `:focus-visible` Row Focus & Enhanced Active (`In Use`) Row Frame (Linux Qt6 + macOS Web)**: Removed the persistent default/click-stuck row focus outline so idle rows never display a lingering border. Keyboard navigation (`J`/`K`/Arrow keys) now shows a soft, subordinate focus ring that automatically dismisses on mouse click, `Esc`, `Enter` switch, page change, or window blur, while the active `In Use` row is promoted with a crisp 4-side `1px` emerald inner frame and bold `4px` left accent bar as the sole default visual anchor.
+- **Visual-First Zero-No-Op Theme Toggle (Linux Qt6 + macOS Web)**: Clicking the header theme button now inspects both the rendered theme and OS native theme so every single click flips immediately between Dark and Light (`dark -> light -> auto` on dark OS; `auto (light) -> dark -> auto` on light OS), eliminating dead no-op clicks when cycling through `auto`.
+
 ## [5.5.8] - 2026-12-07
 
 ### Fixed
@@ -102,6 +108,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - Initial v4 release featuring the tight-fit adaptive window, three-tier quota matrix UI, and automated quota-aware account rotation daemon.
 
+[5.5.9]: https://github.com/dunova/antigravity-hub/compare/v5.5.8...v5.5.9
 [5.5.8]: https://github.com/dunova/antigravity-hub/compare/v5.5.7...v5.5.8
 [5.5.7]: https://github.com/dunova/antigravity-hub/compare/v5.5.6...v5.5.7
 [5.5.6]: https://github.com/dunova/antigravity-hub/compare/v5.5.5...v5.5.6

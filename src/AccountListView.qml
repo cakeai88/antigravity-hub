@@ -35,10 +35,7 @@ Item {
     function gotoPage(p) {
         currentPageIndex = Math.max(0, Math.min(pageCount - 1, p));
         listView.contentY = 0;
-        var startIdx = currentPageIndex * pageSize;
-        if (listView.count > 0) {
-            listView.currentIndex = Math.min(startIdx, listView.count - 1);
-        }
+        clearKeyboardFocus();
     }
 
     onPageCountChanged: {
@@ -339,12 +336,23 @@ Item {
         selectionChanged(Object.keys(selectedEmails).length);
     }
 
+    // 主流 :focus-visible 键盘焦点态：默认与鼠标点击均不显示外框，仅 J/K/方向键临时浮现，点击/Esc/切换即消失
+    property bool keyboardFocusVisible: false
+
+    function clearKeyboardFocus() {
+        keyboardFocusVisible = false;
+        listView.currentIndex = -1;
+    }
+
     // 快捷键列表导航方法 (严格限定在当前页 20 条范围内)
     function selectNext() {
         if (listView.count === 0) return;
         var pageStart = currentPage * pageSize;
         var pageEnd = Math.min(listView.count - 1, pageStart + pageSize - 1);
-        var nextIdx = Math.min(Math.max(pageStart, listView.currentIndex + 1), pageEnd);
+        var nextIdx = (!keyboardFocusVisible || listView.currentIndex < pageStart || listView.currentIndex > pageEnd)
+            ? pageStart
+            : Math.min(pageEnd, listView.currentIndex + 1);
+        keyboardFocusVisible = true;
         listView.currentIndex = nextIdx;
         listView.positionViewAtIndex(nextIdx, ListView.Contain);
     }
@@ -353,14 +361,19 @@ Item {
         if (listView.count === 0) return;
         var pageStart = currentPage * pageSize;
         var pageEnd = Math.min(listView.count - 1, pageStart + pageSize - 1);
-        var prevIdx = Math.max(pageStart, Math.min(pageEnd, listView.currentIndex - 1));
+        var prevIdx = (!keyboardFocusVisible || listView.currentIndex < pageStart || listView.currentIndex > pageEnd)
+            ? pageEnd
+            : Math.max(pageStart, listView.currentIndex - 1);
+        keyboardFocusVisible = true;
         listView.currentIndex = prevIdx;
         listView.positionViewAtIndex(prevIdx, ListView.Contain);
     }
 
     function activateCurrent() {
+        if (!keyboardFocusVisible) return;
         if (listView.currentIndex >= 0 && listView.currentIndex < listView.count) {
             var acc = proxyModel.getFilteredAccount(listView.currentIndex);
+            clearKeyboardFocus();
             if (acc && acc.email && !acc.isActive && backend) {
                 if (acc.regionRestricted && typeof backend.openRegionChange === "function") {
                     backend.openRegionChange(acc.email, acc.regionChangeUrl || "");
@@ -1060,6 +1073,8 @@ Item {
                     Layout.fillHeight: true
                     clip: true
                     model: proxyModel
+                    currentIndex: -1
+                    highlightFollowsCurrentItem: false
                     boundsBehavior: Flickable.StopAtBounds
                     snapMode: ListView.NoSnap
                     flickDeceleration: 3000
@@ -1256,7 +1271,7 @@ Item {
                         property bool isRowSelected: accountListView.selectedEmails[model.email] === true
                         property bool isRowChecked: isRowSelected
                         readonly property bool isManualLockedRow: (model.isActive || false) && ((model.manualLockRemaining || 0) > 0)
-                        readonly property bool isKeyboardCurrent: listView.currentIndex === index
+                        readonly property bool isKeyboardCurrent: accountListView.keyboardFocusVisible && listView.currentIndex === index
                         readonly property bool isUltraRow: Boolean(model.isUltra)
                         readonly property bool isRowRefreshing: Boolean(backend && backend.isRefreshing && backend.refreshingEmail === model.email)
 
@@ -1313,15 +1328,16 @@ Item {
                         color: effectiveRowBg
                         Behavior on color { ColorAnimation { duration: 90 } }
 
-                        // 在用行顶部与底部柔和翡翠内边框高亮
+                        // 在用行完整 1px 翡翠绿四边内高亮框（唯一默认视觉主角，0px 直角）
                         Rectangle {
-                            anchors.top: parent.top
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            height: 1
-                            z: 3
+                            objectName: "activeRowFrame"
+                            anchors.fill: parent
+                            color: "transparent"
+                            radius: 0
+                            border.width: 1
+                            border.color: (theme && theme.mode === "light") ? "#1B5E4A" : "#55B38F"
                             visible: rowDelegate.isRowActive
-                            color: Qt.alpha((theme && theme.mode === "light") ? "#1B4D3E" : "#3F826A", 0.38)
+                            z: 8
                         }
 
                         // 拖拽排序顶部插入指示线
@@ -1350,49 +1366,50 @@ Item {
                                      accountListView.dragFromIndex !== index
                         }
 
-                        // 左侧 3px 语义指示竖条 (单行刷新时切为墨绿高亮)
+                        // 左侧语义指示竖条 (在用行加粗至 4px 亮翡翠主条，其余 3px，单行刷新时亮墨绿)
                         Rectangle {
+                            objectName: "rowLeftAccentBar"
                             anchors.left: parent.left
                             anchors.top: parent.top
                             anchors.bottom: parent.bottom
-                            width: 3
+                            width: isRowActive ? 4 : 3
                             radius: 0
                             visible: isRowActive || isUltraRow || isRowBlocked || isRowRegionRestricted || rowDelegate.isRowRefreshing
                             color: rowDelegate.isRowRefreshing ?
                                    ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1") :
                                    (isRowActive ?
-                                       ((theme && theme.mode === "light") ? "#1B4D3E" : "#4E947A") :
+                                       ((theme && theme.mode === "light") ? "#1B5E4A" : "#58B894") :
                                        ((isRowBlocked || isRowRegionRestricted) ?
                                            ((theme && theme.dangerText) ? theme.dangerText : "#F87171") :
                                            ((theme && theme.mode === "light") ? "#D97706" : "#F59E0B")))
-                            z: 4
+                            z: 9
                         }
 
-                        // 键盘 J/K 当前焦点行 1px 锐利内描边
+                        // 键盘 J/K 临时焦点行柔化内描边 (仅键盘导航可见，视觉层次低于在用行，点击/Esc/切换自动消失)
                         Rectangle {
+                            objectName: "keyboardFocusFrame"
                             anchors.fill: parent
                             anchors.bottomMargin: 1
                             color: "transparent"
                             radius: 0
                             border.width: 1
-                            border.color: (theme && theme.focusRing) ? theme.focusRing : ((theme && theme.mode === "light") ? "#1B4D3E" : "#72B499")
-                            visible: rowDelegate.isKeyboardCurrent
-                            z: 10
+                            border.color: Qt.alpha((theme && theme.focusRing) ? theme.focusRing : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1"), 0.52)
+                            visible: rowDelegate.isKeyboardCurrent && !rowDelegate.isRowActive
+                            z: 7
                         }
 
-                        // 底部 1px 行间发丝分割线 (在用行使用翡翠高光线)
+                        // 底部 1px 行间发丝分割线
                         Rectangle {
                             anchors.bottom: parent.bottom
                             anchors.left: parent.left
                             anchors.right: parent.right
                             height: 1
                             radius: 0
-                            color: rowDelegate.isRowActive ?
-                                   Qt.alpha((theme && theme.mode === "light") ? "#1B4D3E" : "#3F826A", 0.38) :
-                                   ((theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE"))
+                            visible: !rowDelegate.isRowActive
+                            color: (theme && theme.hairline) ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE")
                         }
 
-                        // 行点击选中与右键上下文菜单
+                        // 行点击清除键盘焦点与右键上下文菜单
                         MouseArea {
                             id: rowMouse
                             anchors.fill: parent
@@ -1400,7 +1417,7 @@ Item {
                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                             cursorShape: Qt.ArrowCursor
                             onClicked: function(mouse) {
-                                listView.currentIndex = index;
+                                accountListView.clearKeyboardFocus();
                                 if (mouse.button === Qt.RightButton) {
                                     rowContextMenu.openForRow(index, model, rowMouse, mouse.x, mouse.y);
                                 }
@@ -1548,7 +1565,7 @@ Item {
                                             return "FREE\tFREE\n" + qsTr("Models") + "\tGemini 4\n" + qsTr("Click") + "\t" + qsTr("Switch to PRO");
                                         }
                                         onClicked: {
-                                            listView.currentIndex = index;
+                                            accountListView.clearKeyboardFocus();
                                             if (!tierBadge.isUltraBadge && backend && typeof backend.setAccountTier === "function") {
                                                 var nextTier = tierBadge.isProBadge ? "FREE" : "PRO";
                                                 backend.setAccountTier(model.email, nextTier);
@@ -1750,7 +1767,7 @@ Item {
                                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                                     cursorShape: Qt.ArrowCursor
                                     onClicked: function(mouse) {
-                                        listView.currentIndex = index;
+                                        accountListView.clearKeyboardFocus();
                                         if (mouse.button === Qt.RightButton) {
                                             rowContextMenu.openForRow(index, model, nameMouse, mouse.x, mouse.y);
                                         }

@@ -339,10 +339,16 @@ Rectangle {
             readonly property string currentThemeMode: (backend && backend.themeMode) ? backend.themeMode : "auto"
             function cycleTheme() {
                 if (!backend) return;
-                var next = "dark";
-                if (currentThemeMode === "auto") next = "dark";
-                else if (currentThemeMode === "dark") next = "light";
-                else next = "auto";
+                var sysEffective = (theme && theme.detectedMode === "light") ? "light" : "dark";
+                var curEffective = (theme && theme.mode === "light") ? "light" : "dark";
+                var next = "light";
+                if (currentThemeMode === "auto") {
+                    next = (curEffective === "dark") ? "light" : "dark";
+                } else if (currentThemeMode === "dark") {
+                    next = (sysEffective === "light") ? "auto" : "light";
+                } else {
+                    next = (sysEffective === "dark") ? "auto" : "dark";
+                }
                 backend.setThemeMode(next);
             }
 
