@@ -1,6 +1,6 @@
 # Maintainer: Dunova <dunova@omarchy.org>
 pkgname=antigravity-hub
-pkgver=5.5.10
+pkgver=5.6.0
 pkgrel=1
 pkgdesc='Omarchy native account manager and quota hub for Antigravity'
 arch=('x86_64' 'aarch64')

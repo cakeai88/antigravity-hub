@@ -467,10 +467,11 @@ class AntigravityQuotaRotator:
         depletion_thresh: Optional[float] = None,
         strategy: str = "highest-quota",
         accounts_order: Optional[List[str]] = None,
+        exclude_emails: Optional[set] = None,
     ) -> Optional[str]:
         """
         三级清零瀑布选号算法（兼容 highest-quota / round-robin / least-used / sticky）：
-        1. 硬性过滤：当前账号、30m 冷却期、风控锁定(validation_blocked)、禁用(disabled)、无可用 refresh_token、
+        1. 硬性过滤：当前账号、多机协同友机在用账号、30m 冷却期、风控锁定(validation_blocked)、禁用(disabled)、无可用 refresh_token、
            以及 5H 已触底 (<= EXHAUSTED_EPS 或低于 5H 阈值) 或 周额度 < 1% (< MIN_USABLE_WEEKLY) 的账号；
         2. 分级池：
            - Tier 0 (1% 至 2% 周残余清零优先池): 0.01 <= 周额度 < 2.5% 且 5H >= 15% (含无 5H 限制账号)，优先切回彻底烧穿至 0%，杜绝留一堆 1% 至 2% 残号；
@@ -488,9 +489,26 @@ class AntigravityQuotaRotator:
         opus_55_only = (rot_mode == "opus_55")
         free_only = (rot_mode == "free_only")
 
+        excluded_lower = {str(e).strip().lower() for e in (exclude_emails or set()) if e}
+        peer_occupied: Dict[str, str] = {}
+        try:
+            from core.fleet_sync import get_fleet_sync_guard
+            fg = get_fleet_sync_guard()
+            if fg.is_running:
+                fg.set_pool_emails(accounts.keys())
+                peer_occupied = fg.get_peer_occupied_accounts(refresh=True, timeout_sec=0.6)
+        except Exception as e:
+            logger.debug(f"多机协同友机占位拉取跳过: {e}")
+
         candidates: List[Dict[str, Any]] = []
         for email, acc in accounts.items():
             if not isinstance(acc, dict) or email == current_email:
+                continue
+            em_low = str(email).strip().lower()
+            if em_low in excluded_lower:
+                continue
+            if em_low in peer_occupied:
+                logger.info(f"🛡️ [多机防撞号] 跳过友机 #{peer_occupied[em_low]} 正在使用的账号: {email}")
                 continue
 
             if ultra_only and not is_ultra_account(acc):
@@ -952,7 +970,7 @@ class AntigravityQuotaRotator:
                 f"5h={round(check_5h * 100, 2)}%, 周={round(check_wk * 100, 2)}%, 5H底线={eff_cut_pct}%，启动零 429 瀑布轮换！"
             )
 
-        # 4. 寻找最佳备用候选
+        # 4. 寻找最佳备用候选（开启多机防撞号时先声明抢号租约并按编号裁决并发冲突）
         next_email = self.pick_best_standby_account(
             accounts,
             active_email,
@@ -965,8 +983,44 @@ class AntigravityQuotaRotator:
             logger.error("❌ 全池备用账号均已耗尽或处于不可用状态，无法自动切号！")
             return False
 
+        fleet_guard = None
+        try:
+            from core.fleet_sync import get_fleet_sync_guard
+            fg = get_fleet_sync_guard()
+            if fg.is_running:
+                fleet_guard = fg
+                fleet_guard.set_local_active(active_email)
+                fleet_guard.begin_claim(next_email)
+                time.sleep(0.06)
+                conflict_badge = fleet_guard.has_higher_priority_claim_conflict(next_email)
+                if conflict_badge:
+                    logger.warning(
+                        f"🛡️ [多机抢号让位] 目标 {next_email} 正由友机 #{conflict_badge} 占用/切入，改选下一顺位"
+                    )
+                    fleet_guard.finish_claim(active_email)
+                    alt_next = self.pick_best_standby_account(
+                        accounts,
+                        active_email,
+                        rot_mode=rot_mode,
+                        depletion_thresh=depletion_thresh,
+                        strategy=rot_strategy,
+                        accounts_order=hub_data.get("accounts_order") or list(accounts.keys()),
+                        exclude_emails={next_email},
+                    )
+                    if not alt_next:
+                        return False
+                    next_email = alt_next
+                    fleet_guard.begin_claim(next_email)
+        except Exception as e:
+            logger.debug(f"多机协同抢号跳过: {e}")
+
         logger.info(f"🚀 [自动瀑布切号] 触发账号平滑轮换 ({rot_strategy}): {active_email} -> {next_email}")
         ok, msg = self.switcher.switch_account(next_email, force_hot_switch=True, inject_recovery=True)
+        if fleet_guard is not None:
+            try:
+                fleet_guard.finish_claim(next_email if ok else active_email)
+            except Exception:
+                pass
         if ok:
             # 若此前人工锁锁定的是被破锁切走的旧号，立即清理陈旧锁文件，避免干扰后续防回弹保护
             cur_lock = self.get_manual_lock()

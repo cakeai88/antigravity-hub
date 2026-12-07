@@ -4,6 +4,13 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.6.0] - 2026-12-07
+
+### Added
+- **Zero-Config LAN / Virtual-LAN Multi-Device Sync (`core/fleet_sync.py`)**: Opt-in multi-machine account exclusion that prevents devices on the same LAN or virtual LAN (RFC-1918 private subnets, loopback, link-local, IPv6 ULA, and RFC-6598 Tailscale/ZeroTier `100.64.0.0/10`) from rotating onto the same Google account simultaneously. Strictly blocks all public internet IPs both inbound and outbound (zero public traffic).
+- **Zero-Plaintext Fingerprint Discovery & Implicit Account-Pool Trust**: Uses stdlib UDP broadcast, direct unicast reply, and HTTP star-relay gossip on port `18089`, transmitting only one-way SHA-256 account fingerprints so plaintext email addresses never leave the machine and unrelated users on shared office or dorm Wi-Fi are silently ignored.
+- **Minimalist Settings Switch & Quiet Top-Right Corner Badges (Linux Qt6 + macOS Web)**: Default OFF with zero open ports and zero homepage UI clutter. Enable via a single switch (`Multi-Device Sync` / `局域网多机防撞号`) inside Preferences with an optional inline device slot selector (`Auto` / `#1` / `#2` / `#3` / `#4`). Corner badges (`12x11`, zero username truncation, zero border clipping) remain hidden while only a single machine is online and automatically appear once two or more devices sharing the account pool are detected.
+
 ## [5.5.10] - 2026-12-07
 
 ### Fixed
@@ -117,6 +124,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - Initial v4 release featuring the tight-fit adaptive window, three-tier quota matrix UI, and automated quota-aware account rotation daemon.
 
+[5.6.0]: https://github.com/dunova/antigravity-hub/compare/v5.5.10...v5.6.0
 [5.5.10]: https://github.com/dunova/antigravity-hub/compare/v5.5.9...v5.5.10
 [5.5.9]: https://github.com/dunova/antigravity-hub/compare/v5.5.8...v5.5.9
 [5.5.8]: https://github.com/dunova/antigravity-hub/compare/v5.5.7...v5.5.8

@@ -36,10 +36,10 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "5.5.10"
-__canonical_version_tag__ = "20261207-v5.5.10-SETTINGS_UI_POLISH_AND_SYSTEM_THEME_FLIP"
-__last_updated__ = "2026-12-07 11:38:00"
-__canonical_doctrine__ = "Antigravity Hub v5.5.10: Zero-proxy multi-account manager, dual-window quota monitor, and auto-rotator for Linux and macOS"
+__version__ = "5.6.0"
+__canonical_version_tag__ = "20261207-v5.6.0-LAN_MULTI_DEVICE_SYNC"
+__last_updated__ = "2026-12-07 12:48:00"
+__canonical_doctrine__ = "Antigravity Hub v5.6.0: Zero-proxy multi-account manager, dual-window quota monitor, and LAN/VLAN multi-device auto-rotator for Linux and macOS"
 
 # 纳管并注册导入引擎兼容别名，彻底根除跨平台模块丢失隐患
 from hub import importer as import_accounts_hub
@@ -585,6 +585,8 @@ def get_hub_settings() -> Dict[str, Any]:
         "auto_verify_expired": True,
         "hide_exhausted": False,
         "table_density": "standard",
+        "fleet_sync_enabled": False,
+        "fleet_node_slot": "auto",
     }
     if os.path.isfile(HUB_SETTINGS_PATH):
         try:
@@ -615,10 +617,40 @@ def save_hub_settings(new_cfg: Dict[str, Any]) -> Dict[str, Any]:
         cfg["quota_stale_refresh_sec"] = max(1800, q_stale) if q_stale > 0 else 0
     except Exception:
         cfg["quota_stale_refresh_sec"] = 7200
+    cfg["fleet_sync_enabled"] = bool(cfg.get("fleet_sync_enabled", False))
+    try:
+        from core.fleet_sync import normalize_slot
+        cfg["fleet_node_slot"] = normalize_slot(cfg.get("fleet_node_slot", "auto"))
+    except Exception:
+        cfg["fleet_node_slot"] = "auto"
     cfg["updated_at"] = int(time.time())
     atomic_write_json(HUB_SETTINGS_PATH, cfg)
     logger.info(f"💾 [控制台设置持久化] 已保存设置 -> {HUB_SETTINGS_PATH}")
     return cfg
+
+
+def sync_fleet_runtime_from_settings(cfg: Optional[Dict[str, Any]] = None) -> None:
+    """Apply Multi-Device Sync (LAN/VLAN-only) settings live without restarting daemon."""
+    try:
+        from core.fleet_sync import get_fleet_sync_guard, normalize_slot
+        cur = cfg if isinstance(cfg, dict) else get_hub_settings()
+        enabled = bool(cur.get("fleet_sync_enabled", False))
+        slot = normalize_slot(cur.get("fleet_node_slot", "auto"))
+        fg = get_fleet_sync_guard()
+        if slot != "auto" or fg.preferred_slot != slot:
+            fg.set_preferred_slot(slot)
+        if enabled:
+            fg.start_background_beacon(
+                active_email_fn=lambda: str((ENGINE.load_accounts() or {}).get("active_email") or ""),
+                pool_emails_fn=lambda: list(((ENGINE.load_accounts() or {}).get("accounts") or {}).keys()),
+            )
+        else:
+            if fg.is_running:
+                fg.stop()
+            else:
+                fg.persist_fleet_state()
+    except Exception as e:
+        logger.debug(f"同步多机防撞号运行态跳过: {e}")
 
 
 
@@ -4258,6 +4290,37 @@ class HubEngine:
             logger.warning(f"⛔ [429 被动轮换] 账号 {cur_email} 触及 429，但本地候选池无可用备用账号")
             return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": "pool_exhausted"}
 
+        fleet_guard = None
+        try:
+            from core.fleet_sync import get_fleet_sync_guard
+            fg = get_fleet_sync_guard()
+            if fg.is_running:
+                fleet_guard = fg
+                fleet_guard.set_local_active(cur_email)
+                fleet_guard.begin_claim(next_email)
+                time.sleep(0.06)
+                conflict_badge = fleet_guard.has_higher_priority_claim_conflict(next_email)
+                if conflict_badge:
+                    logger.warning(
+                        f"🛡️ [429 多机抢号让位] 目标 {next_email} 正由友机 #{conflict_badge} 占用/切入，改选下一顺位"
+                    )
+                    fleet_guard.finish_claim(cur_email)
+                    alt_next = rotator.pick_best_standby_account(
+                        dual_pool if is_cross_bucket else accounts,
+                        cur_email,
+                        rot_mode=effective_rot_mode,
+                        depletion_thresh=depletion_thresh,
+                        strategy=rot_strategy,
+                        accounts_order=data.get("accounts_order") or list(accounts.keys()),
+                        exclude_emails={next_email},
+                    )
+                    if not alt_next:
+                        return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": "fleet_peer_occupied"}
+                    next_email = alt_next
+                    fleet_guard.begin_claim(next_email)
+        except Exception as e:
+            logger.debug(f"429 多机抢号跳过: {e}")
+
         snip = f", snippet={raw_line[:120]}" if raw_line else ""
         logger.warning(
             f"⚡ [429 事件驱动切号] 账号 {cur_email} ({bkt}) 触及 429 "
@@ -4265,6 +4328,11 @@ class HubEngine:
         )
         self._last_429_rotate_ts = time.time()
         ok, msg = rotator.switcher.switch_account(next_email, force_hot_switch=True, inject_recovery=True)
+        if fleet_guard is not None:
+            try:
+                fleet_guard.finish_claim(next_email if ok else cur_email)
+            except Exception:
+                pass
         if not ok:
             return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": msg}
 
@@ -4743,6 +4811,16 @@ def render_table_rows(include_oob: bool = False) -> str:
 
     rows = []
     now = int(time.time())
+    fleet_self_badge = ""
+    fleet_email_nodes: Dict[str, List[str]] = {}
+    try:
+        from core.fleet_sync import get_fleet_sync_guard
+        fg = get_fleet_sync_guard()
+        if fg.is_running:
+            fg.set_pool_emails(accounts.keys())
+            fleet_self_badge, fleet_email_nodes = fg.get_email_node_badges(refresh=False)
+    except Exception:
+        pass
 
     for idx, (email, acc) in enumerate(accounts.items(), start=1):
         is_active = (email == active_email)
@@ -4843,6 +4921,17 @@ def render_table_rows(include_oob: bool = False) -> str:
         sync_tip = f"上次同步: {datetime.datetime.fromtimestamp(refreshed_ts).strftime('%m-%d %H:%M')}" if refreshed_ts > 0 else "尚未同步"
         if scope_missing:
             sync_tip += " · 缺少 aicode scope"
+        node_badges = fleet_email_nodes.get(email.strip().lower()) or []
+        fleet_badges_html = ""
+        if node_badges:
+            sync_tip += " · 主机 " + "/".join(f"#{b}" for b in node_badges)
+            badge_spans = []
+            for b in node_badges:
+                is_self_b = bool(fleet_self_badge and b == fleet_self_badge)
+                b_cls = "fleet-badge is-self" if is_self_b else "fleet-badge"
+                b_title = f"{b} 号机 (本机)" if is_self_b else f"{b} 号机正在使用"
+                badge_spans.append(f'<span class="{b_cls}" title="{b_title}">{b}</span>')
+            fleet_badges_html = f'<span class="fleet-badges">{"".join(badge_spans)}</span>'
         is_usable = (not is_blocked and not is_region_restricted and g_w >= 0.01)
         row_status = "blocked" if is_blocked else ("exhausted" if g_w < 0.01 else ("warning" if (g_w < 0.15 or (g_5h is not None and g_5h < 0.15)) else "usable"))
 
@@ -4864,7 +4953,7 @@ def render_table_rows(include_oob: bool = False) -> str:
             f'<td class="col-tier">{tier_badge_html}</td>'
             f'<td class="col-email"><div class="acct-cell">'
             f'<span class="drag-grip" title="拖拽排序">⠿</span>'
-            f'<span class="acct-name" data-short-name="{short_name}" title="{sync_tip}">{short_name}</span>{region_flag_html}'
+            f'<span class="acct-name" data-short-name="{short_name}" title="{sync_tip}">{short_name}</span>{fleet_badges_html}{region_flag_html}'
             f'<span class="row-quick-actions">'
             f'<button type="button" class="qact-btn qact-refresh" data-act="refresh" title="刷新此账号">↻</button>'
             f'</span></div></td>'
@@ -5221,6 +5310,13 @@ def render_dashboard_html() -> str:
                             <label for="cfg-hide-exhausted">隐藏枯竭账号</label>
                             <input type="checkbox" id="cfg-hide-exhausted">
                         </div>
+                        <div class="cfg-row">
+                            <label for="cfg-fleet-sync">局域网多机防撞号</label>
+                            <div class="cfg-fleet-ctrl">
+                                <button type="button" id="cfg-fleet-slot-btn" class="cfg-slot-pill" data-slot="auto" onclick="cycleFleetSlot()" title="点击切换本机编号 (Auto / #1 / #2 / #3 / #4)" hidden>Auto</button>
+                                <input type="checkbox" id="cfg-fleet-sync" onchange="updateFleetSlotVisibility()">
+                            </div>
+                        </div>
                     </div>
                 </div>
                 <div class="cfg-section">
@@ -5414,6 +5510,18 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(json.dumps(cfg).encode("utf-8"))
             return
+        elif parsed.path == "/api/fleet-status":
+            try:
+                from core.fleet_sync import get_fleet_sync_guard
+                summary = get_fleet_sync_guard().get_cluster_summary(refresh=False)
+            except Exception as e:
+                summary = {"enabled": False, "error": str(e)}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self._send_no_cache_headers()
+            self.end_headers()
+            self.wfile.write(json.dumps(summary, ensure_ascii=False).encode("utf-8"))
+            return
         elif parsed.path == "/api/rotation-status":
             cfg = get_auto_rotation_config()
             self.send_response(200)
@@ -5504,6 +5612,14 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             if email:
                 ok, msg = ENGINE.switch_account(email)
                 logger.info(f"切换结果: {email} -> {ok}, {msg}")
+                if ok:
+                    try:
+                        from core.fleet_sync import get_fleet_sync_guard
+                        fg = get_fleet_sync_guard()
+                        if fg.is_running:
+                            fg.finish_claim(email)
+                    except Exception:
+                        pass
             # 返回最新渲染的表格行与顶栏 OOB 状态；若切换失败返回 500 阻止前端误报成功
             html = render_table_rows(include_oob=True)
             self.send_response(200 if ok else 500)
@@ -5551,6 +5667,8 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                 updated = save_hub_settings(data)
                 if "mode" in data:
                     set_auto_rotation_config(mode=data["mode"])
+                if "fleet_sync_enabled" in data or "fleet_node_slot" in data:
+                    sync_fleet_runtime_from_settings(updated)
                 if not prev_warmup and bool(updated.get("hourly_warmup", True)):
                     threading.Thread(
                         target=ENGINE.run_hourly_staggered_warmup,

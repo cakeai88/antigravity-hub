@@ -1,0 +1,1025 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Antigravity Hub Multi-Device LAN / Virtual-LAN Account Exclusion & Badge Sync Engine.
+
+Design guarantees:
+1. Strict LAN / Virtual-LAN only (zero public internet traffic, enforced both inbound and outbound):
+   - Loopback (127.0.0.0/8, ::1)
+   - RFC-1918 private LAN (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16)
+   - RFC-6598 CGNAT / Virtual LAN (100.64.0.0/10, e.g. Tailscale / ZeroTier / WireGuard)
+   - Link-Local (169.254.0.0/16, fe80::/10) and IPv6 ULA (fc00::/7)
+2. Zero plaintext email transmission on the wire:
+   - Only one-way SHA-256 email fingerprints leave the host.
+   - Implicit account-pool trust: peers whose active fingerprint does not exist in this
+     machine's local account pool are silently ignored, preventing cross-interference
+     on shared office or dorm Wi-Fi without requiring manual pairing keys.
+3. Zero-config LAN discovery + star-relay gossip:
+   - Python stdlib UDP broadcast + direct unicast reply + HTTP /peer-lease & /peer-heartbeat
+     gossip on port 18089 (works across asymmetric firewalls and Wi-Fi AP isolation).
+   - Optional power-user static peer list (~/.antigravity_hub/fleet_peers.json, with
+     backward-compatible fallback to local_fleet_peers.json) for VLAN / Tailscale setups.
+4. Quiet single-machine UI:
+   - Disabled by default (zero ports bound, zero LAN packets).
+   - Even when enabled, corner badges remain hidden while only 1 machine is online, and
+     automatically appear once >= 2 machines sharing the account pool are detected.
+"""
+
+import hashlib
+import ipaddress
+import json
+import logging
+import os
+import secrets
+import socket
+import threading
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
+
+logger = logging.getLogger("HubImport")
+
+FLEET_PORT = int(os.environ.get("ANTIGRAVITY_FLEET_PORT", "18089"))
+UDP_MAGIC = b"AGHUB_FLEET_V1:"
+LEASE_TTL_SEC = 90.0
+CLAIM_TTL_SEC = 45.0
+VALID_SLOTS = ("auto", "1", "2", "3", "4")
+
+_ALLOWED_VLAN_NETS = (
+    ipaddress.ip_network("100.64.0.0/10"),   # RFC-6598 Tailscale / ZeroTier / CGNAT VLAN
+    ipaddress.ip_network("10.0.0.0/8"),      # RFC-1918
+    ipaddress.ip_network("172.16.0.0/12"),   # RFC-1918
+    ipaddress.ip_network("192.168.0.0/16"),  # RFC-1918
+    ipaddress.ip_network("127.0.0.0/8"),     # IPv4 loopback
+    ipaddress.ip_network("169.254.0.0/16"),  # IPv4 link-local
+    ipaddress.ip_network("::1/128"),         # IPv6 loopback
+    ipaddress.ip_network("fc00::/7"),        # IPv6 ULA
+    ipaddress.ip_network("fe80::/10"),       # IPv6 link-local
+)
+
+
+def is_allowed_lan_or_vlan_ip(ip: str) -> bool:
+    """Strictly allow only loopback, LAN (RFC-1918/ULA/link-local), or Virtual LAN (100.64.0.0/10)."""
+    s = str(ip or "").strip()
+    if s.startswith("[") and s.endswith("]"):
+        s = s[1:-1]
+    if s.startswith("::ffff:"):
+        s = s[7:]
+    if "%" in s:
+        s = s.split("%", 1)[0]
+    try:
+        addr = ipaddress.ip_address(s)
+    except ValueError:
+        return False
+    return any(addr in net for net in _ALLOWED_VLAN_NETS)
+
+
+def resolve_allowed_lan_ip(host: str) -> Optional[str]:
+    """Resolve host to an IP only if it belongs strictly to LAN / Virtual-LAN; reject all public IPs."""
+    raw = str(host or "").strip()
+    if not raw:
+        return None
+    if raw.startswith("[") and raw.endswith("]"):
+        raw = raw[1:-1]
+    if is_allowed_lan_or_vlan_ip(raw):
+        return raw
+    try:
+        infos = socket.getaddrinfo(raw, None, type=socket.SOCK_STREAM)
+        for info in infos:
+            cand = info[4][0]
+            if is_allowed_lan_or_vlan_ip(cand):
+                return cand
+    except Exception:
+        return None
+    return None
+
+
+def email_fingerprint(email: Any) -> str:
+    """One-way 24-hex SHA-256 fingerprint so plaintext emails never traverse LAN/VLAN."""
+    em = str(email or "").strip().lower()
+    if not em:
+        return ""
+    return hashlib.sha256(f"aghub:v1:{em}".encode("utf-8")).hexdigest()[:24]
+
+
+def normalize_slot(raw_slot: Any) -> str:
+    """Normalize user node slot choice to 'auto' or '1'..'4' (also accepts legacy '01'..'04')."""
+    s = str(raw_slot or "").strip().lower()
+    if not s or s == "auto":
+        return "auto"
+    if s.isdigit():
+        num = int(s)
+        if 1 <= num <= 9:
+            return str(num)
+    return "auto"
+
+
+def _hub_base_dir(base_dir: Optional[str] = None) -> str:
+    if base_dir:
+        return base_dir
+    return os.environ.get("ANTIGRAVITY_HUB_DIR") or os.path.expanduser("~/.antigravity_hub")
+
+
+def _default_state_file_path(base_dir: Optional[str] = None) -> str:
+    return os.path.join(_hub_base_dir(base_dir), "data", "fleet_sync_state.json")
+
+
+def _load_or_create_node_uid(base_dir: Optional[str] = None, ephemeral: bool = False) -> str:
+    if ephemeral:
+        return secrets.token_hex(6)
+    uid_path = os.path.join(_hub_base_dir(base_dir), "data", "fleet_node_uid")
+    try:
+        if os.path.isfile(uid_path):
+            with open(uid_path, "r", encoding="utf-8") as f:
+                existing = f.read().strip()
+            if existing and len(existing) >= 6:
+                return existing[:24]
+    except Exception:
+        pass
+    new_uid = secrets.token_hex(6)
+    try:
+        os.makedirs(os.path.dirname(uid_path), exist_ok=True)
+        with open(uid_path, "w", encoding="utf-8") as f:
+            f.write(new_uid + "\n")
+    except Exception:
+        pass
+    return new_uid
+
+
+def load_static_peers_config(
+    config_path: Optional[str] = None,
+    base_dir: Optional[str] = None,
+) -> Tuple[str, Dict[str, str], int]:
+    """
+    Optional power-user static LAN/VLAN peer list for Tailscale or strict firewalls.
+    Reads ~/.antigravity_hub/fleet_peers.json (falling back silently to local_fleet_peers.json).
+    Any non-LAN/VLAN peer addresses are filtered out strictly.
+    """
+    env_peers = str(os.environ.get("ANTIGRAVITY_FLEET_PEERS") or "").strip()
+    env_slot = normalize_slot(os.environ.get("ANTIGRAVITY_FLEET_SLOT") or os.environ.get("ANTIGRAVITY_FLEET_HOST_ID") or "")
+    env_port = int(os.environ.get("ANTIGRAVITY_FLEET_PORT", str(FLEET_PORT)))
+    if env_peers:
+        try:
+            parsed = json.loads(env_peers)
+            if isinstance(parsed, dict):
+                return env_slot, {str(k): str(v) for k, v in parsed.items() if v}, env_port
+        except Exception:
+            pass
+
+    candidates = []
+    if config_path:
+        candidates.append(config_path)
+    else:
+        bdir = _hub_base_dir(base_dir)
+        candidates.append(os.path.join(bdir, "fleet_peers.json"))
+        candidates.append(os.path.join(bdir, "local_fleet_peers.json"))
+
+    for cfg_path in candidates:
+        if os.path.isfile(cfg_path):
+            try:
+                with open(cfg_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    raw_slot = data.get("node_slot") or data.get("host_id") or ""
+                    slot = env_slot if env_slot != "auto" else normalize_slot(raw_slot)
+                    raw_peers = data.get("peers")
+                    peers = {str(k): str(v) for k, v in raw_peers.items() if v} if isinstance(raw_peers, dict) else {}
+                    port = int(data.get("port") or env_port)
+                    return slot, peers, port
+            except Exception as e:
+                logger.debug(f"Skip reading optional fleet peers file ({cfg_path}): {e}")
+    return env_slot, {}, env_port
+
+
+def _parse_host_port(addr: str, default_port: int) -> Tuple[str, int]:
+    s = str(addr or "").strip()
+    if not s:
+        return "", default_port
+    if s.startswith("["):
+        end = s.find("]")
+        if end != -1:
+            host = s[1:end]
+            rest = s[end + 1:]
+            if rest.startswith(":") and rest[1:].isdigit():
+                return host, int(rest[1:])
+            return host, default_port
+    if ":" in s and s.count(":") == 1:
+        h, p = s.rsplit(":", 1)
+        if p.isdigit():
+            return h, int(p)
+    return s, default_port
+
+
+def _get_local_lan_ips() -> Set[str]:
+    ips: Set[str] = {"127.0.0.1", "::1"}
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(("10.255.255.255", 1))
+            ips.add(s.getsockname()[0])
+        finally:
+            s.close()
+    except Exception:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None):
+            ip = info[4][0]
+            if is_allowed_lan_or_vlan_ip(ip):
+                ips.add(ip)
+    except Exception:
+        pass
+    return ips
+
+
+class FleetSyncGuard:
+    """Zero-config LAN / Virtual-LAN multi-device account exclusion & corner badge sync guard."""
+
+    def __init__(
+        self,
+        node_uid: Optional[str] = None,
+        preferred_slot: Optional[str] = None,
+        static_peers: Optional[Dict[str, str]] = None,
+        port: Optional[int] = None,
+        config_path: Optional[str] = None,
+        state_file_path: Optional[str] = None,
+        base_dir: Optional[str] = None,
+        enable_udp_broadcast: bool = True,
+    ):
+        cfg_slot, cfg_peers, cfg_port = load_static_peers_config(config_path=config_path, base_dir=base_dir)
+        ephemeral = (port == 0)
+        self.node_uid: str = str(node_uid or _load_or_create_node_uid(base_dir=base_dir, ephemeral=ephemeral))
+        self.preferred_slot: str = normalize_slot(preferred_slot if preferred_slot is not None else cfg_slot)
+        self.static_peers: Dict[str, str] = dict(static_peers if static_peers is not None else cfg_peers)
+        self.port: int = int(port if port is not None else cfg_port)
+        self.enable_udp_broadcast: bool = bool(enable_udp_broadcast)
+
+        self._lock = threading.Lock()
+        self._enabled: bool = False
+        self._active_email: str = ""
+        self._claiming_email: str = ""
+        self._claiming_ts: float = 0.0
+        self._peers_cache: Dict[str, Dict[str, Any]] = {}
+        self._discovered_addrs: Dict[str, Tuple[str, int]] = {}
+        self._pool_emails: Set[str] = set()
+
+        self._http_server: Optional[ThreadingHTTPServer] = None
+        self._udp_sock: Optional[socket.socket] = None
+        self._stop_event = threading.Event()
+        self._started: bool = False
+
+        self._active_email_fn: Optional[Callable[[], str]] = None
+        self._pool_emails_fn: Optional[Callable[[], Iterable[str]]] = None
+
+        if state_file_path is not None:
+            self._state_file_path = state_file_path
+        elif ephemeral:
+            self._state_file_path = ""
+        else:
+            self._state_file_path = _default_state_file_path(base_dir=base_dir)
+        self._last_persisted_sig: Optional[str] = None
+
+    @property
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._started and self._enabled
+
+    def set_preferred_slot(self, slot: str) -> None:
+        norm = normalize_slot(slot)
+        changed = False
+        with self._lock:
+            if self.preferred_slot != norm:
+                self.preferred_slot = norm
+                changed = True
+        if changed:
+            self.persist_fleet_state()
+
+    def set_pool_emails(self, emails: Iterable[str]) -> None:
+        cleaned = {str(e or "").strip().lower() for e in emails if str(e or "").strip()}
+        with self._lock:
+            self._pool_emails = cleaned
+
+    def _get_fp_to_email_map(self) -> Dict[str, str]:
+        emails: Set[str] = set()
+        if self._pool_emails_fn is not None:
+            try:
+                for em in self._pool_emails_fn():
+                    c = str(em or "").strip().lower()
+                    if c:
+                        emails.add(c)
+            except Exception:
+                pass
+        with self._lock:
+            emails.update(self._pool_emails)
+            if self._active_email:
+                emails.add(self._active_email)
+            if self._claiming_email:
+                emails.add(self._claiming_email)
+        return {email_fingerprint(em): em for em in emails if em}
+
+    def set_local_active(self, active_email: str) -> None:
+        em = str(active_email or "").strip().lower()
+        changed = False
+        with self._lock:
+            if self._active_email != em:
+                self._active_email = em
+                if em:
+                    self._pool_emails.add(em)
+                changed = True
+        if changed and self._enabled:
+            self.persist_fleet_state()
+
+    def begin_claim(self, target_email: str) -> None:
+        em = str(target_email or "").strip().lower()
+        if not em or not self._enabled:
+            return
+        with self._lock:
+            self._claiming_email = em
+            self._claiming_ts = time.time()
+            self._pool_emails.add(em)
+        self.push_heartbeat_to_peers(timeout_sec=0.5)
+        self._send_udp_announce()
+
+    def finish_claim(self, new_active_email: Optional[str] = None) -> None:
+        with self._lock:
+            if new_active_email is not None:
+                em = str(new_active_email or "").strip().lower()
+                self._active_email = em
+                if em:
+                    self._pool_emails.add(em)
+            self._claiming_email = ""
+            self._claiming_ts = 0.0
+        if self._enabled:
+            self.persist_fleet_state()
+            self.push_heartbeat_to_peers(timeout_sec=0.5)
+            self._send_udp_announce()
+
+    def get_self_payload(self, now_ts: Optional[float] = None) -> Dict[str, Any]:
+        """Build wire-safe payload containing ONLY SHA-256 email fingerprints (never plaintext emails)."""
+        now = time.time() if now_ts is None else float(now_ts)
+        if self._active_email_fn is not None:
+            try:
+                cur = str(self._active_email_fn() or "").strip().lower()
+                if cur:
+                    with self._lock:
+                        self._active_email = cur
+                        self._pool_emails.add(cur)
+            except Exception:
+                pass
+        with self._lock:
+            claiming_em = (
+                self._claiming_email
+                if (self._claiming_email and (now - self._claiming_ts) <= CLAIM_TTL_SEC)
+                else ""
+            )
+            fresh_peers: Dict[str, Dict[str, Any]] = {}
+            for puid, rec in self._peers_cache.items():
+                if puid == self.node_uid or not isinstance(rec, dict):
+                    continue
+                if (now - float(rec.get("ts") or 0.0)) <= LEASE_TTL_SEC:
+                    fresh_peers[puid] = {
+                        "node_uid": puid,
+                        "slot": rec.get("slot", "auto"),
+                        "active_fp": rec.get("active_fp", ""),
+                        "claiming_fp": rec.get("claiming_fp", ""),
+                        "claiming_ts": rec.get("claiming_ts", 0.0),
+                        "ts": rec.get("ts", now),
+                    }
+            return {
+                "v": 1,
+                "node_uid": self.node_uid,
+                "slot": self.preferred_slot,
+                "http_port": self.port,
+                "active_fp": email_fingerprint(self._active_email),
+                "claiming_fp": email_fingerprint(claiming_em),
+                "claiming_ts": self._claiming_ts if claiming_em else 0.0,
+                "ts": now,
+                "peers_cache": fresh_peers,
+            }
+
+    def ingest_peer_record(
+        self,
+        rec: Dict[str, Any],
+        sender_ip: str = "",
+        now_ts: Optional[float] = None,
+    ) -> bool:
+        """Ingest a peer lease record (fingerprint-only; strictly rejects public IPs)."""
+        if not isinstance(rec, dict):
+            return False
+        if sender_ip and not is_allowed_lan_or_vlan_ip(sender_ip):
+            return False
+
+        now = time.time() if now_ts is None else float(now_ts)
+        puid = str(rec.get("node_uid") or rec.get("host_id") or "").strip()
+        if not puid or puid == self.node_uid:
+            return False
+
+        rec_ts = float(rec.get("ts") or now)
+        if abs(now - rec_ts) > LEASE_TTL_SEC:
+            return False
+
+        # Support fingerprint-only wire payloads (and backward-compat active_email hashed immediately)
+        active_fp = str(rec.get("active_fp") or "").strip().lower()
+        if not active_fp and rec.get("active_email"):
+            active_fp = email_fingerprint(rec.get("active_email"))
+
+        claiming_fp = str(rec.get("claiming_fp") or "").strip().lower()
+        if not claiming_fp and rec.get("claiming_email"):
+            claiming_fp = email_fingerprint(rec.get("claiming_email"))
+
+        claim_ts = float(rec.get("claiming_ts") or 0.0)
+        if claiming_fp and claim_ts > 0 and (now - claim_ts) > CLAIM_TTL_SEC:
+            claiming_fp = ""
+            claim_ts = 0.0
+
+        slot_val = normalize_slot(rec.get("slot") or rec.get("host_id") or "auto")
+        clean_rec = {
+            "node_uid": puid,
+            "slot": slot_val,
+            "active_fp": active_fp,
+            "claiming_fp": claiming_fp,
+            "claiming_ts": claim_ts,
+            "ts": min(now, rec_ts),
+        }
+
+        updated = False
+        with self._lock:
+            prev = self._peers_cache.get(puid)
+            if not prev or float(prev.get("ts") or 0.0) <= clean_rec["ts"]:
+                if (
+                    not prev
+                    or prev.get("active_fp") != clean_rec["active_fp"]
+                    or prev.get("claiming_fp") != clean_rec["claiming_fp"]
+                    or prev.get("slot") != clean_rec["slot"]
+                ):
+                    updated = True
+                self._peers_cache[puid] = clean_rec
+            if sender_ip and is_allowed_lan_or_vlan_ip(sender_ip):
+                http_p = int(rec.get("http_port") or FLEET_PORT)
+                if 1 <= http_p <= 65535:
+                    self._discovered_addrs[puid] = (sender_ip, http_p)
+
+        nested = rec.get("peers_cache")
+        if isinstance(nested, dict):
+            for npuid, nrec in nested.items():
+                if npuid != self.node_uid and isinstance(nrec, dict):
+                    nrec_copy = dict(nrec)
+                    nrec_copy.pop("peers_cache", None)
+                    if self.ingest_peer_record(nrec_copy, sender_ip="", now_ts=now):
+                        updated = True
+
+        if updated and self._enabled:
+            self.persist_fleet_state(now_ts=now)
+        return updated
+
+    def _collect_http_targets(self) -> List[Tuple[str, int]]:
+        """Collect all LAN/VLAN HTTP peer targets (discovered + optional static), strictly blocking public IPs."""
+        local_ips = _get_local_lan_ips()
+        targets: List[Tuple[str, int]] = []
+        seen: Set[Tuple[str, int]] = set()
+
+        with self._lock:
+            static_items = list(self.static_peers.values())
+            disc_items = list(self._discovered_addrs.values())
+
+        for raw_addr in static_items:
+            host, port = _parse_host_port(raw_addr, self.port or FLEET_PORT)
+            resolved = resolve_allowed_lan_ip(host)
+            if not resolved:
+                continue
+            if resolved in local_ips and port == self.port:
+                continue
+            key = (resolved, port)
+            if key not in seen:
+                seen.add(key)
+                targets.append(key)
+
+        for ip, port in disc_items:
+            if not is_allowed_lan_or_vlan_ip(ip):
+                continue
+            if ip in local_ips and port == self.port:
+                continue
+            key = (ip, port)
+            if key not in seen:
+                seen.add(key)
+                targets.append(key)
+
+        return targets
+
+    def _peer_url(self, ip: str, port: int, path: str) -> str:
+        if ":" in ip and not ip.startswith("["):
+            return f"http://[{ip}]:{port}{path}"
+        return f"http://{ip}:{port}{path}"
+
+    def push_heartbeat_to_peers(self, timeout_sec: float = 0.6) -> int:
+        targets = self._collect_http_targets()
+        if not targets:
+            return 0
+        payload = self.get_self_payload()
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+        def _send(target: Tuple[str, int]) -> bool:
+            ip, port = target
+            if not is_allowed_lan_or_vlan_ip(ip):
+                return False
+            try:
+                req = urllib.request.Request(
+                    self._peer_url(ip, port, "/peer-heartbeat"),
+                    data=body,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                    if resp.status == 200:
+                        raw = resp.read().decode("utf-8", errors="ignore")
+                        if raw.strip().startswith("{"):
+                            self.ingest_peer_record(json.loads(raw), sender_ip=ip)
+                        return True
+            except Exception:
+                return False
+            return False
+
+        ok_cnt = 0
+        with ThreadPoolExecutor(max_workers=max(1, min(8, len(targets)))) as ex:
+            for ok in ex.map(_send, targets):
+                if ok:
+                    ok_cnt += 1
+        return ok_cnt
+
+    def pull_peers_now(self, timeout_sec: float = 0.7) -> None:
+        targets = self._collect_http_targets()
+        if not targets:
+            return
+
+        def _fetch(target: Tuple[str, int]) -> None:
+            ip, port = target
+            if not is_allowed_lan_or_vlan_ip(ip):
+                return
+            try:
+                req = urllib.request.Request(self._peer_url(ip, port, "/peer-lease"), method="GET")
+                with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                    if resp.status == 200:
+                        raw = resp.read().decode("utf-8", errors="ignore")
+                        if raw.strip().startswith("{"):
+                            self.ingest_peer_record(json.loads(raw), sender_ip=ip)
+            except Exception:
+                return
+
+        with ThreadPoolExecutor(max_workers=max(1, min(8, len(targets)))) as ex:
+            list(ex.map(_fetch, targets))
+
+    def _send_udp_announce(self) -> None:
+        """Broadcast compact fingerprint-only UDP discovery packet on LAN (strictly local subnet)."""
+        if not self.enable_udp_broadcast or self.port <= 0:
+            return
+        try:
+            payload = self.get_self_payload()
+            compact = {
+                "v": 1,
+                "node_uid": payload["node_uid"],
+                "slot": payload["slot"],
+                "http_port": payload["http_port"],
+                "active_fp": payload["active_fp"],
+                "claiming_fp": payload["claiming_fp"],
+                "claiming_ts": payload["claiming_ts"],
+                "ts": payload["ts"],
+                "peers_cache": payload.get("peers_cache") or {},
+            }
+            packet = UDP_MAGIC + json.dumps(compact, separators=(",", ":")).encode("utf-8")
+            if len(packet) > 1400:
+                compact["peers_cache"] = {}
+                packet = UDP_MAGIC + json.dumps(compact, separators=(",", ":")).encode("utf-8")
+
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                sock.settimeout(0.25)
+                sock.sendto(packet, ("255.255.255.255", self.port))
+                # Collect quick unicast replies (passes stateful ufw RELATED,ESTABLISHED!)
+                deadline = time.time() + 0.22
+                while time.time() < deadline:
+                    try:
+                        rem = max(0.02, deadline - time.time())
+                        sock.settimeout(rem)
+                        data, addr = sock.recvfrom(4096)
+                        if data.startswith(UDP_MAGIC) and is_allowed_lan_or_vlan_ip(addr[0]):
+                            rec = json.loads(data[len(UDP_MAGIC):].decode("utf-8", errors="ignore"))
+                            self.ingest_peer_record(rec, sender_ip=addr[0])
+                    except socket.timeout:
+                        break
+                    except Exception:
+                        break
+            finally:
+                sock.close()
+        except Exception:
+            pass
+
+    def _matched_online_nodes(self, now_ts: Optional[float] = None) -> Tuple[Dict[str, str], List[Dict[str, Any]]]:
+        """
+        Return (fp_to_email, list_of_matched_online_nodes_including_self).
+        Implicit account-pool trust: peers whose active_fp/claiming_fp do not match ANY account
+        in this host's local pool are ignored (protects against strangers on shared Wi-Fi).
+        """
+        now = time.time() if now_ts is None else float(now_ts)
+        fp_map = self._get_fp_to_email_map()
+        self_p = self.get_self_payload(now_ts=now)
+
+        nodes: List[Dict[str, Any]] = [
+            {
+                "node_uid": self.node_uid,
+                "slot": self.preferred_slot,
+                "active_email": fp_map.get(self_p["active_fp"], self._active_email),
+                "claiming_email": fp_map.get(self_p["claiming_fp"], ""),
+                "claiming_ts": self_p["claiming_ts"],
+                "is_self": True,
+                "age_sec": 0,
+            }
+        ]
+
+        with self._lock:
+            peers_items = list(self._peers_cache.items())
+
+        for puid, rec in peers_items:
+            if puid == self.node_uid or not isinstance(rec, dict):
+                continue
+            age = now - float(rec.get("ts") or 0.0)
+            if age > LEASE_TTL_SEC:
+                continue
+            act_em = fp_map.get(str(rec.get("active_fp") or ""), "")
+            clm_fp = str(rec.get("claiming_fp") or "")
+            clm_ts = float(rec.get("claiming_ts") or 0.0)
+            clm_em = ""
+            if clm_fp and (clm_ts <= 0 or (now - clm_ts) <= CLAIM_TTL_SEC):
+                clm_em = fp_map.get(clm_fp, "")
+            # Implicit account-pool trust: ignore strangers on shared Wi-Fi who share zero accounts
+            if not act_em and not clm_em:
+                continue
+            nodes.append(
+                {
+                    "node_uid": puid,
+                    "slot": normalize_slot(rec.get("slot") or "auto"),
+                    "active_email": act_em,
+                    "claiming_email": clm_em,
+                    "claiming_ts": clm_ts if clm_em else 0.0,
+                    "is_self": False,
+                    "age_sec": max(0, int(age)),
+                }
+            )
+        return fp_map, nodes
+
+    def _assign_deterministic_badges(self, nodes: List[Dict[str, Any]]) -> Dict[str, str]:
+        """Deterministically assign '1'..'N' badges so every machine in the fleet agrees on identical labels."""
+        assigned: Dict[str, str] = {}
+        used_nums: Set[int] = set()
+
+        # 1. Honor explicit numeric slots first (tie-broken by node_uid)
+        explicit = [n for n in nodes if n.get("slot", "auto").isdigit()]
+        explicit.sort(key=lambda n: (int(n["slot"]), str(n["node_uid"])))
+        deferred_auto: List[Dict[str, Any]] = []
+        for n in explicit:
+            num = int(n["slot"])
+            if num not in used_nums:
+                assigned[n["node_uid"]] = str(num)
+                used_nums.add(num)
+            else:
+                deferred_auto.append(n)
+
+        # 2. Assign lowest available integer to 'auto' (and collided) nodes sorted by node_uid
+        autos = [n for n in nodes if not n.get("slot", "auto").isdigit()] + deferred_auto
+        autos.sort(key=lambda n: str(n["node_uid"]))
+        next_num = 1
+        for n in autos:
+            while next_num in used_nums:
+                next_num += 1
+            assigned[n["node_uid"]] = str(next_num)
+            used_nums.add(next_num)
+        return assigned
+
+    def get_peer_occupied_accounts(self, refresh: bool = True, timeout_sec: float = 0.7) -> Dict[str, str]:
+        """Return {email_lower: badge_num} occupied or being claimed by matched online peers."""
+        if not self._enabled:
+            return {}
+        if refresh:
+            self.pull_peers_now(timeout_sec=timeout_sec)
+        _, nodes = self._matched_online_nodes()
+        badges = self._assign_deterministic_badges(nodes)
+        occupied: Dict[str, str] = {}
+        for n in nodes:
+            if n["is_self"]:
+                continue
+            b = badges.get(n["node_uid"], n["node_uid"])
+            if n["active_email"]:
+                occupied[n["active_email"]] = b
+            if n["claiming_email"]:
+                occupied[n["claiming_email"]] = b
+        return occupied
+
+    def has_higher_priority_claim_conflict(self, target_email: str) -> Optional[str]:
+        """Millisecond concurrent switch tie-breaker: lower badge number wins deterministically."""
+        if not self._enabled:
+            return None
+        em = str(target_email or "").strip().lower()
+        if not em:
+            return None
+        self.pull_peers_now(timeout_sec=0.5)
+        _, nodes = self._matched_online_nodes()
+        badges = self._assign_deterministic_badges(nodes)
+        my_badge = badges.get(self.node_uid, "99")
+        my_key = (0, int(my_badge)) if my_badge.isdigit() else (1, my_badge)
+        for n in nodes:
+            if n["is_self"]:
+                continue
+            pb = badges.get(n["node_uid"], "99")
+            if n["active_email"] == em:
+                return pb
+            if n["claiming_email"] == em:
+                p_key = (0, int(pb)) if pb.isdigit() else (1, pb)
+                if p_key < my_key:
+                    return pb
+        return None
+
+    def get_email_node_badges(
+        self,
+        refresh: bool = False,
+        now_ts: Optional[float] = None,
+    ) -> Tuple[str, Dict[str, List[str]]]:
+        """
+        Return (self_badge, {email_lower: sorted_badges}).
+        Quiet single-machine rule: returns empty {} unless >= 2 matched machines are online.
+        """
+        if not self._enabled:
+            return "", {}
+        if refresh:
+            self.pull_peers_now(timeout_sec=0.5)
+        _, nodes = self._matched_online_nodes(now_ts=now_ts)
+        badges = self._assign_deterministic_badges(nodes)
+        self_badge = badges.get(self.node_uid, "")
+
+        # Only show badges when >= 2 machines sharing the account pool are online
+        if len(nodes) < 2:
+            return self_badge, {}
+
+        mapping: Dict[str, List[str]] = {}
+        for n in nodes:
+            em = n.get("active_email") or ""
+            b = badges.get(n["node_uid"], "")
+            if not em or not b:
+                continue
+            arr = mapping.setdefault(em, [])
+            if b not in arr:
+                arr.append(b)
+        for em in mapping:
+            mapping[em].sort(key=lambda x: (0, int(x)) if x.isdigit() else (1, x))
+        return self_badge, mapping
+
+    def persist_fleet_state(self, state_path: Optional[str] = None, now_ts: Optional[float] = None) -> bool:
+        """Atomically persist fleet badge snapshot for 0-HTTP Qt6 inotify rendering."""
+        target_path = state_path if state_path is not None else self._state_file_path
+        if not target_path:
+            return False
+        self_badge, email_nodes = self.get_email_node_badges(refresh=False, now_ts=now_ts)
+        sig_payload = {
+            "enabled": bool(self._enabled),
+            "self_node": self_badge,
+            "email_nodes": email_nodes,
+        }
+        sig = json.dumps(sig_payload, sort_keys=True, ensure_ascii=False)
+        if state_path is None and sig == self._last_persisted_sig and os.path.isfile(target_path):
+            return False
+        try:
+            os.makedirs(os.path.dirname(target_path), exist_ok=True)
+            out = {
+                "enabled": bool(self._enabled),
+                "self_node": self_badge,
+                "node_uid": self.node_uid,
+                "email_nodes": email_nodes,
+                "updated_at": int(time.time() if now_ts is None else now_ts),
+            }
+            tmp_path = f"{target_path}.tmp.{os.getpid()}.{threading.get_ident()}"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(out, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_path, target_path)
+            if state_path is None:
+                self._last_persisted_sig = sig
+            return True
+        except Exception as e:
+            logger.debug(f"Write fleet sync snapshot skipped ({target_path}): {e}")
+            return False
+
+    def get_cluster_summary(self, refresh: bool = False) -> Dict[str, Any]:
+        if not self._enabled:
+            return {
+                "enabled": False,
+                "self_node": "",
+                "online_count": 0,
+                "email_nodes": {},
+                "peer_occupied": {},
+            }
+        if refresh:
+            self.pull_peers_now(timeout_sec=0.5)
+        _, nodes = self._matched_online_nodes()
+        badges = self._assign_deterministic_badges(nodes)
+        self_badge, email_nodes = self.get_email_node_badges(refresh=False)
+        return {
+            "enabled": True,
+            "node_uid": self.node_uid,
+            "slot": self.preferred_slot,
+            "self_node": self_badge,
+            "online_count": len(nodes),
+            "email_nodes": email_nodes,
+            "peer_occupied": self.get_peer_occupied_accounts(refresh=False),
+            "nodes": [
+                {
+                    "badge": badges.get(n["node_uid"], ""),
+                    "is_self": n["is_self"],
+                    "age_sec": n["age_sec"],
+                }
+                for n in nodes
+            ],
+        }
+
+    def start_background_beacon(
+        self,
+        active_email_fn: Optional[Callable[[], str]] = None,
+        pool_emails_fn: Optional[Callable[[], Iterable[str]]] = None,
+        bind_host: str = "0.0.0.0",
+    ) -> bool:
+        """Start LAN/VLAN-only UDP discovery + HTTP star-relay beacon."""
+        if active_email_fn is not None:
+            self._active_email_fn = active_email_fn
+        if pool_emails_fn is not None:
+            self._pool_emails_fn = pool_emails_fn
+
+        with self._lock:
+            self._enabled = True
+            if self._started:
+                self.persist_fleet_state()
+                return True
+            self._started = True
+            self._stop_event.clear()
+
+        guard = self
+
+        class _FleetHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+            def _check_acl(self) -> bool:
+                cip = self.client_address[0] if self.client_address else ""
+                if not is_allowed_lan_or_vlan_ip(cip):
+                    self.send_response(403)
+                    self.end_headers()
+                    return False
+                return True
+
+            def do_GET(self) -> None:
+                if not self._check_acl():
+                    return
+                if self.path.split("?", 1)[0] == "/peer-lease":
+                    body = json.dumps(guard.get_self_payload(), ensure_ascii=False).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self) -> None:
+                if not self._check_acl():
+                    return
+                if self.path.split("?", 1)[0] == "/peer-heartbeat":
+                    cip = self.client_address[0] if self.client_address else ""
+                    try:
+                        clen = min(16384, max(0, int(self.headers.get("Content-Length", "0"))))
+                        raw = self.rfile.read(clen).decode("utf-8", errors="ignore")
+                        if raw.strip().startswith("{"):
+                            guard.ingest_peer_record(json.loads(raw), sender_ip=cip)
+                    except Exception:
+                        pass
+                    body = json.dumps(guard.get_self_payload(), ensure_ascii=False).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        class _ReusableHTTPServer(ThreadingHTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        try:
+            self._http_server = _ReusableHTTPServer((bind_host, self.port), _FleetHandler)
+            self.port = int(self._http_server.server_address[1])
+            threading.Thread(target=self._http_server.serve_forever, daemon=True, name="FleetHttpBeacon").start()
+        except Exception as e:
+            logger.warning(f"Fleet HTTP beacon bind skipped on port {self.port}: {e}")
+
+        # Start LAN UDP discovery listener
+        if self.enable_udp_broadcast and self.port > 0:
+            try:
+                usock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                usock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                if hasattr(socket, "SO_REUSEPORT"):
+                    try:
+                        usock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+                    except Exception:
+                        pass
+                usock.bind(("", self.port))
+                usock.settimeout(1.0)
+                self._udp_sock = usock
+
+                def _udp_listen() -> None:
+                    while not self._stop_event.is_set():
+                        try:
+                            data, addr = usock.recvfrom(4096)
+                            sender_ip = addr[0]
+                            if not data.startswith(UDP_MAGIC) or not is_allowed_lan_or_vlan_ip(sender_ip):
+                                continue
+                            rec = json.loads(data[len(UDP_MAGIC):].decode("utf-8", errors="ignore"))
+                            puid = str(rec.get("node_uid") or "")
+                            if not puid or puid == self.node_uid:
+                                continue
+                            self.ingest_peer_record(rec, sender_ip=sender_ip)
+                            # Reply directly to sender port so stateful firewalls receive our lease too
+                            reply = UDP_MAGIC + json.dumps(self.get_self_payload(), separators=(",", ":")).encode("utf-8")
+                            if len(reply) <= 1400:
+                                usock.sendto(reply, addr)
+                        except socket.timeout:
+                            continue
+                        except OSError:
+                            break
+                        except Exception:
+                            continue
+
+                threading.Thread(target=_udp_listen, daemon=True, name="FleetUdpDiscovery").start()
+            except Exception as e:
+                logger.debug(f"Fleet UDP listener bind skipped on port {self.port}: {e}")
+
+        logger.info(
+            f"🛡️ [多机防撞号] 已启动局域网/虚拟局域网同步信标 (端口={self.port}, 槽位={self.preferred_slot}, 仅内网指纹传输)"
+        )
+
+        def _hb_loop() -> None:
+            if self._stop_event.wait(0.35):
+                return
+            try:
+                self._send_udp_announce()
+                self.push_heartbeat_to_peers(timeout_sec=0.6)
+                self.pull_peers_now(timeout_sec=0.6)
+                self.push_heartbeat_to_peers(timeout_sec=0.6)
+                self.persist_fleet_state()
+            except Exception:
+                pass
+            while not self._stop_event.wait(8.0):
+                try:
+                    self._send_udp_announce()
+                    self.push_heartbeat_to_peers(timeout_sec=0.6)
+                    self.pull_peers_now(timeout_sec=0.6)
+                    self.persist_fleet_state()
+                except Exception:
+                    pass
+
+        threading.Thread(target=_hb_loop, daemon=True, name="FleetHeartbeat").start()
+        return True
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        with self._lock:
+            self._enabled = False
+            self._started = False
+            self._peers_cache.clear()
+            self._discovered_addrs.clear()
+            srv = self._http_server
+            self._http_server = None
+            usock = self._udp_sock
+            self._udp_sock = None
+        if srv is not None:
+            try:
+                srv.shutdown()
+                srv.server_close()
+            except Exception:
+                pass
+        if usock is not None:
+            try:
+                usock.close()
+            except Exception:
+                pass
+        self.persist_fleet_state()
+
+
+_SINGLETON_LOCK = threading.Lock()
+_SINGLETON: Optional[FleetSyncGuard] = None
+
+
+def get_fleet_sync_guard() -> FleetSyncGuard:
+    global _SINGLETON
+    with _SINGLETON_LOCK:
+        if _SINGLETON is None:
+            _SINGLETON = FleetSyncGuard()
+        return _SINGLETON

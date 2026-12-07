@@ -38,6 +38,13 @@ Dialog {
     property string selectedThemeMode: "system"
     property string selectedLang: "system"
     property int selectedAutoRefresh: 7200
+    property string selectedFleetSlot: "auto"
+
+    function cycleFleetSlot() {
+        var order = ["auto", "1", "2", "3", "4"];
+        var idx = order.indexOf(selectedFleetSlot);
+        selectedFleetSlot = order[(idx + 1) % order.length];
+    }
 
     function syncComboToValue(combo, targetVal, fallbackIdx) {
         if (!combo || !combo.model) return;
@@ -445,6 +452,11 @@ Dialog {
         // 8. Auto Refresh Policy (quota_stale_refresh_sec)
         selectedAutoRefresh = (s.quota_stale_refresh_sec !== undefined) ? Number(s.quota_stale_refresh_sec) : 7200;
 
+        // 9. Multi-Device Sync (LAN/VLAN only, default OFF)
+        fleetSyncSwitch.checked = Boolean(s.fleet_sync_enabled || false);
+        var rawSlot = String(s.fleet_node_slot || "auto").toLowerCase();
+        selectedFleetSlot = (rawSlot === "1" || rawSlot === "2" || rawSlot === "3" || rawSlot === "4") ? rawSlot : "auto";
+
         // Sync all 5 ComboBoxes from canonical state properties
         restoreAllComboSelections();
     }
@@ -462,6 +474,8 @@ Dialog {
         var gemThresh = Number(geminiSlider.value.toFixed(2));
         var claudeThresh = Number(claudeSlider.value.toFixed(2));
         var chosenAutoRefresh = selectedAutoRefresh;
+        var isFleetSync = fleetSyncSwitch.checked;
+        var chosenFleetSlot = selectedFleetSlot || "auto";
 
         var payload = {
             "mode": chosenRotMode,
@@ -473,7 +487,9 @@ Dialog {
             "account_mask": isMasked,
             "theme_mode": chosenTheme,
             "language": chosenLang,
-            "quota_stale_refresh_sec": chosenAutoRefresh
+            "quota_stale_refresh_sec": chosenAutoRefresh,
+            "fleet_sync_enabled": isFleetSync,
+            "fleet_node_slot": chosenFleetSlot
         };
 
         // 1. Immediately apply Theme Mode live
@@ -582,7 +598,7 @@ Dialog {
 
                         Text {
                             id: settingsVerText
-                            text: qsTr("v%1").arg(Qt.application.version || "5.5.10")
+                            text: qsTr("v%1").arg(Qt.application.version || "5.6.0")
                             font.family: root.monoFontFamily
                             font.pixelSize: 10
                             renderType: Text.NativeRendering
@@ -633,7 +649,7 @@ Dialog {
             id: formScrollView
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.preferredHeight: Math.min(548, formLayout.implicitHeight)
+            Layout.preferredHeight: Math.min(596, formLayout.implicitHeight)
             contentWidth: availableWidth
             clip: true
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -1052,6 +1068,84 @@ Dialog {
                                     checked: backend ? Boolean(backend.masked) : false
                                     onToggled: {
                                         if (backend) backend.setMasked(checked);
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                height: 1
+                                color: root.borderCol
+                            }
+
+                            // 2d. Multi-Device Sync (LAN / Virtual-LAN only, default OFF)
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    Text {
+                                        text: qsTr("Multi-Device Sync")
+                                        font.family: root.uiFontFamily
+                                        font.pixelSize: 12
+                                        font.weight: Font.Medium
+                                        renderType: Text.NativeRendering
+                                        color: root.text1Col
+                                    }
+                                    Text {
+                                        text: qsTr("Prevent same-account rotation across devices on LAN/VLAN")
+                                        font.family: root.uiFontFamily
+                                        font.pixelSize: 10
+                                        renderType: Text.NativeRendering
+                                        color: root.text3Col
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                    }
+                                }
+
+                                RowLayout {
+                                    Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                                    spacing: 6
+
+                                    Rectangle {
+                                        id: fleetSlotPill
+                                        objectName: "fleetSlotPill"
+                                        visible: fleetSyncSwitch.checked
+                                        Layout.preferredWidth: 36
+                                        Layout.preferredHeight: 18
+                                        radius: 0
+                                        color: fleetSlotMouse.containsMouse ? root.hoverCol : root.fieldCol
+                                        border.width: 1
+                                        border.color: fleetSlotMouse.containsMouse ? root.accentCol : root.controlBorderCol
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: root.selectedFleetSlot === "auto" ? qsTr("Auto") : ("#" + root.selectedFleetSlot)
+                                            font.family: root.monoFontFamily
+                                            font.pixelSize: 10
+                                            font.weight: Font.DemiBold
+                                            renderType: Text.NativeRendering
+                                            color: root.accentTextCol
+                                        }
+
+                                        MouseArea {
+                                            id: fleetSlotMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            ToolTip.visible: containsMouse
+                                            ToolTip.delay: 350
+                                            ToolTip.text: qsTr("Device Slot") + "\tAuto / #1-#4"
+                                            onClicked: root.cycleFleetSlot()
+                                        }
+                                    }
+
+                                    OmarchySwitch {
+                                        id: fleetSyncSwitch
+                                        objectName: "fleetSyncSwitch"
+                                        checked: false
                                     }
                                 }
                             }

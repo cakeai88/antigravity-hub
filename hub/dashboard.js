@@ -2273,7 +2273,34 @@
             if (bgUsage) bgUsage.checked = Boolean(cfg.background_usage_polling);
             const autoRefSel = document.getElementById('cfg-auto-refresh-sec');
             if (autoRefSel && cfg.quota_stale_refresh_sec !== undefined) autoRefSel.value = String(cfg.quota_stale_refresh_sec);
+            const fleetCb = document.getElementById('cfg-fleet-sync');
+            if (fleetCb) fleetCb.checked = Boolean(cfg.fleet_sync_enabled);
+            const fleetSlotBtn = document.getElementById('cfg-fleet-slot-btn');
+            if (fleetSlotBtn) {
+                const slotVal = String(cfg.fleet_node_slot || 'auto').toLowerCase();
+                fleetSlotBtn.setAttribute('data-slot', slotVal);
+                fleetSlotBtn.textContent = (slotVal === 'auto') ? 'Auto' : ('#' + slotVal);
+            }
+            updateFleetSlotVisibility();
         }).catch(() => {});
+    }
+
+    function updateFleetSlotVisibility() {
+        const fleetCb = document.getElementById('cfg-fleet-sync');
+        const fleetSlotBtn = document.getElementById('cfg-fleet-slot-btn');
+        if (fleetSlotBtn && fleetCb) {
+            fleetSlotBtn.hidden = !fleetCb.checked;
+        }
+    }
+
+    function cycleFleetSlot() {
+        const btn = document.getElementById('cfg-fleet-slot-btn');
+        if (!btn) return;
+        const order = ['auto', '1', '2', '3', '4'];
+        const cur = String(btn.getAttribute('data-slot') || 'auto').toLowerCase();
+        const next = order[(order.indexOf(cur) + 1) % order.length];
+        btn.setAttribute('data-slot', next);
+        btn.textContent = (next === 'auto') ? 'Auto' : ('#' + next);
     }
 
     async function saveSettings() {
@@ -2293,6 +2320,9 @@
         const warmupModel = document.getElementById('cfg-warmup-model') ? document.getElementById('cfg-warmup-model').value : 'dual';
         const warmupStagger = parseInt(document.getElementById('cfg-warmup-stagger') ? document.getElementById('cfg-warmup-stagger').value : '60', 10);
         const bgUsage = document.getElementById('cfg-background-usage') ? document.getElementById('cfg-background-usage').checked : false;
+        const fleetSyncEnabled = document.getElementById('cfg-fleet-sync') ? document.getElementById('cfg-fleet-sync').checked : false;
+        const fleetSlotEl = document.getElementById('cfg-fleet-slot-btn');
+        const fleetNodeSlot = fleetSlotEl ? String(fleetSlotEl.getAttribute('data-slot') || 'auto') : 'auto';
         const autoRefEl = document.getElementById('cfg-auto-refresh-sec');
         const autoRefreshSecVal = autoRefEl ? parseInt(autoRefEl.value, 10) : 7200;
         const refreshVal = parseInt(document.getElementById('cfg-refresh-sec') ? document.getElementById('cfg-refresh-sec').value : String(state.refreshSec), 10);
@@ -2326,6 +2356,8 @@
                     warmup_model: warmupModel,
                     warmup_stagger_sec: warmupStagger,
                     background_usage_polling: bgUsage,
+                    fleet_sync_enabled: fleetSyncEnabled,
+                    fleet_node_slot: fleetNodeSlot,
                     account_mask: state.isMasked,
                     theme_mode: themeVal,
                     language: langVal,
@@ -2784,6 +2816,8 @@
     window.toggleSettingsModal = toggleSettingsModal;
     window.switchSettingsTab = switchSettingsTab;
     window.saveSettings = saveSettings;
+    window.updateFleetSlotVisibility = updateFleetSlotVisibility;
+    window.cycleFleetSlot = cycleFleetSlot;
     window.openImportModal = openImportModal;
     window.closeImportModal = closeImportModal;
     window.switchImportTab = switchImportTab;

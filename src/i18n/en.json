@@ -472,5 +472,10 @@
   "ROTATION & QUOTA": "ROTATION & QUOTA",
   "AUTOMATION & DISPLAY": "AUTOMATION & DISPLAY",
   "APPEARANCE": "APPEARANCE",
-  "Staggered 1-token warmup for idle PRO accounts": "Staggered 1-token warmup for idle PRO accounts"
+  "Staggered 1-token warmup for idle PRO accounts": "Staggered 1-token warmup for idle PRO accounts",
+  "Host": "Host",
+  "Multi-Device Sync": "Multi-Device Sync",
+  "Prevent same-account rotation across devices on LAN/VLAN": "Prevent same-account rotation across devices on LAN/VLAN",
+  "Auto": "Auto",
+  "Device Slot": "Device Slot"
 }

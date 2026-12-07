@@ -136,6 +136,7 @@ AccountModel::AccountModel(QObject *parent)
     m_hubDataDirPath = baseDir + QStringLiteral("/data");
     m_hubAccountsPath = m_hubDataDirPath + QStringLiteral("/accounts_hub.json");
     m_manualLockPath = baseDir + QStringLiteral("/manual_override_lock.json");
+    m_fleetStatePath = m_hubDataDirPath + QStringLiteral("/fleet_sync_state.json");
 
     // 容灾检查: 若 data/accounts_hub.json 不存在但根目录下存在，优先兜底
     if (!QFile::exists(m_hubAccountsPath) && QFile::exists(baseDir + QStringLiteral("/accounts_hub.json"))) {
@@ -150,6 +151,7 @@ AccountModel::AccountModel(QObject *parent)
     connect(m_secondTimer, &QTimer::timeout, this, &AccountModel::onSecondTick);
     m_secondTimer->start(1000);
 
+    loadFleetState();
     loadFromDisk();
     loadManualLockState();
     initWatcher();
@@ -174,6 +176,9 @@ void AccountModel::initWatcher() {
     if (QFile::exists(m_manualLockPath)) {
         m_watcher->addPath(m_manualLockPath);
     }
+    if (QFile::exists(m_fleetStatePath)) {
+        m_watcher->addPath(m_fleetStatePath);
+    }
 }
 
 void AccountModel::onFileSystemChanged(const QString &path) {
@@ -184,6 +189,9 @@ void AccountModel::onFileSystemChanged(const QString &path) {
         }
         if (QFile::exists(m_manualLockPath) && !m_watcher->files().contains(m_manualLockPath)) {
             m_watcher->addPath(m_manualLockPath);
+        }
+        if (QFile::exists(m_fleetStatePath) && !m_watcher->files().contains(m_fleetStatePath)) {
+            m_watcher->addPath(m_fleetStatePath);
         }
         if (QFileInfo::exists(m_hubDataDirPath) && !m_watcher->directories().contains(m_hubDataDirPath)) {
             m_watcher->addPath(m_hubDataDirPath);
@@ -196,15 +204,71 @@ void AccountModel::onFileSystemChanged(const QString &path) {
 }
 
 void AccountModel::onDebounceTimeout() {
+    loadFleetState();
     loadFromDisk();
     loadManualLockState();
     emit dataRefreshed();
 }
 
 void AccountModel::reload() {
+    loadFleetState();
     loadFromDisk();
     loadManualLockState();
     emit dataRefreshed();
+}
+
+void AccountModel::loadFleetState() {
+    QString newSelf;
+    QHash<QString, QStringList> newMap;
+    QFile f(m_fleetStatePath);
+    if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        QJsonParseError err;
+        const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &err);
+        f.close();
+        if (err.error == QJsonParseError::NoError && doc.isObject()) {
+            const QJsonObject obj = doc.object();
+            const bool enabled = obj.contains(QStringLiteral("enabled"))
+                                     ? obj.value(QStringLiteral("enabled")).toBool(true)
+                                     : true;
+            if (enabled) {
+                newSelf = obj.value(QStringLiteral("self_node")).toString().trimmed();
+                const QJsonObject emObj = obj.value(QStringLiteral("email_nodes")).toObject();
+                for (auto it = emObj.constBegin(); it != emObj.constEnd(); ++it) {
+                    QStringList nodes;
+                    const QJsonArray arr = it.value().toArray();
+                    for (const auto &v : arr) {
+                        const QString b = v.toString().trimmed();
+                        if (!b.isEmpty() && !nodes.contains(b)) {
+                            nodes.append(b);
+                        }
+                    }
+                    if (!nodes.isEmpty()) {
+                        newMap.insert(it.key().trimmed().toLower(), nodes);
+                    }
+                }
+            }
+        }
+    }
+
+    const bool selfChanged = (m_selfFleetNode != newSelf);
+    const bool mapChanged = (m_fleetEmailNodes != newMap);
+    m_selfFleetNode = newSelf;
+    m_fleetEmailNodes = newMap;
+
+    if (mapChanged && !m_accounts.isEmpty()) {
+        for (int i = 0; i < m_accounts.size(); ++i) {
+            const QString emKey = m_accounts[i].email.trimmed().toLower();
+            const QStringList nextNodes = m_fleetEmailNodes.value(emKey);
+            if (m_accounts[i].fleetNodes != nextNodes) {
+                m_accounts[i].fleetNodes = nextNodes;
+                const QModelIndex idx = index(i);
+                emit dataChanged(idx, idx, {FleetNodesRole});
+            }
+        }
+    }
+    if (selfChanged || mapChanged) {
+        emit fleetStateChanged();
+    }
 }
 
 void AccountModel::loadFromDisk() {
@@ -618,8 +682,10 @@ void AccountModel::loadFromDisk() {
     }
 
     // 严格全脱敏打码: 统一显示为 6 位星号 ******，绝不泄露任何前缀/后缀/域名字符
+    // 同时注入局域网多机防撞号宿主机角标 (仅多机在线时非空)
     for (auto &itItem : newItems) {
         itItem.maskedDisplayName = itItem.username.isEmpty() ? QString() : QStringLiteral("******");
+        itItem.fleetNodes = m_fleetEmailNodes.value(itItem.email.trimmed().toLower());
     }
 
     beginResetModel();
@@ -989,6 +1055,8 @@ QVariant AccountModel::data(const QModelIndex &index, int role) const {
         return item.aicodeScopeMissing;
     case LastSyncAgeStrRole:
         return formatSyncAge(item.lastRefreshedTs, QDateTime::currentSecsSinceEpoch());
+    case FleetNodesRole:
+        return item.fleetNodes;
     case IdRole:
         return item.id;
     default:
@@ -1054,6 +1122,7 @@ QHash<int, QByteArray> AccountModel::roleNames() const {
     roles[WeeklyEstimatedRole] = "weeklyEstimated";
     roles[AicodeScopeMissingRole] = "aicodeScopeMissing";
     roles[LastSyncAgeStrRole] = "lastSyncAgeStr";
+    roles[FleetNodesRole] = "fleetNodes";
     roles[IdRole] = "id";
     return roles;
 }

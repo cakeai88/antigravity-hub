@@ -1296,6 +1296,53 @@ tbody tr.acc-row > td.col-actions {
     text-decoration: none;
 }
 
+/* Multi-Device Sync top-right corner host badges (12x11, only shown when >=2 devices online) */
+.fleet-badges {
+    position: absolute;
+    top: 2px;
+    right: 3px;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    pointer-events: auto;
+    z-index: 1;
+}
+
+.fleet-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 12px;
+    height: 11px;
+    font-family: var(--ag-font-mono);
+    font-size: 8px;
+    font-weight: 700;
+    line-height: 1;
+    background: #1B2B25;
+    color: #E1EFE8;
+    border: 1px solid #7C9C8E;
+    user-select: none;
+}
+
+.fleet-badge.is-self {
+    background: #225442;
+    color: #EDF8F3;
+    border-color: #63C29D;
+}
+
+[data-theme="light"] .fleet-badge {
+    background: #EBE8DF;
+    color: #242E2A;
+    border-color: #7C8680;
+}
+
+[data-theme="light"] .fleet-badge.is-self {
+    background: #1B5E4A;
+    color: #FFFFFF;
+    border-color: #1B5E4A;
+}
+
 .row-quick-actions {
     position: absolute;
     right: 2px;
@@ -2108,7 +2155,33 @@ kbd,
 }
 
 /* Sharp Omarchy 32x18 Mineral Toggle Switch (zero native macOS blue checkboxes) */
-.cfg-row > input[type="checkbox"] {
+.cfg-fleet-ctrl {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.cfg-slot-pill {
+    height: 18px;
+    min-width: 34px;
+    padding: 0 6px;
+    font-family: var(--ag-font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--ag-accent-text, var(--ag-text-1));
+    background: var(--ag-bg-canvas);
+    border: 1px solid var(--ag-border-control);
+    cursor: pointer;
+    line-height: 1;
+}
+
+.cfg-slot-pill:hover {
+    border-color: var(--ag-accent-active);
+}
+
+.cfg-row > input[type="checkbox"],
+.cfg-fleet-ctrl > input[type="checkbox"] {
     position: relative;
     appearance: none;
     -webkit-appearance: none;
@@ -2122,7 +2195,8 @@ kbd,
     transition: background-color 120ms ease, border-color 120ms ease;
 }
 
-.cfg-row > input[type="checkbox"]::after {
+.cfg-row > input[type="checkbox"]::after,
+.cfg-fleet-ctrl > input[type="checkbox"]::after {
     content: "";
     position: absolute;
     top: 2px;
@@ -2133,12 +2207,14 @@ kbd,
     transition: transform 120ms ease, background-color 120ms ease;
 }
 
-.cfg-row > input[type="checkbox"]:checked {
+.cfg-row > input[type="checkbox"]:checked,
+.cfg-fleet-ctrl > input[type="checkbox"]:checked {
     background: var(--ag-accent-active);
     border-color: var(--ag-accent-active);
 }
 
-.cfg-row > input[type="checkbox"]:checked::after {
+.cfg-row > input[type="checkbox"]:checked::after,
+.cfg-fleet-ctrl > input[type="checkbox"]:checked::after {
     transform: translateX(14px);
     background: var(--ag-btn-inuse-fg);
 }

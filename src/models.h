@@ -71,6 +71,7 @@ struct AccountItem {
     bool quotaOptimistic = false;
     bool weeklyEstimated = false;
     bool aicodeScopeMissing = false;
+    QStringList fleetNodes;     // Multi-Device Sync (LAN/VLAN): online node badges (e.g. ["1"], ["2"])
 };
 
 class AccountModel : public QAbstractListModel {
@@ -89,6 +90,7 @@ class AccountModel : public QAbstractListModel {
     Q_PROPERTY(int claudeReadyCount READ claudeReadyCount NOTIFY countChanged)
     Q_PROPERTY(qint64 lastPoolSyncTs READ lastPoolSyncTs NOTIFY lastPoolSyncTsChanged)
     Q_PROPERTY(bool isMasked READ isMasked WRITE setIsMasked NOTIFY isMaskedChanged)
+    Q_PROPERTY(QString selfFleetNode READ selfFleetNode NOTIFY fleetStateChanged)
 
 public:
     enum AccountRoles {
@@ -148,6 +150,7 @@ public:
         WeeklyEstimatedRole,
         AicodeScopeMissingRole,
         LastSyncAgeStrRole,
+        FleetNodesRole,
         IdRole
     };
     Q_ENUM(AccountRoles)
@@ -174,6 +177,7 @@ public:
     bool activeIsUltra() const;
     bool isMasked() const { return m_isMasked; }
     Q_INVOKABLE void setIsMasked(bool masked);
+    QString selfFleetNode() const { return m_selfFleetNode; }
 
     // QML / Test methods
     Q_INVOKABLE void reload();
@@ -198,6 +202,7 @@ signals:
     void isMaskedChanged(bool masked);
     void countChanged();
     void lastPoolSyncTsChanged();
+    void fleetStateChanged();
     void dataRefreshed();
 
 private slots:
@@ -209,6 +214,7 @@ private:
     void initWatcher();
     void loadFromDisk();
     void loadManualLockState();
+    void loadFleetState();
     void updateCountdownStrings();
 
     QList<AccountItem> m_accounts;
@@ -220,6 +226,9 @@ private:
     QString m_hubAccountsPath;
     QString m_hubDataDirPath;
     QString m_manualLockPath;
+    QString m_fleetStatePath;
+    QString m_selfFleetNode;
+    QHash<QString, QStringList> m_fleetEmailNodes;
 
     QFileSystemWatcher *m_watcher = nullptr;
     QTimer *m_debounceTimer = nullptr;

@@ -85,6 +85,13 @@ def main():
     print(banner)
     logger.info(f"📁 数据存储基准目录: {os.environ['ANTIGRAVITY_HUB_DIR']}")
 
+    # 0.5 按设置状态初始化局域网/虚拟局域网多机防撞号信标（默认关闭，零端口零发包）
+    try:
+        from hub.server import sync_fleet_runtime_from_settings
+        sync_fleet_runtime_from_settings()
+    except Exception as _fg_err:
+        logger.debug(f"多机防撞号初始化跳过: {_fg_err}")
+
     # 1. 启动后台配额看门狗 (可选)
     if not args.no_rotator:
         def rotator_worker():

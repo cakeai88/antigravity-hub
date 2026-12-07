@@ -1662,17 +1662,19 @@ Item {
                                     }
                                 }
 
-                                // 用户名紧凑锚定，悬浮单行刷新浮层绝不挤压用户名文本
+                                // 用户名保持 100% 原始宽度绝不截断，多机角标独立锚定于单元格右上角
                                 Row {
                                     id: accountNameRow
+                                    objectName: "accountNameRow"
                                     z: 2
                                     anchors.left: dragHandle.right
                                     anchors.leftMargin: 2
                                     anchors.right: parent.right
                                     anchors.rightMargin: 2
-                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.top: parent.top
+                                    anchors.bottom: parent.bottom
                                     spacing: 2
-                                    clip: true
+                                    clip: false
 
                                     Text {
                                         id: accountNameText
@@ -1712,6 +1714,10 @@ Item {
                                                           (String(model.tier || "").toUpperCase() === "FREE" ? "FREE" : "PRO");
                                             var tip = baseName + "\t" + tierTag + "\n" +
                                                       qsTr("Synced") + "\t" + accountListView.formatSyncShort(model.lastRefreshedTs || 0);
+                                            var fnodes = model.fleetNodes || [];
+                                            if (fnodes.length > 0) {
+                                                tip += "\n" + qsTr("Host") + "\t#" + fnodes.join(" · #");
+                                            }
                                             if (model.aicodeScopeMissing && model.weeklyEstimated) {
                                                 tip += "\n!" + qsTr("Re-login via + Add for cloud W");
                                             }
@@ -1751,6 +1757,51 @@ Item {
                                                 if (backend && typeof backend.openRegionChange === "function") {
                                                     backend.openRegionChange(model.email, model.regionChangeUrl || "");
                                                 }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 多机防撞号右上角角标 (12x11, 仅开启且 >=2 台机器在线时显示，零截断零边框裁切)
+                                Row {
+                                    id: fleetBadgesRow
+                                    objectName: "fleetBadgesRow"
+                                    z: 3
+                                    readonly property var nodesList: model.fleetNodes || []
+                                    visible: nodesList.length > 0
+                                    anchors.top: parent.top
+                                    anchors.topMargin: 2
+                                    anchors.right: parent.right
+                                    anchors.rightMargin: 3
+                                    spacing: 2
+
+                                    Repeater {
+                                        model: fleetBadgesRow.nodesList
+                                        delegate: Rectangle {
+                                            readonly property bool isSelfNode: Boolean(accountModel && accountModel.selfFleetNode && String(modelData) === String(accountModel.selfFleetNode))
+                                            readonly property bool isLightTheme: Boolean(theme && theme.mode === "light")
+                                            objectName: "fleetNodeBadge_" + String(modelData)
+                                            width: 12
+                                            height: 11
+                                            radius: 0
+                                            color: isSelfNode ?
+                                                   (isLightTheme ? "#1B5E4A" : "#225442") :
+                                                   (isLightTheme ? "#EBE8DF" : "#1B2B25")
+                                            border.width: 1
+                                            border.color: isSelfNode ?
+                                                          (isLightTheme ? "#1B5E4A" : "#63C29D") :
+                                                          (isLightTheme ? "#7C8680" : "#7C9C8E")
+
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: String(modelData)
+                                                font.family: theme.monoFont
+                                                font.pixelSize: 8
+                                                font.weight: Font.Bold
+                                                renderType: Text.NativeRendering
+                                                color: parent.isSelfNode ?
+                                                       (parent.isLightTheme ? "#FFFFFF" : "#EDF8F3") :
+                                                       (parent.isLightTheme ? "#242E2A" : "#E1EFE8")
                                             }
                                         }
                                     }

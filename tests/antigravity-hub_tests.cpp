@@ -104,6 +104,9 @@ private slots:
     // v5.5.10 Settings Dialog Omarchy UI Polish, Clean Theme Labels & Default "system" Zero-No-Op Toggle Invariants
     void v5510SettingsUiPolishAndSystemThemeCycleInvariants();
 
+    // v5.6.0 Zero-Config Multi-Device Sync Settings Switch, Slot Pill & Quiet Top-Right Corner Badges Invariants
+    void v560MultiDeviceSyncUiAndBadgesInvariants();
+
     void cleanupTestCase();
 };
 
@@ -3488,6 +3491,149 @@ void AntigravityHubTests::v5510SettingsUiPolishAndSystemThemeCycleInvariants() {
 
     if (prevHubDir.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_DIR");
     else qputenv("ANTIGRAVITY_HUB_DIR", prevHubDir.toLocal8Bit());
+}
+
+void AntigravityHubTests::v560MultiDeviceSyncUiAndBadgesInvariants() {
+    const QString prevHubDir = qEnvironmentVariable("ANTIGRAVITY_HUB_DIR");
+    const QString prevBaseUrl = qEnvironmentVariable("ANTIGRAVITY_HUB_BASE_URL");
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    QDir(tempDir.path()).mkpath("data");
+
+    const qint64 nowTs = QDateTime::currentSecsSinceEpoch();
+    const QString h5Iso = QDateTime::fromSecsSinceEpoch(nowTs + 2 * 3600, QTimeZone::utc()).toString(Qt::ISODate);
+    const QString wIso = QDateTime::fromSecsSinceEpoch(nowTs + 5 * 86400, QTimeZone::utc()).toString(Qt::ISODate);
+    {
+        QFile f(tempDir.filePath("data/accounts_hub.json"));
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        const QByteArray payload = QStringLiteral(
+            "{\"active_email\":\"acc3@example.com\","
+            "\"account_order\":[\"acc1@example.com\",\"acc2@example.com\",\"acc3@example.com\",\"acc4@example.com\",\"idle5@example.com\"],"
+            "\"accounts\":{"
+            "\"acc1@example.com\":{\"id\":\"1\",\"email\":\"acc1@example.com\",\"name\":\"acc1\",\"tier\":\"PRO\",\"is_ultra\":true,\"has_5h\":true,\"has_neon\":true,\"last_refreshed_ts\":%1,\"gemini\":{\"quota_5h\":0.9,\"quota_weekly\":0.9,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"},\"claude\":{\"quota_5h\":1.0,\"quota_weekly\":1.0,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"}},"
+            "\"acc2@example.com\":{\"id\":\"2\",\"email\":\"acc2@example.com\",\"name\":\"acc2\",\"tier\":\"PRO\",\"is_ultra\":true,\"has_5h\":true,\"has_neon\":true,\"last_refreshed_ts\":%1,\"gemini\":{\"quota_5h\":0.8,\"quota_weekly\":0.8,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"},\"claude\":{\"quota_5h\":1.0,\"quota_weekly\":1.0,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"}},"
+            "\"acc3@example.com\":{\"id\":\"3\",\"email\":\"acc3@example.com\",\"name\":\"acc3\",\"tier\":\"PRO\",\"is_ultra\":true,\"has_5h\":true,\"has_neon\":true,\"last_refreshed_ts\":%1,\"gemini\":{\"quota_5h\":0.7,\"quota_weekly\":0.7,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"},\"claude\":{\"quota_5h\":1.0,\"quota_weekly\":1.0,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"}},"
+            "\"acc4@example.com\":{\"id\":\"4\",\"email\":\"acc4@example.com\",\"name\":\"acc4\",\"tier\":\"PRO\",\"is_ultra\":false,\"has_5h\":true,\"has_neon\":true,\"last_refreshed_ts\":%1,\"gemini\":{\"quota_5h\":1.0,\"quota_weekly\":1.0,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"},\"claude\":{\"quota_5h\":1.0,\"quota_weekly\":1.0,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"}},"
+            "\"idle5@example.com\":{\"id\":\"5\",\"email\":\"idle5@example.com\",\"name\":\"idle5\",\"tier\":\"PRO\",\"is_ultra\":false,\"has_5h\":true,\"has_neon\":true,\"last_refreshed_ts\":%1,\"gemini\":{\"quota_5h\":1.0,\"quota_weekly\":1.0,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"},\"claude\":{\"quota_5h\":1.0,\"quota_weekly\":1.0,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"}}"
+            "}}"
+        ).arg(nowTs).arg(h5Iso, wIso).toUtf8();
+        f.write(payload);
+        f.close();
+    }
+    qputenv("ANTIGRAVITY_HUB_DIR", tempDir.path().toLocal8Bit());
+    qputenv("ANTIGRAVITY_HUB_BASE_URL", "http://127.0.0.1:1");
+
+    QQmlEngine engine;
+    engine.addImageProvider(QStringLiteral("icons"), new IconProvider());
+    Theme theme(tempDir.path());
+    Translator translator(tempDir.filePath("lang"), ":/i18n");
+    AccountModel accountModel;
+    AccountFilterProxyModel proxyModel;
+    proxyModel.setSourceModel(&accountModel);
+    BackendController backend;
+
+    // 1. Default single-machine / disabled state: ZERO badges on homepage!
+    QVERIFY(accountModel.data(accountModel.index(2), AccountModel::FleetNodesRole).toStringList().isEmpty());
+
+    QQmlContext *ctx = engine.rootContext();
+    ctx->setContextProperty(QStringLiteral("theme"), &theme);
+    ctx->setContextProperty(QStringLiteral("translator"), &translator);
+    ctx->setContextProperty(QStringLiteral("backend"), &backend);
+    ctx->setContextProperty(QStringLiteral("backendController"), &backend);
+    ctx->setContextProperty(QStringLiteral("accountModel"), &accountModel);
+    ctx->setContextProperty(QStringLiteral("proxyModel"), &proxyModel);
+    ctx->setContextProperty(QStringLiteral("accountFilterProxyModel"), &proxyModel);
+    ctx->setContextProperty(QStringLiteral("cliStartupDialog"), QString());
+    ctx->setContextProperty(QStringLiteral("cliHeightLocked"), true);
+
+    QQmlComponent comp(&engine, QUrl(QStringLiteral("qrc:/Main.qml")));
+    QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+    QScopedPointer<QObject> rootObj(comp.create());
+    QVERIFY(rootObj != nullptr);
+    QQuickWindow *win = qobject_cast<QQuickWindow *>(rootObj.data());
+    QVERIFY(win != nullptr);
+    win->show();
+    QTest::qWait(60);
+
+    // 2. Verify SettingsDialog Multi-Device Sync defaults OFF, hides slot pill when OFF, cycles Auto/#1-#4 when ON
+    QObject *settingsDlg = rootObj->findChild<QObject *>(QStringLiteral("settingsDialog"));
+    QVERIFY(settingsDlg != nullptr);
+    QVERIFY(QMetaObject::invokeMethod(settingsDlg, "open"));
+    QCoreApplication::processEvents();
+
+    QObject *fleetSw = settingsDlg->findChild<QObject *>(QStringLiteral("fleetSyncSwitch"));
+    QObject *slotPill = settingsDlg->findChild<QObject *>(QStringLiteral("fleetSlotPill"));
+    QVERIFY(fleetSw && slotPill);
+    QCOMPARE(fleetSw->property("checked").toBool(), false);
+    QCOMPARE(slotPill->property("visible").toBool(), false);
+
+    fleetSw->setProperty("checked", true);
+    QCoreApplication::processEvents();
+    QCOMPARE(slotPill->property("visible").toBool(), true);
+    QCOMPARE(settingsDlg->property("selectedFleetSlot").toString(), QStringLiteral("auto"));
+    QVERIFY(QMetaObject::invokeMethod(settingsDlg, "cycleFleetSlot"));
+    QCOMPARE(settingsDlg->property("selectedFleetSlot").toString(), QStringLiteral("1"));
+    QVERIFY(QMetaObject::invokeMethod(settingsDlg, "cycleFleetSlot"));
+    QCOMPARE(settingsDlg->property("selectedFleetSlot").toString(), QStringLiteral("2"));
+    QVERIFY(QMetaObject::invokeMethod(settingsDlg, "cycleFleetSlot"));
+    QCOMPARE(settingsDlg->property("selectedFleetSlot").toString(), QStringLiteral("3"));
+
+    QSignalSpy savedSpy(settingsDlg, SIGNAL(settingsSaved(QVariant)));
+    QVERIFY(QMetaObject::invokeMethod(settingsDlg, "saveAndApply"));
+    QCoreApplication::processEvents();
+    QCOMPARE(savedSpy.count(), 1);
+    const QVariantMap savedPayload = savedSpy.takeFirst().at(0).toMap();
+    QCOMPARE(savedPayload.value(QStringLiteral("fleet_sync_enabled")).toBool(), true);
+    QCOMPARE(savedPayload.value(QStringLiteral("fleet_node_slot")).toString(), QStringLiteral("3"));
+
+    // 3. Multi-machine snapshot loaded: verify 12x11 top-right corner badges render with ZERO clipping & 544px lock
+    {
+        QFile fs(tempDir.filePath("data/fleet_sync_state.json"));
+        QVERIFY(fs.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        fs.write("{\"enabled\":true,\"self_node\":\"3\",\"email_nodes\":{\"acc1@example.com\":[\"1\"],\"acc2@example.com\":[\"2\"],\"acc3@example.com\":[\"3\"],\"acc4@example.com\":[\"4\"]}}");
+        fs.close();
+    }
+    accountModel.reload();
+    QTest::qWait(80);
+    QCOMPARE(accountModel.selfFleetNode(), QStringLiteral("3"));
+    QCOMPARE(win->width(), 544);
+
+    int found1 = 0, found2 = 0, found3 = 0, found4 = 0;
+    std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+        if (!item) return;
+        const QString n = item->objectName();
+        auto checkBadge = [&](const char *expected, int &counter) {
+            if (n == QLatin1String(expected) && item->isVisible()) {
+                QCOMPARE(qRound(item->width()), 12);
+                QCOMPARE(qRound(item->height()), 11);
+                QQuickItem *rowParent = item->parentItem();
+                QQuickItem *cellItem = rowParent ? rowParent->parentItem() : nullptr;
+                QVERIFY(rowParent && cellItem);
+                const QPointF relPos = item->mapToItem(cellItem, QPointF(0, 0));
+                QVERIFY2(relPos.y() >= 1.5, qPrintable(QStringLiteral("Badge top border clipped! relY=%1").arg(relPos.y())));
+                QVERIFY2(relPos.y() + item->height() <= cellItem->height() - 1.5,
+                         qPrintable(QStringLiteral("Badge bottom border clipped! relY=%1").arg(relPos.y())));
+                QVERIFY2(relPos.x() >= 0.0 && relPos.x() + item->width() <= cellItem->width(),
+                         "Badge horizontal out-of-bounds");
+                counter++;
+            }
+        };
+        checkBadge("fleetNodeBadge_1", found1);
+        checkBadge("fleetNodeBadge_2", found2);
+        checkBadge("fleetNodeBadge_3", found3);
+        checkBadge("fleetNodeBadge_4", found4);
+        for (QQuickItem *ch : item->childItems()) walk(ch);
+    };
+    walk(win->contentItem());
+    QCOMPARE(found1, 1);
+    QCOMPARE(found2, 1);
+    QCOMPARE(found3, 1);
+    QCOMPARE(found4, 1);
+
+    if (prevHubDir.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_DIR");
+    else qputenv("ANTIGRAVITY_HUB_DIR", prevHubDir.toLocal8Bit());
+    if (prevBaseUrl.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_BASE_URL");
+    else qputenv("ANTIGRAVITY_HUB_BASE_URL", prevBaseUrl.toLocal8Bit());
 }
 
 void AntigravityHubTests::cleanupTestCase() {

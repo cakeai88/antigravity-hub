@@ -466,5 +466,10 @@
   "ROTATION & QUOTA": "轮换与配额",
   "AUTOMATION & DISPLAY": "运行偏好",
   "APPEARANCE": "外观与语言",
-  "Staggered 1-token warmup for idle PRO accounts": "空闲 PRO 账号错峰 1-token 预热，锁定 5H 倒计时"
+  "Staggered 1-token warmup for idle PRO accounts": "空闲 PRO 账号错峰 1-token 预热，锁定 5H 倒计时",
+  "Host": "主机",
+  "Multi-Device Sync": "局域网多机防撞号",
+  "Prevent same-account rotation across devices on LAN/VLAN": "局域网/虚拟局域网内防同号冲突，多机在线显示角标",
+  "Auto": "自动",
+  "Device Slot": "本机编号"
 }
