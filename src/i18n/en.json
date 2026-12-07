@@ -165,9 +165,9 @@
   "Mask Account Identifiers": "Mask Account Identifiers",
   "Mask account usernames as ****** in table view": "Mask account usernames as ****** in table view",
   "Enable account privacy masking by default": "Enable account privacy masking by default",
-  "Theme": "Theme",
-  "Dark Mode": "Dark Mode",
-  "Light Mode (White Theme)": "Light Mode (White Theme)",
+  "Dark": "Dark",
+  "Light": "Light",
+  "Dark Mode": "Dark",
   "Follow System": "Follow System",
   "Table Density": "Table Density",
   "Compact (32px)": "Compact (32px)",
@@ -468,5 +468,9 @@
   "Switch to FREE": "Switch to FREE",
   "Switch to PRO": "Switch to PRO",
   "Region Restricted": "Region Restricted",
-  "Click Unlock to open Google region form": "Click Unlock to open Google region form"
+  "Click Unlock to open Google region form": "Click Unlock to open Google region form",
+  "ROTATION & QUOTA": "ROTATION & QUOTA",
+  "AUTOMATION & DISPLAY": "AUTOMATION & DISPLAY",
+  "APPEARANCE": "APPEARANCE",
+  "Staggered 1-token warmup for idle PRO accounts": "Staggered 1-token warmup for idle PRO accounts"
 }

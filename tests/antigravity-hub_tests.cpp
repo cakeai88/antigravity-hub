@@ -101,6 +101,9 @@ private slots:
     // v5.5.9 Mainstream :focus-visible Row Focus, Enhanced In-Use Frame & Visual-First Theme Toggle Invariants
     void v559FocusVisibleAndThemeToggleInvariants();
 
+    // v5.5.10 Settings Dialog Omarchy UI Polish, Clean Theme Labels & Default "system" Zero-No-Op Toggle Invariants
+    void v5510SettingsUiPolishAndSystemThemeCycleInvariants();
+
     void cleanupTestCase();
 };
 
@@ -3339,23 +3342,149 @@ void AntigravityHubTests::v559FocusVisibleAndThemeToggleInvariants() {
     QVERIFY2(themeCapsule != nullptr, "themeCapsule must exist");
     // System detectedMode is dark in tempDir (no Omarchy light file)
     QCOMPARE(theme.detectedMode(), QStringLiteral("dark"));
-    // Start explicit "dark" (visually dark) -> click 1 MUST flip immediately to "light"
+    // Start at REAL default "system" (visually dark) -> click 1 MUST flip immediately to "light" (never no-op to "auto"!)
+    backend.setThemeMode(QStringLiteral("system"));
+    theme.setThemeMode(QStringLiteral("system"));
+    QTest::qWait(20);
+    QCOMPARE(theme.mode(), QStringLiteral("dark"));
+    QVERIFY(QMetaObject::invokeMethod(themeCapsule, "cycleTheme"));
+    QCOMPARE(backend.themeMode(), QStringLiteral("light"));
+    theme.setThemeMode(QStringLiteral("light"));
+    QTest::qWait(20);
+    QCOMPARE(theme.mode(), QStringLiteral("light"));
+    // Click 2 from "light" when OS is dark -> flips immediately back to "system" (which renders dark!)
+    QVERIFY(QMetaObject::invokeMethod(themeCapsule, "cycleTheme"));
+    QCOMPARE(backend.themeMode(), QStringLiteral("system"));
+    theme.setThemeMode(QStringLiteral("system"));
+    QTest::qWait(20);
+    QCOMPARE(theme.mode(), QStringLiteral("dark"));
+    // Explicit "dark" (visually dark) -> click 1 MUST also flip immediately to "light"
     backend.setThemeMode(QStringLiteral("dark"));
     theme.setThemeMode(QStringLiteral("dark"));
     QTest::qWait(20);
     QVERIFY(QMetaObject::invokeMethod(themeCapsule, "cycleTheme"));
     QCOMPARE(backend.themeMode(), QStringLiteral("light"));
-    theme.setThemeMode(QStringLiteral("light"));
-    QTest::qWait(20);
-    // Click 2 from "light" when OS is dark -> flips immediately back to "auto" (which renders dark!)
+
+    if (prevHubDir.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_DIR");
+    else qputenv("ANTIGRAVITY_HUB_DIR", prevHubDir.toLocal8Bit());
+}
+
+void AntigravityHubTests::v5510SettingsUiPolishAndSystemThemeCycleInvariants() {
+    const QString prevHubDir = qEnvironmentVariable("ANTIGRAVITY_HUB_DIR");
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    QDir(tempDir.path()).mkpath("data");
+    QDir(tempDir.path()).mkpath("theme");
+
+    // 1. Verify zero redundant parenthetical theme annotations remain in QML or i18n
+    {
+        QFile settingsFile(QStringLiteral(":/SettingsDialog.qml"));
+        QVERIFY(settingsFile.open(QIODevice::ReadOnly | QIODevice::Text));
+        const QString settingsText = QString::fromUtf8(settingsFile.readAll());
+        settingsFile.close();
+        QVERIFY2(!settingsText.contains(QStringLiteral("White Theme")),
+                 "SettingsDialog.qml must not contain redundant White Theme parenthetical text");
+        QVERIFY2(!settingsText.contains(QStringLiteral("白色主题")),
+                 "SettingsDialog.qml must not contain redundant 白色主题 parenthetical text");
+        QVERIFY2(!settingsText.contains(QStringLiteral("\"monospace\"")),
+                 "SettingsDialog.qml must use theme.monoFont directly without raw monospace fallback");
+    }
+    {
+        QFile enFile(QStringLiteral(":/i18n/en.json"));
+        QFile zhFile(QStringLiteral(":/i18n/zh-CN.json"));
+        QVERIFY(enFile.open(QIODevice::ReadOnly) && zhFile.open(QIODevice::ReadOnly));
+        const QString enStr = QString::fromUtf8(enFile.readAll());
+        const QString zhStr = QString::fromUtf8(zhFile.readAll());
+        QVERIFY2(!enStr.contains(QStringLiteral("White Theme")), "en.json must not contain redundant White Theme");
+        QVERIFY2(!zhStr.contains(QStringLiteral("白色主题")), "zh-CN.json must not contain redundant 白色主题");
+        const QJsonObject enObj = QJsonDocument::fromJson(enStr.toUtf8()).object();
+        const QJsonObject zhObj = QJsonDocument::fromJson(zhStr.toUtf8()).object();
+        QCOMPARE(enObj.value(QStringLiteral("Light")).toString(), QStringLiteral("Light"));
+        QCOMPARE(enObj.value(QStringLiteral("Dark")).toString(), QStringLiteral("Dark"));
+        QCOMPARE(zhObj.value(QStringLiteral("Light")).toString(), QStringLiteral("亮色"));
+        QCOMPARE(zhObj.value(QStringLiteral("Dark")).toString(), QStringLiteral("暗色"));
+        QVERIFY(enObj.contains(QStringLiteral("ROTATION & QUOTA")));
+        QVERIFY(zhObj.contains(QStringLiteral("ROTATION & QUOTA")));
+        QVERIFY(enObj.contains(QStringLiteral("AUTOMATION & DISPLAY")));
+        QVERIFY(zhObj.contains(QStringLiteral("AUTOMATION & DISPLAY")));
+        QVERIFY(enObj.contains(QStringLiteral("APPEARANCE")));
+        QVERIFY(zhObj.contains(QStringLiteral("APPEARANCE")));
+    }
+
+    // 2. Simulate Light OS colors.toml to verify default "system" (visually light) flips immediately to "dark"
+    {
+        QFile colorsFile(tempDir.filePath("theme/colors.toml"));
+        QVERIFY(colorsFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        colorsFile.write("mode = \"light\"\nbackground = \"#f3f3f0\"\nforeground = \"#242c27\"\naccent = \"#1B4D3E\"\n");
+        colorsFile.close();
+    }
+    qputenv("ANTIGRAVITY_HUB_DIR", tempDir.path().toLocal8Bit());
+
+    QQmlEngine engine;
+    engine.addImageProvider(QStringLiteral("icons"), new IconProvider());
+    Theme theme(tempDir.path());
+    Translator translator(tempDir.filePath("lang"), ":/i18n");
+    AccountModel accountModel;
+    AccountFilterProxyModel proxyModel;
+    proxyModel.setSourceModel(&accountModel);
+    BackendController backend;
+
+    QQmlContext *ctx = engine.rootContext();
+    ctx->setContextProperty(QStringLiteral("theme"), &theme);
+    ctx->setContextProperty(QStringLiteral("translator"), &translator);
+    ctx->setContextProperty(QStringLiteral("backend"), &backend);
+    ctx->setContextProperty(QStringLiteral("backendController"), &backend);
+    ctx->setContextProperty(QStringLiteral("accountModel"), &accountModel);
+    ctx->setContextProperty(QStringLiteral("proxyModel"), &proxyModel);
+    ctx->setContextProperty(QStringLiteral("accountFilterProxyModel"), &proxyModel);
+    ctx->setContextProperty(QStringLiteral("cliStartupDialog"), QString());
+    ctx->setContextProperty(QStringLiteral("cliHeightLocked"), true);
+
+    QQmlComponent comp(&engine, QUrl(QStringLiteral("qrc:/Main.qml")));
+    QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+    QScopedPointer<QObject> rootObj(comp.create());
+    QVERIFY(rootObj != nullptr);
+    QQuickWindow *win = qobject_cast<QQuickWindow *>(rootObj.data());
+    QVERIFY(win != nullptr);
+    win->show();
+    QCoreApplication::processEvents();
+
+    // 2a. Verify default "system" on Light OS immediately flips Light -> Dark -> Light (zero no-op clicks!)
+    QObject *themeCapsule = rootObj->findChild<QObject *>(QStringLiteral("themeCapsule"));
+    QVERIFY(themeCapsule != nullptr);
+    QCOMPARE(theme.detectedMode(), QStringLiteral("light"));
+    QCOMPARE(backend.themeMode(), QStringLiteral("system"));
+    QCOMPARE(theme.mode(), QStringLiteral("light"));
     QVERIFY(QMetaObject::invokeMethod(themeCapsule, "cycleTheme"));
-    QCOMPARE(backend.themeMode(), QStringLiteral("auto"));
-    theme.setThemeMode(QStringLiteral("auto"));
-    QTest::qWait(20);
+    QCOMPARE(backend.themeMode(), QStringLiteral("dark"));
+    theme.setThemeMode(QStringLiteral("dark"));
     QCOMPARE(theme.mode(), QStringLiteral("dark"));
-    // Click 3 from "auto" (dark) -> flips immediately to "light" (never no-ops to "dark"!)
     QVERIFY(QMetaObject::invokeMethod(themeCapsule, "cycleTheme"));
-    QCOMPARE(backend.themeMode(), QStringLiteral("light"));
+    QCOMPARE(backend.themeMode(), QStringLiteral("system"));
+    theme.setThemeMode(QStringLiteral("system"));
+    QCOMPARE(theme.mode(), QStringLiteral("light"));
+    // Explicit "light" on Light OS also flips immediately to "dark"
+    backend.setThemeMode(QStringLiteral("light"));
+    theme.setThemeMode(QStringLiteral("light"));
+    QVERIFY(QMetaObject::invokeMethod(themeCapsule, "cycleTheme"));
+    QCOMPARE(backend.themeMode(), QStringLiteral("dark"));
+
+    // 2b. Verify SettingsDialog structured sections & upward-opening bottom combos (never collide with footer!)
+    QObject *settingsDlg = rootObj->findChild<QObject *>(QStringLiteral("settingsDialog"));
+    QVERIFY(settingsDlg != nullptr);
+    QVERIFY(QMetaObject::invokeMethod(settingsDlg, "open"));
+    QCoreApplication::processEvents();
+
+    QVERIFY(settingsDlg->findChild<QObject *>(QStringLiteral("sectionRotationEyebrow")) != nullptr);
+    QVERIFY(settingsDlg->findChild<QObject *>(QStringLiteral("sectionBehaviorEyebrow")) != nullptr);
+    QVERIFY(settingsDlg->findChild<QObject *>(QStringLiteral("sectionAppearanceEyebrow")) != nullptr);
+
+    QObject *themeModeCombo = settingsDlg->findChild<QObject *>(QStringLiteral("themeModeCombo"));
+    QObject *langCombo = settingsDlg->findChild<QObject *>(QStringLiteral("languageCombo"));
+    QVERIFY(themeModeCombo && langCombo);
+    QCOMPARE(themeModeCombo->property("openUpward").toBool(), true);
+    QCOMPARE(langCombo->property("openUpward").toBool(), true);
+    QCOMPARE(themeModeCombo->property("count").toInt(), 3);
 
     if (prevHubDir.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_DIR");
     else qputenv("ANTIGRAVITY_HUB_DIR", prevHubDir.toLocal8Bit());

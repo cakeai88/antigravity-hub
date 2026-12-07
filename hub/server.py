@@ -36,10 +36,10 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "5.5.9"
-__canonical_version_tag__ = "20261207-v5.5.9-FOCUS_VISIBLE_AND_THEME_FLIP"
-__last_updated__ = "2026-12-07 11:22:00"
-__canonical_doctrine__ = "Antigravity Hub v5.5.9: Zero-proxy multi-account manager, dual-window quota monitor, and auto-rotator for Linux and macOS"
+__version__ = "5.5.10"
+__canonical_version_tag__ = "20261207-v5.5.10-SETTINGS_UI_POLISH_AND_SYSTEM_THEME_FLIP"
+__last_updated__ = "2026-12-07 11:38:00"
+__canonical_doctrine__ = "Antigravity Hub v5.5.10: Zero-proxy multi-account manager, dual-window quota monitor, and auto-rotator for Linux and macOS"
 
 # 纳管并注册导入引擎兼容别名，彻底根除跨平台模块丢失隐患
 from hub import importer as import_accounts_hub
@@ -5135,98 +5135,113 @@ def render_dashboard_html() -> str:
                 <button type="button" class="modal-close" onclick="closeSettingsModal()">✕</button>
             </div>
             <div class="modal-body settings-body">
-                <div class="cfg-row">
-                    <label for="cfg-rot-mode">自动轮换模式</label>
-                    <select id="cfg-rot-mode" class="flt-select">
-                        <option value="gemini">全局轮转</option>
-                        <option value="ultra_only">仅 Ultra</option>
-                        <option value="pro_only">PRO 轮转</option>
-                        <option value="opus_55">Claude 轮转</option>
-                        <option value="free_only">FREE 轮转</option>
-                        <option value="off">关闭轮转</option>
-                    </select>
+                <div class="cfg-section">
+                    <div class="cfg-section-title" data-cfg-sec="rotation">轮换与配额</div>
+                    <div class="cfg-card">
+                        <div class="cfg-row">
+                            <label for="cfg-rot-mode">自动轮换模式</label>
+                            <select id="cfg-rot-mode" class="flt-select">
+                                <option value="gemini">全局轮转</option>
+                                <option value="ultra_only">仅 Ultra</option>
+                                <option value="pro_only">PRO 轮转</option>
+                                <option value="opus_55">Claude 轮转</option>
+                                <option value="free_only">FREE 轮转</option>
+                                <option value="off">关闭轮转</option>
+                            </select>
+                        </div>
+                        <div class="cfg-row">
+                            <label for="cfg-rot-strategy">选号策略</label>
+                            <select id="cfg-rot-strategy" class="flt-select">
+                                <option value="highest-quota">最高可用配额优先</option>
+                                <option value="round-robin">顺序轮询</option>
+                                <option value="least-used">最少使用优先</option>
+                                <option value="sticky">粘性保持当前</option>
+                            </select>
+                        </div>
+                        <div class="cfg-row">
+                            <label for="cfg-gemini-threshold">Gemini 切换阈值 (%)</label>
+                            <input type="number" id="cfg-gemini-threshold" class="form-input" min="0" max="50" step="1" value="0">
+                        </div>
+                        <div class="cfg-row">
+                            <label for="cfg-claude-threshold">Claude 切换阈值 (%)</label>
+                            <input type="number" id="cfg-claude-threshold" class="form-input" min="0" max="50" step="1" value="0">
+                        </div>
+                        <div class="cfg-row">
+                            <label for="cfg-auto-refresh-sec">自动保鲜刷新</label>
+                            <select id="cfg-auto-refresh-sec" class="flt-select">
+                                <option value="0">仅手动刷新</option>
+                                <option value="1800">每 30 分钟</option>
+                                <option value="3600">每 1 小时</option>
+                                <option value="7200" selected>每 2 小时 (推荐)</option>
+                                <option value="14400">每 4 小时</option>
+                            </select>
+                        </div>
+                    </div>
                 </div>
-                <div class="cfg-row">
-                    <label for="cfg-rot-strategy">选号策略</label>
-                    <select id="cfg-rot-strategy" class="flt-select">
-                        <option value="highest-quota">最高可用配额优先</option>
-                        <option value="round-robin">顺序轮询</option>
-                        <option value="least-used">最少使用优先</option>
-                        <option value="sticky">粘性保持当前</option>
-                    </select>
+                <div class="cfg-section">
+                    <div class="cfg-section-title" data-cfg-sec="behavior">运行偏好</div>
+                    <div class="cfg-card">
+                        <div class="cfg-row">
+                            <label for="cfg-hourly-warmup">自动随机预热</label>
+                            <input type="checkbox" id="cfg-hourly-warmup" checked>
+                        </div>
+                        <div class="cfg-row">
+                            <label for="cfg-warmup-model">预热目标</label>
+                            <select id="cfg-warmup-model" class="flt-select">
+                                <option value="dual">Gemini + Claude</option>
+                                <option value="gemini_only">仅 Gemini</option>
+                            </select>
+                        </div>
+                        <div class="cfg-row">
+                            <label for="cfg-warmup-stagger">错峰窗口 (秒)</label>
+                            <select id="cfg-warmup-stagger" class="flt-select">
+                                <option value="60">60 秒</option>
+                                <option value="120">120 秒</option>
+                                <option value="180">180 秒</option>
+                            </select>
+                        </div>
+                        <div class="cfg-row">
+                            <label for="cfg-background-usage">后台自动查额度</label>
+                            <input type="checkbox" id="cfg-background-usage">
+                        </div>
+                        <div class="cfg-row">
+                            <label for="cfg-default-sort">默认排序</label>
+                            <select id="cfg-default-sort" class="flt-select">
+                                <option value="default">默认导入顺序</option>
+                                <option value="gemini_5h_desc">Gemini 5H 降序</option>
+                                <option value="gemini_w_desc">Gemini W 降序</option>
+                                <option value="claude_5h_desc">Claude 5H 降序</option>
+                            </select>
+                        </div>
+                        <div class="cfg-row">
+                            <label for="cfg-mask-default">默认打码脱敏</label>
+                            <input type="checkbox" id="cfg-mask-default">
+                        </div>
+                        <div class="cfg-row">
+                            <label for="cfg-hide-exhausted">隐藏枯竭账号</label>
+                            <input type="checkbox" id="cfg-hide-exhausted">
+                        </div>
+                    </div>
                 </div>
-                <div class="cfg-row">
-                    <label for="cfg-gemini-threshold">Gemini 切换阈值 (%)</label>
-                    <input type="number" id="cfg-gemini-threshold" class="form-input" min="0" max="50" step="1" value="0">
-                </div>
-                <div class="cfg-row">
-                    <label for="cfg-claude-threshold">Claude 切换阈值 (%)</label>
-                    <input type="number" id="cfg-claude-threshold" class="form-input" min="0" max="50" step="1" value="0">
-                </div>
-                <div class="cfg-row">
-                    <label for="cfg-default-sort">默认排序</label>
-                    <select id="cfg-default-sort" class="flt-select">
-                        <option value="default">默认导入顺序</option>
-                        <option value="gemini_5h_desc">Gemini 5H 降序</option>
-                        <option value="gemini_w_desc">Gemini W 降序</option>
-                        <option value="claude_5h_desc">Claude 5H 降序</option>
-                    </select>
-                </div>
-                <div class="cfg-row">
-                    <label for="cfg-hourly-warmup">自动随机预热</label>
-                    <input type="checkbox" id="cfg-hourly-warmup" checked>
-                </div>
-                <div class="cfg-row">
-                    <label for="cfg-warmup-model">预热目标</label>
-                    <select id="cfg-warmup-model" class="flt-select">
-                        <option value="dual">Gemini + Claude</option>
-                        <option value="gemini_only">仅 Gemini</option>
-                    </select>
-                </div>
-                <div class="cfg-row">
-                    <label for="cfg-warmup-stagger">错峰窗口 (秒)</label>
-                    <select id="cfg-warmup-stagger" class="flt-select">
-                        <option value="60">60 秒</option>
-                        <option value="120">120 秒</option>
-                        <option value="180">180 秒</option>
-                    </select>
-                </div>
-                <div class="cfg-row">
-                    <label for="cfg-background-usage">后台自动查额度</label>
-                    <input type="checkbox" id="cfg-background-usage">
-                </div>
-                <div class="cfg-row">
-                    <label for="cfg-auto-refresh-sec">陈旧自动保鲜</label>
-                    <select id="cfg-auto-refresh-sec" class="flt-select">
-                        <option value="0">仅手动刷新</option>
-                        <option value="1800">每 30 分钟</option>
-                        <option value="3600">每 1 小时</option>
-                        <option value="7200" selected>每 2 小时 (推荐)</option>
-                        <option value="14400">每 4 小时</option>
-                    </select>
-                </div>
-                <div class="cfg-row">
-                    <label for="cfg-theme">外观主题</label>
-                    <select id="cfg-theme" class="flt-select">
-                        <option value="auto">跟随系统 (Auto)</option>
-                        <option value="dark">深色 (Dark)</option>
-                        <option value="light">浅色 (Light)</option>
-                    </select>
-                </div>
-                <div class="cfg-row">
-                    <label for="cfg-language">界面语言</label>
-                    <select id="cfg-language" class="flt-select">
-                        <option value="zh-CN">简体中文</option>
-                        <option value="en">English</option>
-                    </select>
-                </div>
-                <div class="cfg-row">
-                    <label for="cfg-mask-default">默认打码脱敏</label>
-                    <input type="checkbox" id="cfg-mask-default">
-                </div>
-                <div class="cfg-row">
-                    <label for="cfg-hide-exhausted">隐藏枯竭账号</label>
-                    <input type="checkbox" id="cfg-hide-exhausted">
+                <div class="cfg-section">
+                    <div class="cfg-section-title" data-cfg-sec="appearance">外观与语言</div>
+                    <div class="cfg-card">
+                        <div class="cfg-row">
+                            <label for="cfg-theme">外观主题</label>
+                            <select id="cfg-theme" class="flt-select">
+                                <option value="auto">跟随系统</option>
+                                <option value="dark">暗色</option>
+                                <option value="light">亮色</option>
+                            </select>
+                        </div>
+                        <div class="cfg-row">
+                            <label for="cfg-language">界面语言</label>
+                            <select id="cfg-language" class="flt-select">
+                                <option value="zh-CN">简体中文</option>
+                                <option value="en">English</option>
+                            </select>
+                        </div>
+                    </div>
                 </div>
             </div>
             <div class="modal-footer">

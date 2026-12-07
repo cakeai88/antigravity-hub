@@ -100,8 +100,8 @@
             maskOnToast: '已开启账号打码保护',
             maskOffToast: '已切换为明文显示',
             themeAuto: '主题: 跟随系统',
-            themeDark: '主题: 深色',
-            themeLight: '主题: 浅色',
+            themeDark: '主题: 暗色',
+            themeLight: '主题: 亮色',
             syncJustNow: '刚刚同步',
             syncMinsAgo: ' 分钟前',
             syncHoursAgo: ' 小时前',
@@ -340,7 +340,8 @@
     }
 
     function applyTheme(pref) {
-        state.theme = VALID_THEMES.includes(pref) ? pref : 'auto';
+        const normalized = (pref === 'dark' || pref === 'light') ? pref : 'auto';
+        state.theme = VALID_THEMES.includes(normalized) ? normalized : 'auto';
         lsSet('hub_theme', state.theme);
         const effective = resolveEffectiveTheme(state.theme);
         document.documentElement.setAttribute('data-theme', effective);
@@ -364,13 +365,13 @@
     }
 
     function cycleTheme() {
-        const sysLight = Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches);
-        const sysEffective = sysLight ? 'light' : 'dark';
-        const curEffective = (state.theme === 'auto') ? sysEffective : state.theme;
+        const sysEffective = resolveEffectiveTheme('auto');
+        const curEffective = resolveEffectiveTheme(state.theme);
+        const isAuto = (state.theme !== 'dark' && state.theme !== 'light');
         let next;
-        if (state.theme === 'auto') {
+        if (isAuto) {
             next = (curEffective === 'dark') ? 'light' : 'dark';
-        } else if (state.theme === 'dark') {
+        } else if (curEffective === 'dark') {
             next = (sysEffective === 'light') ? 'auto' : 'light';
         } else {
             next = (sysEffective === 'dark') ? 'auto' : 'dark';
@@ -413,6 +414,23 @@
             if (ub) ub.textContent = ub.getAttribute('data-watching') === '1' ? t('unblockWatchingBtn') : t('unblockBtn');
             const nc = row.querySelector('.q-disabled');
             if (nc) nc.textContent = t('noClaude');
+        });
+
+        const cfgThemeSel = document.getElementById('cfg-theme');
+        if (cfgThemeSel) {
+            const themeLabels = state.lang === 'en'
+                ? { auto: 'Follow System', dark: 'Dark', light: 'Light' }
+                : { auto: '跟随系统', dark: '暗色', light: '亮色' };
+            Array.from(cfgThemeSel.options).forEach(opt => {
+                if (themeLabels[opt.value]) opt.textContent = themeLabels[opt.value];
+            });
+        }
+        document.querySelectorAll('.cfg-section-title[data-cfg-sec]').forEach(el => {
+            const k = el.getAttribute('data-cfg-sec');
+            const secLabels = state.lang === 'en'
+                ? { rotation: 'ROTATION & QUOTA', behavior: 'AUTOMATION & DISPLAY', appearance: 'APPEARANCE' }
+                : { rotation: '轮换与配额', behavior: '运行偏好', appearance: '外观与语言' };
+            if (secLabels[k]) el.textContent = secLabels[k];
         });
 
         const sc = document.getElementById('footer-shortcuts');

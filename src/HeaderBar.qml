@@ -336,18 +336,24 @@ Rectangle {
             Layout.alignment: Qt.AlignVCenter
             activeFocusOnTab: true
 
-            readonly property string currentThemeMode: (backend && backend.themeMode) ? backend.themeMode : "auto"
+            readonly property string currentThemeMode: {
+                var m = (backend && backend.themeMode) ? backend.themeMode : "system";
+                return (m === "dark" || m === "light") ? m : "system";
+            }
             function cycleTheme() {
                 if (!backend) return;
                 var sysEffective = (theme && theme.detectedMode === "light") ? "light" : "dark";
                 var curEffective = (theme && theme.mode === "light") ? "light" : "dark";
-                var next = "light";
-                if (currentThemeMode === "auto") {
+                var next;
+                if (currentThemeMode === "system") {
+                    // Following OS -> immediately flip to the opposite visual mode
                     next = (curEffective === "dark") ? "light" : "dark";
-                } else if (currentThemeMode === "dark") {
-                    next = (sysEffective === "light") ? "auto" : "light";
+                } else if (curEffective === "dark") {
+                    // Explicit dark -> immediately flip to light (using "system" if OS is light)
+                    next = (sysEffective === "light") ? "system" : "light";
                 } else {
-                    next = (sysEffective === "dark") ? "auto" : "dark";
+                    // Explicit light -> immediately flip to dark (using "system" if OS is dark)
+                    next = (sysEffective === "dark") ? "system" : "dark";
                 }
                 backend.setThemeMode(next);
             }
@@ -380,7 +386,9 @@ Rectangle {
                 cursorShape: Qt.PointingHandCursor
                 hoverEnabled: true
                 ToolTip.visible: containsMouse
-                ToolTip.text: qsTr("Theme") + "\t" + themeCapsule.currentThemeMode
+                ToolTip.text: qsTr("Theme") + "\t" +
+                              (themeCapsule.currentThemeMode === "light" ? qsTr("Light") :
+                               (themeCapsule.currentThemeMode === "dark" ? qsTr("Dark") : qsTr("Follow System")))
                 onClicked: themeCapsule.cycleTheme()
             }
         }

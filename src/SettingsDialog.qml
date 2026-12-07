@@ -15,8 +15,8 @@ Dialog {
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     parent: Overlay.overlay
     anchors.centerIn: parent
-    width: Math.min(460, (Overlay.overlay ? Overlay.overlay.width : 560) - 32)
-    height: Math.min(implicitHeight, (Overlay.overlay ? Overlay.overlay.height : 762) - 48)
+    width: Math.min(468, (Overlay.overlay ? Overlay.overlay.width : 560) - 32)
+    height: Math.min(implicitHeight, (Overlay.overlay ? Overlay.overlay.height : 762) - 40)
     padding: 0
     topPadding: 0
     bottomPadding: 0
@@ -58,8 +58,24 @@ Dialog {
         syncComboToValue(autoRefreshCombo, selectedAutoRefresh, 3);
     }
 
+    readonly property bool isLight: Boolean(theme && theme.mode === "light")
+    readonly property string uiFontFamily: (theme && theme.uiFont) ? theme.uiFont : "sans-serif"
+    readonly property string monoFontFamily: theme.monoFont
     readonly property color focusColor: (theme && theme.focusRing) ? theme.focusRing :
                                         ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1")
+    readonly property color accentCol: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : (isLight ? "#1B4D3E" : "#8BCBB1")
+    readonly property color accentTextCol: (theme && theme.accentText && theme.accentText.charAt(0) === '#') ? theme.accentText : (isLight ? "#164436" : "#A7DFC5")
+    readonly property color canvasCol: (theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : (isLight ? "#F7F6F1" : "#0F1E19")
+    readonly property color cardCol: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : (isLight ? "#FFFFFF" : "#142620")
+    readonly property color fieldCol: isLight ? "#F7F6F1" : ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#0D1A15")
+    readonly property color popupCol: isLight ? "#FFFFFF" : ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#0D1A15")
+    readonly property color hoverCol: (theme && theme.surface3 && theme.surface3.charAt(0) === '#') ? theme.surface3 : (isLight ? "#F1EFE8" : "#203B31")
+    readonly property color selectionCol: (theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : (isLight ? "#E3ECE7" : "#233F35")
+    readonly property color borderCol: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : (isLight ? "#18000000" : "#16E6F0EA")
+    readonly property color controlBorderCol: (theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : (isLight ? "#2E1A1E1C" : "#2EE6F0EA")
+    readonly property color text1Col: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : (isLight ? "#0F172A" : "#ECF2EE")
+    readonly property color text2Col: (theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : (isLight ? "#262B28" : "#DCE7E1")
+    readonly property color text3Col: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : (isLight ? "#5A625D" : "#98B2A6")
 
     function normalizeRotationMode(rawMode) {
         var m = (rawMode || "gemini").toLowerCase();
@@ -95,10 +111,239 @@ Dialog {
         return false;
     }
 
+    // Inline Omarchy Section Eyebrow Component
+    component SectionEyebrow: RowLayout {
+        property string label: ""
+        Layout.fillWidth: true
+        spacing: 6
+
+        Rectangle {
+            width: 2
+            height: 9
+            radius: 0
+            color: root.accentCol
+            Layout.alignment: Qt.AlignVCenter
+        }
+
+        Text {
+            text: label
+            font.family: root.uiFontFamily
+            font.pixelSize: 10
+            font.weight: Font.DemiBold
+            font.letterSpacing: 0.7
+            renderType: Text.NativeRendering
+            color: root.text3Col
+            Layout.alignment: Qt.AlignVCenter
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            height: 1
+            color: root.borderCol
+            Layout.alignment: Qt.AlignVCenter
+        }
+    }
+
+    // Inline Omarchy 0px Precision ComboBox Component
+    component OmarchyComboBox: ComboBox {
+        id: ctrl
+        property bool openUpward: false
+        Layout.preferredHeight: 28
+        textRole: "text"
+        valueRole: "value"
+        hoverEnabled: true
+
+        indicator: Text {
+            x: ctrl.width - width - 9
+            y: ctrl.topPadding + (ctrl.availableHeight - height) / 2
+            text: ctrl.popup.visible ? "▲" : "▼"
+            font.pixelSize: 7
+            renderType: Text.NativeRendering
+            color: (ctrl.hovered || ctrl.popup.visible) ? root.accentTextCol : root.text3Col
+        }
+
+        background: Rectangle {
+            color: (ctrl.hovered || ctrl.popup.visible) ? root.hoverCol : root.fieldCol
+            radius: 0
+            border.color: (ctrl.activeFocus || ctrl.visualFocus || ctrl.popup.visible) ? root.focusColor :
+                          (ctrl.hovered ? Qt.alpha(root.accentCol, 0.65) : root.controlBorderCol)
+            border.width: 1
+        }
+
+        contentItem: Text {
+            leftPadding: 9
+            rightPadding: 22
+            text: ctrl.displayText
+            font.family: root.uiFontFamily
+            font.pixelSize: 11
+            font.weight: Font.Medium
+            renderType: Text.NativeRendering
+            color: root.text1Col
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+        }
+
+        delegate: ItemDelegate {
+            id: itemDel
+            readonly property bool isSelected: ctrl.currentIndex === index
+            width: ctrl.width - 6
+            height: 28
+            padding: 0
+            highlighted: ctrl.highlightedIndex === index
+
+            contentItem: RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 10
+                anchors.rightMargin: 9
+                spacing: 6
+
+                Text {
+                    Layout.fillWidth: true
+                    text: modelData.text
+                    color: itemDel.isSelected ? root.accentTextCol : root.text1Col
+                    font.family: root.uiFontFamily
+                    font.pixelSize: 11
+                    font.weight: itemDel.isSelected ? Font.DemiBold : Font.Normal
+                    renderType: Text.NativeRendering
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                }
+
+                Text {
+                    visible: itemDel.isSelected
+                    text: "✓"
+                    font.family: root.uiFontFamily
+                    font.pixelSize: 10
+                    font.weight: Font.Bold
+                    renderType: Text.NativeRendering
+                    color: root.accentTextCol
+                    Layout.alignment: Qt.AlignVCenter
+                }
+            }
+
+            background: Rectangle {
+                color: itemDel.highlighted ? root.selectionCol :
+                       (itemDel.isSelected ? Qt.alpha(root.accentCol, root.isLight ? 0.08 : 0.11) : "transparent")
+                radius: 0
+
+                Rectangle {
+                    visible: itemDel.isSelected
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    width: 2
+                    radius: 0
+                    color: root.accentCol
+                }
+            }
+
+            onClicked: {
+                ctrl.currentIndex = index;
+                ctrl.activated(index);
+                ctrl.popup.close();
+            }
+        }
+
+        popup: Popup {
+            y: ctrl.openUpward ? (-implicitHeight - 2) : (ctrl.height + 2)
+            width: ctrl.width
+            implicitHeight: Math.min(184, contentItem.contentHeight + 6)
+            padding: 3
+            contentItem: ListView {
+                clip: true
+                implicitHeight: contentHeight
+                model: ctrl.delegateModel
+                currentIndex: ctrl.highlightedIndex
+                highlightMoveDuration: 0
+                boundsBehavior: Flickable.StopAtBounds
+            }
+            background: Rectangle {
+                color: root.popupCol
+                border.color: root.isLight ? "#AEC5B9" : "#355E4F"
+                border.width: 1
+                radius: 0
+            }
+        }
+    }
+
+    // Inline Omarchy Compact 32x18 Mineral Switch Component
+    component OmarchySwitch: Switch {
+        id: sw
+        Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+        padding: 0
+        implicitWidth: 32
+        implicitHeight: 18
+        hoverEnabled: true
+
+        indicator: Rectangle {
+            width: 32
+            height: 18
+            y: Math.round((parent.height - height) / 2)
+            radius: 0
+            color: sw.checked ? root.accentCol : (root.isLight ? "#DCD9CE" : "#1D3028")
+            border.color: (sw.activeFocus || sw.visualFocus) ? root.focusColor :
+                          (sw.checked ? root.accentCol :
+                              (sw.hovered ? Qt.alpha(root.accentCol, 0.7) : (root.isLight ? "#A7ABA3" : "#385449")))
+            border.width: 1
+
+            Rectangle {
+                x: sw.checked ? parent.width - width - 3 : 3
+                y: 3
+                width: 12
+                height: 12
+                radius: 0
+                color: sw.checked ? (root.isLight ? "#FFFFFF" : "#0D1A15") :
+                       (root.isLight ? "#FFFFFF" : "#8FA99E")
+                Behavior on x { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
+            }
+        }
+    }
+
+    // Inline Omarchy Precision Threshold Slider Component
+    component OmarchyThresholdSlider: Slider {
+        id: sl
+        Layout.fillWidth: true
+        implicitHeight: 18
+        padding: 0
+        from: 0.00
+        to: 0.50
+        stepSize: 0.01
+        value: 0.00
+        hoverEnabled: true
+
+        background: Rectangle {
+            x: 0
+            y: Math.round((sl.height - height) / 2)
+            width: sl.width
+            height: 3
+            radius: 0
+            color: root.isLight ? "#DDD9CC" : "#22362E"
+
+            Rectangle {
+                width: Math.round(sl.visualPosition * parent.width)
+                height: parent.height
+                radius: 0
+                color: root.accentCol
+            }
+        }
+
+        handle: Rectangle {
+            x: Math.round(sl.visualPosition * (sl.width - width))
+            y: Math.round((sl.height - height) / 2)
+            width: 10
+            height: 14
+            radius: 0
+            color: (sl.pressed || sl.hovered) ? root.accentTextCol : root.accentCol
+            border.color: (sl.activeFocus || sl.visualFocus) ? root.focusColor :
+                          (root.isLight ? "#FFFFFF" : "#0A1410")
+            border.width: 1
+        }
+    }
+
     background: Rectangle {
-        color: (theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#162922"
+        color: root.canvasCol
         radius: 0
-        border.color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : "#1AE6F0EA"
+        border.color: root.isLight ? "#C5C8BF" : "#2D4B40"
         border.width: 1
 
         Rectangle {
@@ -107,13 +352,13 @@ Dialog {
             anchors.right: parent.right
             anchors.margins: 1
             height: 1
-            color: (theme && theme.mode === "light") ? "#FFFFFF" : "#0DFFFFFF"
+            color: root.isLight ? "#FFFFFF" : "#14FFFFFF"
         }
     }
 
     Overlay.modal: Rectangle {
-        color: "#94060C0A"
-        Behavior on opacity { NumberAnimation { duration: 150 } }
+        color: "#98060C0A"
+        Behavior on opacity { NumberAnimation { duration: 140 } }
     }
 
     onAboutToShow: {
@@ -279,10 +524,9 @@ Dialog {
         // Dialog Header
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 44
+            Layout.preferredHeight: 42
             radius: 0
-            color: (theme && theme.surfaceTop && theme.surfaceTop.charAt(0) === '#') ? theme.surfaceTop :
-                   ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#0F1D18")
+            color: (theme && theme.surfaceTop && theme.surfaceTop.charAt(0) === '#') ? theme.surfaceTop : root.cardCol
 
             RowLayout {
                 anchors.fill: parent
@@ -292,27 +536,28 @@ Dialog {
 
                 Text {
                     text: qsTr("Preferences")
-                    font.pixelSize: 14
+                    font.family: root.uiFontFamily
+                    font.pixelSize: 13
                     font.weight: Font.DemiBold
                     renderType: Text.NativeRendering
-                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
+                    color: root.text1Col
                 }
 
                 Rectangle {
                     id: settingsVersionBadge
                     objectName: "settingsVersionBadge"
-                    height: 19
+                    height: 18
                     implicitWidth: settingsVerRow.implicitWidth + 10
                     radius: 0
-                    color: (theme && theme.pillBg && theme.pillBg.charAt(0) === '#') ? theme.pillBg : ((theme && theme.surface2) ? theme.surface2 : "#162922")
-                    border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
+                    color: (theme && theme.pillBg && theme.pillBg.charAt(0) === '#') ? theme.pillBg : root.cardCol
+                    border.color: root.borderCol
                     border.width: 1
                     Layout.alignment: Qt.AlignVCenter
 
                     RowLayout {
                         id: settingsVerRow
                         anchors.centerIn: parent
-                        spacing: 4
+                        spacing: 5
 
                         Rectangle {
                             id: settingsSyncDot
@@ -322,7 +567,7 @@ Dialog {
                             Layout.alignment: Qt.AlignVCenter
                             color: (backend && !backend.isDaemonActive) ?
                                    ((theme && theme.danger) ? theme.danger : "#D88D91") :
-                                   ((theme && theme.good) ? theme.good : ((theme && theme.mode === "light") ? "#1B4D3E" : "#8BCBB1"))
+                                   ((theme && theme.good) ? theme.good : root.accentCol)
 
                             SequentialAnimation on opacity {
                                 running: Boolean(backend && backend.busy)
@@ -337,11 +582,11 @@ Dialog {
 
                         Text {
                             id: settingsVerText
-                            text: qsTr("v%1").arg(Qt.application.version || "5.5.9")
-                            font.family: theme.monoFont
+                            text: qsTr("v%1").arg(Qt.application.version || "5.5.10")
+                            font.family: root.monoFontFamily
                             font.pixelSize: 10
                             renderType: Text.NativeRendering
-                            color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
+                            color: root.text3Col
                         }
                     }
                 }
@@ -355,20 +600,20 @@ Dialog {
                     flat: true
                     focusPolicy: Qt.StrongFocus
                     background: Rectangle {
-                        color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1A3129") : "transparent"
+                        color: parent.hovered ? root.hoverCol : "transparent"
                         radius: 0
                         border.width: 1
                         border.color: parent.visualFocus ? root.focusColor :
-                                      (parent.hovered ? ((theme && theme.controlBorder) ? theme.controlBorder : "#38E6F0EA") : "transparent")
+                                      (parent.hovered ? root.controlBorderCol : "transparent")
                     }
                     contentItem: Text {
                         text: "✕"
-                        font.pixelSize: 13
+                        font.family: root.uiFontFamily
+                        font.pixelSize: 12
                         renderType: Text.NativeRendering
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
-                        color: parent.hovered ? ((theme && theme.text1) ? theme.text1 : "#E6F0EA") :
-                                                ((theme && theme.text3) ? theme.text3 : "#A8BEB4")
+                        color: parent.hovered ? root.text1Col : root.text3Col
                     }
                     onClicked: root.close()
                 }
@@ -378,7 +623,7 @@ Dialog {
                 anchors.bottom: parent.bottom
                 width: parent.width
                 height: 1
-                color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
+                color: root.borderCol
                 radius: 0
             }
         }
@@ -388,7 +633,7 @@ Dialog {
             id: formScrollView
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.preferredHeight: Math.min(540, formLayout.implicitHeight)
+            Layout.preferredHeight: Math.min(548, formLayout.implicitHeight)
             contentWidth: availableWidth
             clip: true
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -416,430 +661,275 @@ Dialog {
                     anchors.right: parent.right
                     anchors.leftMargin: 16
                     anchors.rightMargin: 16
-                    spacing: 12
+                    spacing: 10
 
                     Item { Layout.preferredHeight: 2 }
 
-                    // 1 & 2. Paired Auto-Rotation Mode + Strategy (2-Column Grid)
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 10
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.preferredWidth: 1
-                            spacing: 4
-
-                            Text {
-                                text: qsTr("Rotation Mode")
-                                font.pixelSize: 11
-                                font.weight: Font.DemiBold
-                                renderType: Text.NativeRendering
-                                color: (theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : "#DCE7E1"
-                            }
-
-                            ComboBox {
-                                id: rotationModeCombo
-                                objectName: "rotationModeCombo"
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 30
-                                textRole: "text"
-                                valueRole: "value"
-                                model: [
-                                    { text: qsTr("All · Gemini"), value: "gemini" },
-                                    { text: qsTr("Ultra Only"), value: "ultra_only" },
-                                    { text: qsTr("PRO Only"), value: "pro_only" },
-                                    { text: qsTr("Claude Only"), value: "opus_55" },
-                                    { text: qsTr("FREE Only"), value: "free_only" },
-                                    { text: qsTr("Rotation Off"), value: "off" }
-                                ]
-
-                                onModelChanged: root.syncComboToValue(rotationModeCombo, root.selectedRotMode, 0)
-                                onActivated: function(idx) {
-                                    var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
-                                    if (tIdx >= 0 && tIdx < model.length) {
-                                        root.selectedRotMode = model[tIdx].value;
-                                    }
-                                }
-
-                                indicator: Text {
-                                    x: rotationModeCombo.width - width - 9
-                                    y: rotationModeCombo.topPadding + (rotationModeCombo.availableHeight - height) / 2
-                                    text: "▼"
-                                    font.pixelSize: 8
-                                    renderType: Text.NativeRendering
-                                    color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
-                                }
-
-                                background: Rectangle {
-                                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
-                                    radius: 0
-                                    border.color: (parent.activeFocus || parent.visualFocus) ? root.focusColor :
-                                                  ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38E6F0EA")
-                                    border.width: 1
-                                }
-
-                                contentItem: Text {
-                                    leftPadding: 9
-                                    rightPadding: 22
-                                    text: rotationModeCombo.displayText
-                                    font.pixelSize: 11
-                                    renderType: Text.NativeRendering
-                                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
-                                    verticalAlignment: Text.AlignVCenter
-                                    elide: Text.ElideRight
-                                }
-
-                                delegate: ItemDelegate {
-                                    width: rotationModeCombo.width - 4
-                                    height: 28
-                                    padding: 0
-                                    highlighted: rotationModeCombo.highlightedIndex === index
-                                    contentItem: Text {
-                                        text: modelData.text
-                                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
-                                        font.pixelSize: 11
-                                        font.weight: rotationModeCombo.currentIndex === index ? Font.DemiBold : Font.Normal
-                                        renderType: Text.NativeRendering
-                                        verticalAlignment: Text.AlignVCenter
-                                        leftPadding: 9
-                                        elide: Text.ElideRight
-                                    }
-                                    background: Rectangle {
-                                        color: highlighted ? ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#1A332B") :
-                                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18")
-                                        radius: 0
-                                    }
-                                    onClicked: {
-                                        rotationModeCombo.currentIndex = index;
-                                        rotationModeCombo.activated(index);
-                                        rotationModeCombo.popup.close();
-                                    }
-                                }
-
-                                popup: Popup {
-                                    y: rotationModeCombo.height + 2
-                                    width: rotationModeCombo.width
-                                    implicitHeight: Math.min(200, contentItem.contentHeight + 4)
-                                    padding: 2
-                                    contentItem: ListView {
-                                        clip: true
-                                        implicitHeight: contentHeight
-                                        model: rotationModeCombo.delegateModel
-                                        currentIndex: rotationModeCombo.highlightedIndex
-                                        highlightMoveDuration: 0
-                                        boundsBehavior: Flickable.StopAtBounds
-                                    }
-                                    background: Rectangle {
-                                        color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
-                                        border.color: (theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38E6F0EA"
-                                        border.width: 1
-                                        radius: 0
-                                    }
-                                }
-                            }
-                        }
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.preferredWidth: 1
-                            spacing: 4
-
-                            Text {
-                                text: qsTr("Auto-Rotation Strategy")
-                                font.pixelSize: 11
-                                font.weight: Font.DemiBold
-                                renderType: Text.NativeRendering
-                                color: (theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : "#DCE7E1"
-                            }
-
-                            ComboBox {
-                                id: strategyCombo
-                                objectName: "strategyCombo"
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 30
-                                textRole: "text"
-                                valueRole: "value"
-                                model: [
-                                    { text: qsTr("Highest Quota First"), value: "highest-quota" },
-                                    { text: qsTr("Round-Robin"), value: "round-robin" },
-                                    { text: qsTr("Least-Used"), value: "least-used" },
-                                    { text: qsTr("Sticky Current"), value: "sticky" }
-                                ]
-
-                                onModelChanged: root.syncComboToValue(strategyCombo, root.selectedStrategy, 0)
-                                onActivated: function(idx) {
-                                    var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
-                                    if (tIdx >= 0 && tIdx < model.length) {
-                                        root.selectedStrategy = model[tIdx].value;
-                                    }
-                                }
-
-                                indicator: Text {
-                                    x: strategyCombo.width - width - 9
-                                    y: strategyCombo.topPadding + (strategyCombo.availableHeight - height) / 2
-                                    text: "▼"
-                                    font.pixelSize: 8
-                                    renderType: Text.NativeRendering
-                                    color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
-                                }
-
-                                background: Rectangle {
-                                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
-                                    radius: 0
-                                    border.color: (parent.activeFocus || parent.visualFocus) ? root.focusColor :
-                                                  ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38E6F0EA")
-                                    border.width: 1
-                                }
-
-                                contentItem: Text {
-                                    leftPadding: 9
-                                    rightPadding: 22
-                                    text: strategyCombo.displayText
-                                    font.pixelSize: 11
-                                    renderType: Text.NativeRendering
-                                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
-                                    verticalAlignment: Text.AlignVCenter
-                                    elide: Text.ElideRight
-                                }
-
-                                delegate: ItemDelegate {
-                                    width: strategyCombo.width - 4
-                                    height: 28
-                                    padding: 0
-                                    highlighted: strategyCombo.highlightedIndex === index
-                                    contentItem: Text {
-                                        text: modelData.text
-                                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
-                                        font.pixelSize: 11
-                                        font.weight: strategyCombo.currentIndex === index ? Font.DemiBold : Font.Normal
-                                        renderType: Text.NativeRendering
-                                        verticalAlignment: Text.AlignVCenter
-                                        leftPadding: 9
-                                        elide: Text.ElideRight
-                                    }
-                                    background: Rectangle {
-                                        color: highlighted ? ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#1A332B") :
-                                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18")
-                                        radius: 0
-                                    }
-                                    onClicked: {
-                                        strategyCombo.currentIndex = index;
-                                        strategyCombo.activated(index);
-                                        strategyCombo.popup.close();
-                                    }
-                                }
-
-                                popup: Popup {
-                                    y: strategyCombo.height + 2
-                                    width: strategyCombo.width
-                                    implicitHeight: Math.min(180, contentItem.contentHeight + 4)
-                                    padding: 2
-                                    contentItem: ListView {
-                                        clip: true
-                                        implicitHeight: contentHeight
-                                        model: strategyCombo.delegateModel
-                                        currentIndex: strategyCombo.highlightedIndex
-                                        highlightMoveDuration: 0
-                                        boundsBehavior: Flickable.StopAtBounds
-                                    }
-                                    background: Rectangle {
-                                        color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
-                                        border.color: (theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38E6F0EA"
-                                        border.width: 1
-                                        radius: 0
-                                    }
-                                }
-                            }
-                        }
+                    // ========================================================
+                    // SECTION 1: ROTATION & QUOTA
+                    // ========================================================
+                    SectionEyebrow {
+                        objectName: "sectionRotationEyebrow"
+                        label: qsTr("ROTATION & QUOTA")
                     }
 
-                    // 3 & 4. Paired Threshold Sliders in Mineral Card
                     Rectangle {
                         Layout.fillWidth: true
-                        implicitHeight: thresholdRow.implicitHeight + 20
+                        implicitHeight: rotationCardCol.implicitHeight + 20
                         radius: 0
-                        color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
-                        border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
+                        color: root.cardCol
+                        border.color: root.borderCol
                         border.width: 1
 
-                        RowLayout {
-                            id: thresholdRow
+                        ColumnLayout {
+                            id: rotationCardCol
                             anchors.fill: parent
-                            anchors.margins: 10
-                            spacing: 14
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            anchors.topMargin: 10
+                            anchors.bottomMargin: 10
+                            spacing: 10
 
-                            // Gemini Threshold
-                            ColumnLayout {
+                            // 1a. Mode & Strategy (2-Column Grid)
+                            RowLayout {
                                 Layout.fillWidth: true
-                                Layout.preferredWidth: 1
-                                spacing: 6
+                                spacing: 10
 
-                                RowLayout {
+                                ColumnLayout {
                                     Layout.fillWidth: true
-                                    spacing: 6
+                                    Layout.preferredWidth: 1
+                                    spacing: 4
+
                                     Text {
-                                        text: qsTr("Gemini Depletion Threshold")
+                                        text: qsTr("Rotation Mode")
+                                        font.family: root.uiFontFamily
                                         font.pixelSize: 11
-                                        font.weight: Font.Medium
+                                        font.weight: Font.DemiBold
                                         renderType: Text.NativeRendering
-                                        elide: Text.ElideRight
-                                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
-                                        Layout.fillWidth: true
+                                        color: root.text2Col
                                     }
-                                    Rectangle {
-                                        Layout.preferredWidth: 38
-                                        Layout.preferredHeight: 19
-                                        radius: 0
-                                        color: (theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#162922"
-                                        border.color: (theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38E6F0EA"
-                                        border.width: 1
-                                        Text {
-                                            anchors.centerIn: parent
-                                            text: Math.round(geminiSlider.value * 100) + "%"
-                                            font.pixelSize: 10
-                                            font.family: (theme && theme.monoFont) ? theme.monoFont : "monospace"
-                                            font.weight: Font.DemiBold
-                                            renderType: Text.NativeRendering
-                                            color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1"
+
+                                    OmarchyComboBox {
+                                        id: rotationModeCombo
+                                        objectName: "rotationModeCombo"
+                                        Layout.fillWidth: true
+                                        model: [
+                                            { text: qsTr("All · Gemini"), value: "gemini" },
+                                            { text: qsTr("Ultra Only"), value: "ultra_only" },
+                                            { text: qsTr("PRO Only"), value: "pro_only" },
+                                            { text: qsTr("Claude Only"), value: "opus_55" },
+                                            { text: qsTr("FREE Only"), value: "free_only" },
+                                            { text: qsTr("Rotation Off"), value: "off" }
+                                        ]
+                                        onModelChanged: root.syncComboToValue(rotationModeCombo, root.selectedRotMode, 0)
+                                        onActivated: function(idx) {
+                                            var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
+                                            if (tIdx >= 0 && tIdx < model.length) {
+                                                root.selectedRotMode = model[tIdx].value;
+                                            }
                                         }
                                     }
                                 }
 
-                                Slider {
-                                    id: geminiSlider
-                                    objectName: "geminiSlider"
+                                ColumnLayout {
                                     Layout.fillWidth: true
-                                    implicitHeight: 18
-                                    padding: 0
-                                    from: 0.00
-                                    to: 0.50
-                                    stepSize: 0.01
-                                    value: 0.00
+                                    Layout.preferredWidth: 1
+                                    spacing: 4
 
-                                    background: Rectangle {
-                                        x: 0
-                                        y: Math.round((geminiSlider.height - height) / 2)
-                                        width: geminiSlider.width
-                                        height: 4
-                                        radius: 0
-                                        color: (theme && theme.mode === "light") ? "#DDD9CC" : "#22362E"
-
-                                        Rectangle {
-                                            width: Math.round(geminiSlider.visualPosition * parent.width)
-                                            height: parent.height
-                                            radius: 0
-                                            color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1"
-                                        }
+                                    Text {
+                                        text: qsTr("Auto-Rotation Strategy")
+                                        font.family: root.uiFontFamily
+                                        font.pixelSize: 11
+                                        font.weight: Font.DemiBold
+                                        renderType: Text.NativeRendering
+                                        color: root.text2Col
                                     }
 
-                                    handle: Rectangle {
-                                        x: Math.round(geminiSlider.visualPosition * (geminiSlider.width - width))
-                                        y: Math.round((geminiSlider.height - height) / 2)
-                                        width: 12
-                                        height: 12
-                                        radius: 0
-                                        color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1"
-                                        border.color: (geminiSlider.activeFocus || geminiSlider.visualFocus) ? root.focusColor :
-                                                      ((theme && theme.mode === "light") ? "#FFFFFF" : "#0A1410")
-                                        border.width: 1
+                                    OmarchyComboBox {
+                                        id: strategyCombo
+                                        objectName: "strategyCombo"
+                                        Layout.fillWidth: true
+                                        model: [
+                                            { text: qsTr("Highest Quota First"), value: "highest-quota" },
+                                            { text: qsTr("Round-Robin"), value: "round-robin" },
+                                            { text: qsTr("Least-Used"), value: "least-used" },
+                                            { text: qsTr("Sticky Current"), value: "sticky" }
+                                        ]
+                                        onModelChanged: root.syncComboToValue(strategyCombo, root.selectedStrategy, 0)
+                                        onActivated: function(idx) {
+                                            var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
+                                            if (tIdx >= 0 && tIdx < model.length) {
+                                                root.selectedStrategy = model[tIdx].value;
+                                            }
+                                        }
                                     }
                                 }
                             }
 
                             Rectangle {
-                                Layout.fillHeight: true
-                                width: 1
-                                color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
+                                Layout.fillWidth: true
+                                height: 1
+                                color: root.borderCol
                             }
 
-                            // Claude Threshold
-                            ColumnLayout {
+                            // 1b. Depletion Thresholds (2-Column Strip)
+                            RowLayout {
                                 Layout.fillWidth: true
-                                Layout.preferredWidth: 1
-                                spacing: 6
+                                spacing: 12
 
-                                RowLayout {
+                                ColumnLayout {
                                     Layout.fillWidth: true
-                                    spacing: 6
-                                    Text {
-                                        text: qsTr("Claude Depletion Threshold")
-                                        font.pixelSize: 11
-                                        font.weight: Font.Medium
-                                        renderType: Text.NativeRendering
-                                        elide: Text.ElideRight
-                                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
+                                    Layout.preferredWidth: 1
+                                    spacing: 5
+
+                                    RowLayout {
                                         Layout.fillWidth: true
-                                    }
-                                    Rectangle {
-                                        Layout.preferredWidth: 38
-                                        Layout.preferredHeight: 19
-                                        radius: 0
-                                        color: (theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#162922"
-                                        border.color: (theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38E6F0EA"
-                                        border.width: 1
+                                        spacing: 6
                                         Text {
-                                            anchors.centerIn: parent
-                                            text: Math.round(claudeSlider.value * 100) + "%"
-                                            font.pixelSize: 10
-                                            font.family: (theme && theme.monoFont) ? theme.monoFont : "monospace"
-                                            font.weight: Font.DemiBold
+                                            text: qsTr("Gemini Depletion Threshold")
+                                            font.family: root.uiFontFamily
+                                            font.pixelSize: 11
+                                            font.weight: Font.Medium
                                             renderType: Text.NativeRendering
-                                            color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1"
+                                            elide: Text.ElideRight
+                                            color: root.text2Col
+                                            Layout.fillWidth: true
                                         }
+                                        Rectangle {
+                                            Layout.preferredWidth: 36
+                                            Layout.preferredHeight: 18
+                                            radius: 0
+                                            color: root.fieldCol
+                                            border.color: root.controlBorderCol
+                                            border.width: 1
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: Math.round(geminiSlider.value * 100) + "%"
+                                                font.pixelSize: 10
+                                                font.family: root.monoFontFamily
+                                                font.weight: Font.DemiBold
+                                                renderType: Text.NativeRendering
+                                                color: root.accentTextCol
+                                            }
+                                        }
+                                    }
+
+                                    OmarchyThresholdSlider {
+                                        id: geminiSlider
+                                        objectName: "geminiSlider"
                                     }
                                 }
 
-                                Slider {
-                                    id: claudeSlider
-                                    objectName: "claudeSlider"
+                                Rectangle {
+                                    Layout.fillHeight: true
+                                    width: 1
+                                    color: root.borderCol
+                                }
+
+                                ColumnLayout {
                                     Layout.fillWidth: true
-                                    implicitHeight: 18
-                                    padding: 0
-                                    from: 0.00
-                                    to: 0.50
-                                    stepSize: 0.01
-                                    value: 0.00
+                                    Layout.preferredWidth: 1
+                                    spacing: 5
 
-                                    background: Rectangle {
-                                        x: 0
-                                        y: Math.round((claudeSlider.height - height) / 2)
-                                        width: claudeSlider.width
-                                        height: 4
-                                        radius: 0
-                                        color: (theme && theme.mode === "light") ? "#DDD9CC" : "#22362E"
-
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        Text {
+                                            text: qsTr("Claude Depletion Threshold")
+                                            font.family: root.uiFontFamily
+                                            font.pixelSize: 11
+                                            font.weight: Font.Medium
+                                            renderType: Text.NativeRendering
+                                            elide: Text.ElideRight
+                                            color: root.text2Col
+                                            Layout.fillWidth: true
+                                        }
                                         Rectangle {
-                                            width: Math.round(claudeSlider.visualPosition * parent.width)
-                                            height: parent.height
+                                            Layout.preferredWidth: 36
+                                            Layout.preferredHeight: 18
                                             radius: 0
-                                            color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1"
+                                            color: root.fieldCol
+                                            border.color: root.controlBorderCol
+                                            border.width: 1
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: Math.round(claudeSlider.value * 100) + "%"
+                                                font.pixelSize: 10
+                                                font.family: root.monoFontFamily
+                                                font.weight: Font.DemiBold
+                                                renderType: Text.NativeRendering
+                                                color: root.accentTextCol
+                                            }
                                         }
                                     }
 
-                                    handle: Rectangle {
-                                        x: Math.round(claudeSlider.visualPosition * (claudeSlider.width - width))
-                                        y: Math.round((claudeSlider.height - height) / 2)
-                                        width: 12
-                                        height: 12
-                                        radius: 0
-                                        color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1"
-                                        border.color: (claudeSlider.activeFocus || claudeSlider.visualFocus) ? root.focusColor :
-                                                      ((theme && theme.mode === "light") ? "#FFFFFF" : "#0A1410")
-                                        border.width: 1
+                                    OmarchyThresholdSlider {
+                                        id: claudeSlider
+                                        objectName: "claudeSlider"
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                height: 1
+                                color: root.borderCol
+                            }
+
+                            // 1c. Auto Refresh Policy (Integrated with Quota, aligned to 2-column grid)
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    text: qsTr("Auto Refresh Policy")
+                                    font.family: root.uiFontFamily
+                                    font.pixelSize: 11
+                                    font.weight: Font.Medium
+                                    renderType: Text.NativeRendering
+                                    color: root.text1Col
+                                }
+
+                                OmarchyComboBox {
+                                    id: autoRefreshCombo
+                                    objectName: "autoRefreshCombo"
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    model: [
+                                        { text: qsTr("Manual only"), value: 0 },
+                                        { text: qsTr("Every 30 min"), value: 1800 },
+                                        { text: qsTr("Every 1 hour"), value: 3600 },
+                                        { text: qsTr("Every 2 hours (Recommended)"), value: 7200 },
+                                        { text: qsTr("Every 4 hours"), value: 14400 }
+                                    ]
+                                    onModelChanged: root.syncComboToValue(autoRefreshCombo, root.selectedAutoRefresh, 3)
+                                    onActivated: function(idx) {
+                                        var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
+                                        if (tIdx >= 0 && tIdx < model.length) {
+                                            root.selectedAutoRefresh = Number(model[tIdx].value);
+                                        }
                                     }
                                 }
                             }
                         }
                     }
 
-                    // 5, 6, 7. Switches Grouped in Cohesive Mineral Card
+                    // ========================================================
+                    // SECTION 2: AUTOMATION & DISPLAY
+                    // ========================================================
+                    SectionEyebrow {
+                        objectName: "sectionBehaviorEyebrow"
+                        label: qsTr("AUTOMATION & DISPLAY")
+                    }
+
                     Rectangle {
                         Layout.fillWidth: true
-                        implicitHeight: switchGroupCol.implicitHeight + 16
+                        implicitHeight: switchGroupCol.implicitHeight + 18
                         radius: 0
-                        color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
-                        border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
+                        color: root.cardCol
+                        border.color: root.borderCol
                         border.width: 1
 
                         ColumnLayout {
@@ -847,573 +937,221 @@ Dialog {
                             anchors.fill: parent
                             anchors.leftMargin: 12
                             anchors.rightMargin: 12
-                            anchors.topMargin: 8
-                            anchors.bottomMargin: 8
-                            spacing: 8
+                            anchors.topMargin: 9
+                            anchors.bottomMargin: 9
+                            spacing: 9
 
-                            // 5. Auto Random Prewarm Switch
+                            // 2a. Auto Random Prewarm
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 12
 
                                 ColumnLayout {
                                     Layout.fillWidth: true
-                                    spacing: 1
+                                    spacing: 2
                                     Text {
                                         text: qsTr("Auto Random Prewarm")
+                                        font.family: root.uiFontFamily
                                         font.pixelSize: 12
                                         font.weight: Font.Medium
                                         renderType: Text.NativeRendering
-                                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
+                                        color: root.text1Col
                                     }
                                     Text {
-                                        text: qsTr("Automatically send 1-token staggered warmup to idle PRO accounts to lock 5H countdowns")
+                                        text: qsTr("Staggered 1-token warmup for idle PRO accounts")
+                                        font.family: root.uiFontFamily
                                         font.pixelSize: 10
                                         renderType: Text.NativeRendering
-                                        color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
-                                        wrapMode: Text.WordWrap
+                                        color: root.text3Col
+                                        elide: Text.ElideRight
                                         Layout.fillWidth: true
                                     }
                                 }
 
-                                Switch {
+                                OmarchySwitch {
                                     id: prewarmSwitch
                                     objectName: "prewarmSwitch"
-                                    Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-                                    padding: 0
-                                    implicitWidth: 38
-                                    implicitHeight: 22
                                     checked: true
-
-                                    indicator: Rectangle {
-                                        width: 38
-                                        height: 22
-                                        y: Math.round((parent.height - height) / 2)
-                                        radius: 0
-                                        color: prewarmSwitch.checked ?
-                                               ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1") :
-                                               ((theme && theme.mode === "light") ? "#D5D2C6" : "#22362E")
-                                        border.color: (prewarmSwitch.activeFocus || prewarmSwitch.visualFocus) ? root.focusColor :
-                                                      (prewarmSwitch.checked ?
-                                                          ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1") :
-                                                          ((theme && theme.mode === "light") ? "#9A9E96" : "#3B584C"))
-                                        border.width: 1
-
-                                        Rectangle {
-                                            x: prewarmSwitch.checked ? parent.width - width - 3 : 3
-                                            y: 3
-                                            width: 14
-                                            height: 14
-                                            radius: 0
-                                            color: prewarmSwitch.checked ?
-                                                   ((theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#0A1410") :
-                                                   ((theme && theme.mode === "light") ? "#FFFFFF" : "#83968C")
-                                            Behavior on x { NumberAnimation { duration: 120 } }
-                                        }
-                                    }
                                 }
                             }
 
                             Rectangle {
                                 Layout.fillWidth: true
                                 height: 1
-                                color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
+                                color: root.borderCol
                             }
 
-                            // 6. Desktop Notifications Switch
+                            // 2b. Desktop Notifications
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 12
 
                                 ColumnLayout {
                                     Layout.fillWidth: true
-                                    spacing: 1
+                                    spacing: 2
                                     Text {
                                         text: qsTr("Desktop Notifications")
+                                        font.family: root.uiFontFamily
                                         font.pixelSize: 12
                                         font.weight: Font.Medium
                                         renderType: Text.NativeRendering
-                                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
+                                        color: root.text1Col
                                     }
                                     Text {
                                         text: qsTr("Show system toast on account switch and quota depletion")
+                                        font.family: root.uiFontFamily
                                         font.pixelSize: 10
                                         renderType: Text.NativeRendering
-                                        color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
-                                        wrapMode: Text.WordWrap
+                                        color: root.text3Col
+                                        elide: Text.ElideRight
                                         Layout.fillWidth: true
                                     }
                                 }
 
-                                Switch {
+                                OmarchySwitch {
                                     id: notificationSwitch
-                                    Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-                                    padding: 0
-                                    implicitWidth: 38
-                                    implicitHeight: 22
                                     checked: true
-
-                                    indicator: Rectangle {
-                                        width: 38
-                                        height: 22
-                                        y: Math.round((parent.height - height) / 2)
-                                        radius: 0
-                                        color: notificationSwitch.checked ?
-                                               ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1") :
-                                               ((theme && theme.mode === "light") ? "#D5D2C6" : "#22362E")
-                                        border.color: (notificationSwitch.activeFocus || notificationSwitch.visualFocus) ? root.focusColor :
-                                                      (notificationSwitch.checked ?
-                                                          ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1") :
-                                                          ((theme && theme.mode === "light") ? "#9A9E96" : "#3B584C"))
-                                        border.width: 1
-
-                                        Rectangle {
-                                            x: notificationSwitch.checked ? parent.width - width - 3 : 3
-                                            y: 3
-                                            width: 14
-                                            height: 14
-                                            radius: 0
-                                            color: notificationSwitch.checked ?
-                                                   ((theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#0A1410") :
-                                                   ((theme && theme.mode === "light") ? "#FFFFFF" : "#83968C")
-                                            Behavior on x { NumberAnimation { duration: 120 } }
-                                        }
-                                    }
                                 }
                             }
 
                             Rectangle {
                                 Layout.fillWidth: true
                                 height: 1
-                                color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
+                                color: root.borderCol
                             }
 
-                            // 7. Mask Account Identifiers Switch
+                            // 2c. Mask Account Identifiers
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 12
 
                                 ColumnLayout {
                                     Layout.fillWidth: true
-                                    spacing: 1
+                                    spacing: 2
                                     Text {
                                         text: qsTr("Mask Account Identifiers")
+                                        font.family: root.uiFontFamily
                                         font.pixelSize: 12
                                         font.weight: Font.Medium
                                         renderType: Text.NativeRendering
-                                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
+                                        color: root.text1Col
                                     }
                                     Text {
                                         text: qsTr("Mask account usernames as ****** in table view")
+                                        font.family: root.uiFontFamily
                                         font.pixelSize: 10
                                         renderType: Text.NativeRendering
-                                        color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
-                                        wrapMode: Text.WordWrap
+                                        color: root.text3Col
+                                        elide: Text.ElideRight
                                         Layout.fillWidth: true
                                     }
                                 }
 
-                                Switch {
+                                OmarchySwitch {
                                     id: maskSwitch
-                                    Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-                                    padding: 0
-                                    implicitWidth: 38
-                                    implicitHeight: 22
                                     checked: backend ? Boolean(backend.masked) : false
                                     onToggled: {
                                         if (backend) backend.setMasked(checked);
                                     }
+                                }
+                            }
+                        }
+                    }
 
-                                    indicator: Rectangle {
-                                        width: 38
-                                        height: 22
-                                        y: Math.round((parent.height - height) / 2)
-                                        radius: 0
-                                        color: maskSwitch.checked ?
-                                               ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1") :
-                                               ((theme && theme.mode === "light") ? "#D5D2C6" : "#22362E")
-                                        border.color: (maskSwitch.activeFocus || maskSwitch.visualFocus) ? root.focusColor :
-                                                      (maskSwitch.checked ?
-                                                          ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1") :
-                                                          ((theme && theme.mode === "light") ? "#9A9E96" : "#3B584C"))
-                                        border.width: 1
+                    // ========================================================
+                    // SECTION 3: APPEARANCE (Popups open upward above footer)
+                    // ========================================================
+                    SectionEyebrow {
+                        objectName: "sectionAppearanceEyebrow"
+                        label: qsTr("APPEARANCE")
+                    }
 
-                                        Rectangle {
-                                            x: maskSwitch.checked ? parent.width - width - 3 : 3
-                                            y: 3
-                                            width: 14
-                                            height: 14
-                                            radius: 0
-                                            color: maskSwitch.checked ?
-                                                   ((theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#0A1410") :
-                                                   ((theme && theme.mode === "light") ? "#FFFFFF" : "#83968C")
-                                            Behavior on x { NumberAnimation { duration: 120 } }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: appearanceRow.implicitHeight + 20
+                        radius: 0
+                        color: root.cardCol
+                        border.color: root.borderCol
+                        border.width: 1
+
+                        RowLayout {
+                            id: appearanceRow
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            anchors.topMargin: 10
+                            anchors.bottomMargin: 10
+                            spacing: 10
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                spacing: 4
+
+                                Text {
+                                    text: qsTr("Theme")
+                                    font.family: root.uiFontFamily
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                    renderType: Text.NativeRendering
+                                    color: root.text2Col
+                                }
+
+                                OmarchyComboBox {
+                                    id: themeModeCombo
+                                    objectName: "themeModeCombo"
+                                    openUpward: true
+                                    Layout.fillWidth: true
+                                    model: [
+                                        { text: qsTr("Follow System"), value: "system" },
+                                        { text: qsTr("Dark"), value: "dark" },
+                                        { text: qsTr("Light"), value: "light" }
+                                    ]
+                                    onModelChanged: root.syncComboToValue(themeModeCombo, root.selectedThemeMode, 0)
+                                    onActivated: function(idx) {
+                                        var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
+                                        if (tIdx >= 0 && tIdx < model.length) {
+                                            var val = model[tIdx].value;
+                                            root.selectedThemeMode = val;
+                                            if (theme) theme.setThemeMode(val);
+                                            if (backend) backend.setThemeMode(val);
                                         }
                                     }
                                 }
                             }
-                        }
-                    }
 
-                    // 8 & 9. Paired Theme + Language (2-Column Grid)
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 10
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.preferredWidth: 1
-                            spacing: 4
-
-                            Text {
-                                text: qsTr("Theme")
-                                font.pixelSize: 11
-                                font.weight: Font.DemiBold
-                                renderType: Text.NativeRendering
-                                color: (theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : "#DCE7E1"
-                            }
-
-                            ComboBox {
-                                id: themeModeCombo
-                                objectName: "themeModeCombo"
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                Layout.preferredHeight: 30
-                                textRole: "text"
-                                valueRole: "value"
-                                model: [
-                                    { text: qsTr("Follow System"), value: "system" },
-                                    { text: qsTr("Dark Mode"), value: "dark" },
-                                    { text: qsTr("Light Mode (White Theme)"), value: "light" }
-                                ]
+                                Layout.preferredWidth: 1
+                                spacing: 4
 
-                                onModelChanged: root.syncComboToValue(themeModeCombo, root.selectedThemeMode, 0)
-                                onActivated: function(idx) {
-                                    var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
-                                    if (tIdx >= 0 && tIdx < model.length) {
-                                        var val = model[tIdx].value;
-                                        root.selectedThemeMode = val;
-                                        if (theme) theme.setThemeMode(val);
-                                        if (backend) backend.setThemeMode(val);
-                                    }
-                                }
-
-                                indicator: Text {
-                                    x: themeModeCombo.width - width - 9
-                                    y: themeModeCombo.topPadding + (themeModeCombo.availableHeight - height) / 2
-                                    text: "▼"
-                                    font.pixelSize: 8
-                                    renderType: Text.NativeRendering
-                                    color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
-                                }
-
-                                background: Rectangle {
-                                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
-                                    radius: 0
-                                    border.color: (parent.activeFocus || parent.visualFocus) ? root.focusColor :
-                                                  ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38E6F0EA")
-                                    border.width: 1
-                                }
-
-                                contentItem: Text {
-                                    leftPadding: 9
-                                    rightPadding: 22
-                                    text: themeModeCombo.displayText
+                                Text {
+                                    text: qsTr("Language")
+                                    font.family: root.uiFontFamily
                                     font.pixelSize: 11
+                                    font.weight: Font.DemiBold
                                     renderType: Text.NativeRendering
-                                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
-                                    verticalAlignment: Text.AlignVCenter
-                                    elide: Text.ElideRight
+                                    color: root.text2Col
                                 }
 
-                                delegate: ItemDelegate {
-                                    width: themeModeCombo.width - 4
-                                    height: 28
-                                    padding: 0
-                                    highlighted: themeModeCombo.highlightedIndex === index
-                                    contentItem: Text {
-                                        text: modelData.text
-                                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
-                                        font.pixelSize: 11
-                                        font.weight: themeModeCombo.currentIndex === index ? Font.DemiBold : Font.Normal
-                                        renderType: Text.NativeRendering
-                                        verticalAlignment: Text.AlignVCenter
-                                        leftPadding: 9
-                                        elide: Text.ElideRight
-                                    }
-                                    background: Rectangle {
-                                        color: highlighted ? ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#1A332B") :
-                                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18")
-                                        radius: 0
-                                    }
-                                    onClicked: {
-                                        themeModeCombo.currentIndex = index;
-                                        themeModeCombo.activated(index);
-                                        themeModeCombo.popup.close();
-                                    }
-                                }
-
-                                popup: Popup {
-                                    y: themeModeCombo.height + 2
-                                    width: themeModeCombo.width
-                                    implicitHeight: Math.min(180, contentItem.contentHeight + 4)
-                                    padding: 2
-                                    contentItem: ListView {
-                                        clip: true
-                                        implicitHeight: contentHeight
-                                        model: themeModeCombo.delegateModel
-                                        currentIndex: themeModeCombo.highlightedIndex
-                                        highlightMoveDuration: 0
-                                        boundsBehavior: Flickable.StopAtBounds
-                                    }
-                                    background: Rectangle {
-                                        color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
-                                        border.color: (theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38E6F0EA"
-                                        border.width: 1
-                                        radius: 0
-                                    }
-                                }
-                            }
-                        }
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.preferredWidth: 1
-                            spacing: 4
-
-                            Text {
-                                text: qsTr("Language")
-                                font.pixelSize: 11
-                                font.weight: Font.DemiBold
-                                renderType: Text.NativeRendering
-                                color: (theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : "#DCE7E1"
-                            }
-
-                            ComboBox {
-                                id: languageCombo
-                                objectName: "languageCombo"
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 30
-                                textRole: "text"
-                                valueRole: "value"
-                                model: [
-                                    { text: qsTr("Follow System"), value: "system" },
-                                    { text: "English", value: "en" },
-                                    { text: "简体中文", value: "zh-CN" }
-                                ]
-
-                                onModelChanged: root.syncComboToValue(languageCombo, root.selectedLang, 0)
-                                onActivated: function(idx) {
-                                    var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
-                                    if (tIdx >= 0 && tIdx < model.length) {
-                                        var val = model[tIdx].value;
-                                        root.selectedLang = val;
-                                        if (translator) translator.setLanguage(val);
-                                        root.restoreAllComboSelections();
-                                    }
-                                }
-
-                                indicator: Text {
-                                    x: languageCombo.width - width - 9
-                                    y: languageCombo.topPadding + (languageCombo.availableHeight - height) / 2
-                                    text: "▼"
-                                    font.pixelSize: 8
-                                    renderType: Text.NativeRendering
-                                    color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
-                                }
-
-                                background: Rectangle {
-                                    color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
-                                    radius: 0
-                                    border.color: (parent.activeFocus || parent.visualFocus) ? root.focusColor :
-                                                  ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38E6F0EA")
-                                    border.width: 1
-                                }
-
-                                contentItem: Text {
-                                    leftPadding: 9
-                                    rightPadding: 22
-                                    text: languageCombo.displayText
-                                    font.pixelSize: 11
-                                    renderType: Text.NativeRendering
-                                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
-                                    verticalAlignment: Text.AlignVCenter
-                                    elide: Text.ElideRight
-                                }
-
-                                delegate: ItemDelegate {
-                                    width: languageCombo.width - 4
-                                    height: 28
-                                    padding: 0
-                                    highlighted: languageCombo.highlightedIndex === index
-                                    contentItem: Text {
-                                        text: modelData.text
-                                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
-                                        font.pixelSize: 11
-                                        font.weight: languageCombo.currentIndex === index ? Font.DemiBold : Font.Normal
-                                        renderType: Text.NativeRendering
-                                        verticalAlignment: Text.AlignVCenter
-                                        leftPadding: 9
-                                        elide: Text.ElideRight
-                                    }
-                                    background: Rectangle {
-                                        color: highlighted ? ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#1A332B") :
-                                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18")
-                                        radius: 0
-                                    }
-                                    onClicked: {
-                                        languageCombo.currentIndex = index;
-                                        languageCombo.activated(index);
-                                        languageCombo.popup.close();
-                                    }
-                                }
-
-                                popup: Popup {
-                                    y: languageCombo.height + 2
-                                    width: languageCombo.width
-                                    implicitHeight: Math.min(180, contentItem.contentHeight + 4)
-                                    padding: 2
-                                    contentItem: ListView {
-                                        clip: true
-                                        implicitHeight: contentHeight
-                                        model: languageCombo.delegateModel
-                                        currentIndex: languageCombo.highlightedIndex
-                                        highlightMoveDuration: 0
-                                        boundsBehavior: Flickable.StopAtBounds
-                                    }
-                                    background: Rectangle {
-                                        color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
-                                        border.color: (theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38E6F0EA"
-                                        border.width: 1
-                                        radius: 0
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 9. Auto Refresh Policy Card
-                    Rectangle {
-                        Layout.fillWidth: true
-                        implicitHeight: autoRefreshRow.implicitHeight + 16
-                        radius: 0
-                        color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
-                        border.color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
-                        border.width: 1
-
-                        RowLayout {
-                            id: autoRefreshRow
-                            anchors.fill: parent
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 12
-                            anchors.topMargin: 8
-                            anchors.bottomMargin: 8
-                            spacing: 12
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: qsTr("Auto Refresh Policy")
-                                font.pixelSize: 11
-                                font.weight: Font.DemiBold
-                                renderType: Text.NativeRendering
-                                color: (theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : "#DCE7E1"
-                            }
-
-                            ComboBox {
-                                id: autoRefreshCombo
-                                objectName: "autoRefreshCombo"
-                                Layout.preferredWidth: 230
-                                Layout.preferredHeight: 30
-                                textRole: "text"
-                                valueRole: "value"
-                                model: [
-                                    { text: qsTr("Manual only"), value: 0 },
-                                    { text: qsTr("Every 30 min"), value: 1800 },
-                                    { text: qsTr("Every 1 hour"), value: 3600 },
-                                    { text: qsTr("Every 2 hours (Recommended)"), value: 7200 },
-                                    { text: qsTr("Every 4 hours"), value: 14400 }
-                                ]
-
-                                onModelChanged: root.syncComboToValue(autoRefreshCombo, root.selectedAutoRefresh, 3)
-                                onActivated: function(idx) {
-                                    var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
-                                    if (tIdx >= 0 && tIdx < model.length) {
-                                        root.selectedAutoRefresh = Number(model[tIdx].value);
-                                    }
-                                }
-
-                                indicator: Text {
-                                    x: autoRefreshCombo.width - width - 9
-                                    y: autoRefreshCombo.topPadding + (autoRefreshCombo.availableHeight - height) / 2
-                                    text: "▼"
-                                    font.pixelSize: 8
-                                    renderType: Text.NativeRendering
-                                    color: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : "#A8BEB4"
-                                }
-
-                                background: Rectangle {
-                                    color: (theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#162922"
-                                    radius: 0
-                                    border.color: (parent.activeFocus || parent.visualFocus) ? root.focusColor :
-                                                  ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38E6F0EA")
-                                    border.width: 1
-                                }
-
-                                contentItem: Text {
-                                    leftPadding: 9
-                                    rightPadding: 22
-                                    text: autoRefreshCombo.displayText
-                                    font.pixelSize: 11
-                                    renderType: Text.NativeRendering
-                                    color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
-                                    verticalAlignment: Text.AlignVCenter
-                                    elide: Text.ElideRight
-                                }
-
-                                delegate: ItemDelegate {
-                                    width: autoRefreshCombo.width - 4
-                                    height: 28
-                                    padding: 0
-                                    highlighted: autoRefreshCombo.highlightedIndex === index
-                                    contentItem: Text {
-                                        text: modelData.text
-                                        color: (theme && theme.text1 && theme.text1.charAt(0) === '#') ? theme.text1 : "#E6F0EA"
-                                        font.pixelSize: 11
-                                        font.weight: autoRefreshCombo.currentIndex === index ? Font.DemiBold : Font.Normal
-                                        renderType: Text.NativeRendering
-                                        verticalAlignment: Text.AlignVCenter
-                                        leftPadding: 9
-                                        elide: Text.ElideRight
-                                    }
-                                    background: Rectangle {
-                                        color: highlighted ? ((theme && theme.selection && theme.selection.charAt(0) === '#') ? theme.selection : "#1A332B") :
-                                               ((theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18")
-                                        radius: 0
-                                    }
-                                    onClicked: {
-                                        autoRefreshCombo.currentIndex = index;
-                                        autoRefreshCombo.activated(index);
-                                        autoRefreshCombo.popup.close();
-                                    }
-                                }
-
-                                popup: Popup {
-                                    y: autoRefreshCombo.height + 2
-                                    width: autoRefreshCombo.width
-                                    implicitHeight: Math.min(180, contentItem.contentHeight + 4)
-                                    padding: 2
-                                    contentItem: ListView {
-                                        clip: true
-                                        implicitHeight: contentHeight
-                                        model: autoRefreshCombo.delegateModel
-                                        currentIndex: autoRefreshCombo.highlightedIndex
-                                        highlightMoveDuration: 0
-                                        boundsBehavior: Flickable.StopAtBounds
-                                    }
-                                    background: Rectangle {
-                                        color: (theme && theme.surface2 && theme.surface2.charAt(0) === '#') ? theme.surface2 : "#0F1D18"
-                                        border.color: (theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38E6F0EA"
-                                        border.width: 1
-                                        radius: 0
+                                OmarchyComboBox {
+                                    id: languageCombo
+                                    objectName: "languageCombo"
+                                    openUpward: true
+                                    Layout.fillWidth: true
+                                    model: [
+                                        { text: qsTr("Follow System"), value: "system" },
+                                        { text: "English", value: "en" },
+                                        { text: "简体中文", value: "zh-CN" }
+                                    ]
+                                    onModelChanged: root.syncComboToValue(languageCombo, root.selectedLang, 0)
+                                    onActivated: function(idx) {
+                                        var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
+                                        if (tIdx >= 0 && tIdx < model.length) {
+                                            var val = model[tIdx].value;
+                                            root.selectedLang = val;
+                                            if (translator) translator.setLanguage(val);
+                                        }
                                     }
                                 }
                             }
@@ -1428,16 +1166,15 @@ Dialog {
         // Dialog Footer
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 48
+            Layout.preferredHeight: 46
             radius: 0
-            color: (theme && theme.surfaceTop && theme.surfaceTop.charAt(0) === '#') ? theme.surfaceTop :
-                   ((theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : "#0F1D18")
+            color: (theme && theme.surfaceTop && theme.surfaceTop.charAt(0) === '#') ? theme.surfaceTop : root.cardCol
 
             Rectangle {
                 anchors.top: parent.top
                 width: parent.width
                 height: 1
-                color: (theme && theme.border && theme.border.charAt(0) === '#') ? theme.border : "#1AE6F0EA"
+                color: root.borderCol
                 radius: 0
             }
 
@@ -1445,29 +1182,30 @@ Dialog {
                 anchors.fill: parent
                 anchors.leftMargin: 16
                 anchors.rightMargin: 16
-                spacing: 10
+                spacing: 8
 
                 Button {
                     text: qsTr("+ Add Account")
-                    Layout.preferredHeight: 30
-                    Layout.minimumWidth: 92
+                    Layout.preferredHeight: 28
+                    Layout.minimumWidth: 90
                     padding: 0
                     leftPadding: 10
                     rightPadding: 10
                     flat: true
                     focusPolicy: Qt.StrongFocus
                     background: Rectangle {
-                        color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1A3129") :
-                               Qt.alpha((theme && theme.accent) ? theme.accent : "#8BCBB1", 0.12)
+                        color: parent.hovered ? root.hoverCol : root.fieldCol
                         radius: 0
-                        border.color: parent.visualFocus ? root.focusColor : ((theme && theme.accent) ? theme.accent : "#8BCBB1")
+                        border.color: parent.visualFocus ? root.focusColor :
+                                      (parent.hovered ? root.accentCol : root.controlBorderCol)
                         border.width: 1
                     }
                     contentItem: Text {
                         text: parent.text
-                        color: (theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#E6F0EA")
+                        color: parent.hovered ? root.accentTextCol : root.text2Col
+                        font.family: root.uiFontFamily
                         font.pixelSize: 11
-                        font.weight: Font.DemiBold
+                        font.weight: Font.Medium
                         renderType: Text.NativeRendering
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
@@ -1479,22 +1217,23 @@ Dialog {
 
                 Button {
                     text: qsTr("Cancel")
-                    Layout.preferredHeight: 30
-                    Layout.preferredWidth: 74
+                    Layout.preferredHeight: 28
+                    Layout.preferredWidth: 72
                     padding: 0
                     flat: true
                     focusPolicy: Qt.StrongFocus
                     background: Rectangle {
-                        color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1A3129") : "transparent"
+                        color: parent.hovered ? root.hoverCol : "transparent"
                         radius: 0
-                        border.color: parent.visualFocus ? root.focusColor :
-                                      ((theme && theme.controlBorder && theme.controlBorder.charAt(0) === '#') ? theme.controlBorder : "#38E6F0EA")
+                        border.color: parent.visualFocus ? root.focusColor : root.controlBorderCol
                         border.width: 1
                     }
                     contentItem: Text {
                         text: parent.text
-                        color: (theme && theme.text2 && theme.text2.charAt(0) === '#') ? theme.text2 : "#DCE7E1"
+                        color: root.text2Col
+                        font.family: root.uiFontFamily
                         font.pixelSize: 11
+                        font.weight: Font.Medium
                         renderType: Text.NativeRendering
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
@@ -1504,22 +1243,23 @@ Dialog {
 
                 Button {
                     text: qsTr("Save & Apply")
-                    Layout.preferredHeight: 30
-                    Layout.minimumWidth: 90
+                    Layout.preferredHeight: 28
+                    Layout.minimumWidth: 92
                     padding: 0
                     leftPadding: 12
                     rightPadding: 12
                     focusPolicy: Qt.StrongFocus
                     background: Rectangle {
-                        color: (theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1"
+                        color: root.accentCol
                         radius: 0
                         border.width: parent.visualFocus ? 1 : 0
                         border.color: root.focusColor
-                        opacity: parent.pressed ? 0.85 : (parent.hovered ? 0.94 : 1.0)
+                        opacity: parent.pressed ? 0.86 : (parent.hovered ? 0.94 : 1.0)
                     }
                     contentItem: Text {
                         text: parent.text
                         color: (theme && theme.accentForeground && theme.accentForeground.length > 0) ? theme.accentForeground : "#0A1410"
+                        font.family: root.uiFontFamily
                         font.pixelSize: 11
                         font.weight: Font.DemiBold
                         renderType: Text.NativeRendering

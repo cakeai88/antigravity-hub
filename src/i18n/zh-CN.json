@@ -163,9 +163,9 @@
   "Mask Account Identifiers": "账号脱敏呈现",
   "Mask account usernames as ****** in table view": "在表格中以 ****** 格式对账号进行完全脱敏呈现",
   "Enable account privacy masking by default": "开启账号隐私打码 (截图分享保护)",
-  "Theme": "主题模式",
+  "Dark": "暗色",
+  "Light": "亮色",
   "Dark Mode": "暗色",
-  "Light Mode (White Theme)": "亮色 (白色主题)",
   "Follow System": "跟随系统",
   "Table Density": "表格显示密度",
   "Compact (32px)": "Magpie 极简高密 (32px)",
@@ -462,5 +462,9 @@
   "Switch to FREE": "切为 FREE",
   "Switch to PRO": "切为 PRO",
   "Region Restricted": "地区受限",
-  "Click Unlock to open Google region form": "点击解锁打开 Google 地区更改表单"
+  "Click Unlock to open Google region form": "点击解锁打开 Google 地区更改表单",
+  "ROTATION & QUOTA": "轮换与配额",
+  "AUTOMATION & DISPLAY": "运行偏好",
+  "APPEARANCE": "外观与语言",
+  "Staggered 1-token warmup for idle PRO accounts": "空闲 PRO 账号错峰 1-token 预热，锁定 5H 倒计时"
 }

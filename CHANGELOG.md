@@ -4,6 +4,15 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.5.10] - 2026-12-07
+
+### Fixed
+- **Default `"system"` Theme Toggle Zero-No-Op Fix (Linux Qt6 + macOS Web)**: Fixed a state normalization mismatch where default `backend.themeMode == "system"` fell through `cycleTheme()`'s `"auto"` check and performed a redundant dark-to-dark transition before flipping to light on the second click. Both Linux Qt6 (`HeaderBar.qml`) and macOS Web (`dashboard.js`) now normalize `"system"` and `"auto"` identically against the single live OS theme source of truth, guaranteeing an immediate Dark/Light flip on the very first click from any starting mode and localizing the theme button tooltip cleanly.
+- **Clean Theme Dropdown Copy**: Removed the redundant `(White Theme)` / `(白色主题)` and `(Auto)` / `(Dark)` / `(Light)` parenthetical annotations across Linux Qt6 (`SettingsDialog.qml`, `en.json`, `zh-CN.json`) and macOS Web (`hub/server.py`, `hub/dashboard.js`).
+
+### Changed
+- **Refined Omarchy Settings Dialog UI (Linux Qt6 + macOS Web)**: Reorganized Preferences into three crisp architectural sections (`ROTATION & QUOTA`, `AUTOMATION & DISPLAY`, `APPEARANCE`) with emerald micro-eyebrow ticks, unified 2-column vertical alignment, explicit `uiFont` / `monoFont` typography, compact `32x18` mineral switches, refined `10x14` threshold slider handles, enhanced dropdown items with active left indicator bars and checkmarks, and smart upward-opening popups on the bottom `Theme` and `Language` selectors so menus never collide with footer action buttons.
+
 ## [5.5.9] - 2026-12-07
 
 ### Changed
@@ -108,6 +117,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - Initial v4 release featuring the tight-fit adaptive window, three-tier quota matrix UI, and automated quota-aware account rotation daemon.
 
+[5.5.10]: https://github.com/dunova/antigravity-hub/compare/v5.5.9...v5.5.10
 [5.5.9]: https://github.com/dunova/antigravity-hub/compare/v5.5.8...v5.5.9
 [5.5.8]: https://github.com/dunova/antigravity-hub/compare/v5.5.7...v5.5.8
 [5.5.7]: https://github.com/dunova/antigravity-hub/compare/v5.5.6...v5.5.7
