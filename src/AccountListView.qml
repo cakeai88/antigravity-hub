@@ -1271,6 +1271,7 @@ Item {
                         Rectangle {
                             objectName: "activeRowFrame"
                             anchors.fill: parent
+                            anchors.rightMargin: 6
                             color: "transparent"
                             radius: 0
                             border.width: 1
@@ -1328,6 +1329,7 @@ Item {
                         Rectangle {
                             objectName: "keyboardFocusFrame"
                             anchors.fill: parent
+                            anchors.rightMargin: 6
                             anchors.bottomMargin: 1
                             color: "transparent"
                             radius: 0

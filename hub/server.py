@@ -32,13 +32,13 @@ import uuid
 import hashlib
 import secrets
 from html import escape as html_escape
-from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer as _StdlibThreadingHTTPServer, BaseHTTPRequestHandler
 from typing import Dict, Any, List, Optional, Tuple
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-def _load_repo_version(default: str = "5.7.3") -> str:
+def _load_repo_version(default: str = "5.7.4") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -50,7 +50,7 @@ def _load_repo_version(default: str = "5.7.3") -> str:
     return default
 
 
-__version__ = "5.7.3"
+__version__ = "5.7.4"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -5495,7 +5495,7 @@ def render_dashboard_html(accept_language: str = "") -> str:
 <html lang="{eff_lang}" data-lang-pref="{lang_pref}" data-theme="{theme_pref}" data-theme-pref="{theme_pref}" data-account-mask="{mask_pref}">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Antigravity Hub</title>
     <link rel="icon" type="image/svg+xml" href="/icon.svg?v={__version__}">
     <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png?v={__version__}">
@@ -5618,8 +5618,8 @@ def render_dashboard_html(accept_language: str = "") -> str:
                 <div id="pagination-bar" class="pagination-inline"{pag_hidden}>
                     <span class="page-size-tag">20 / 页</span>
                     <span id="page-info">1 / {total_pages}</span>
-                    <button type="button" id="btn-prev-page" onclick="changePage(-1)" disabled>‹</button>
-                    <button type="button" id="btn-next-page" onclick="changePage(1)" disabled>›</button>
+                    <button type="button" id="btn-prev-page" class="btn-page" onclick="changePage(-1)" disabled>‹</button>
+                    <button type="button" id="btn-next-page" class="btn-page" onclick="changePage(1)" disabled>›</button>
                 </div>
             </div>
         </footer>
@@ -6217,10 +6217,11 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
             if not state_valid:
                 invalid_html = (
                     '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
+                    '<meta name="viewport" content="width=device-width, initial-scale=1.0">'
                     '<title>Invalid OAuth State</title>'
                     '<style>body{background:#0A1410;color:#E6F0EA;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;'
                     'display:flex;align-items:center;justify-content:center;height:100vh;margin:0;}'
-                    '.box{background:#12221D;border:1px solid #A83A49;padding:20px 24px;max-width:440px;}'
+                    '.box{background:#12221D;border:1px solid #A83A49;padding:20px 24px;width:min(460px,calc(100vw - 32px));box-sizing:border-box;}'
                     '.hdr{color:#EFAEB3;font-weight:700;margin-bottom:8px;}</style></head>'
                     '<body><div class="box"><div class="hdr">Invalid or Expired OAuth State</div>'
                     '<div>This authorization link is invalid, expired, or has already been used. '
@@ -6265,10 +6266,10 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
             safe_title = html_escape(title_text, quote=True)
             safe_msg = html_escape(str(msg), quote=True)
             cb_html = f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>{safe_title}</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>{safe_title}</title>
 <style>
 body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; display:flex; align-items:center; justify-content:center; height:100vh; margin:0; }}
-.box {{ background:#FFFFFF; border:2px solid #111827; width:460px; overflow:hidden; }}
+.box {{ background:#FFFFFF; border:2px solid #111827; width:min(460px, calc(100vw - 32px)); box-sizing:border-box; overflow:hidden; }}
 .hdr {{ background:{bg_color}; color:#000000; padding:14px 18px; font-size:14px; font-weight:700; border-bottom:2px solid #111827; }}
 .bdy {{ padding:20px 18px; font-size:13px; line-height:1.6; color:#111827; word-break:break-word; }}
 </style></head><body>
@@ -7189,6 +7190,10 @@ def start_background_workers():
     t_ingest.start()
     t_quota.start()
     t_warmup.start()
+
+
+class ThreadingHTTPServer(_StdlibThreadingHTTPServer):
+    request_queue_size = 64
 
 
 def run_server(port: int = SERVER_PORT):

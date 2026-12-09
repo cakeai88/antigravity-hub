@@ -10,10 +10,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private let hubURL = URL(string: "http://127.0.0.1:18088")!
     private let daemonLabel = "com.dunova.antigravity-hub.daemon"
 
-    private let fixedContentWidth: CGFloat = 544.0
-    private let defaultContentSize = NSSize(width: 544, height: 762)
-    private let minContentSize = NSSize(width: 544, height: 496)
-    private var fixedFrameWidth: CGFloat = 544.0
+    private let defaultContentWidth: CGFloat = 584.0
+    private let minBaseContentWidth: CGFloat = 568.0
+    private let maxBaseContentWidth: CGFloat = 820.0
+    private let defaultContentSize = NSSize(width: 584, height: 766)
+    private let minContentSize = NSSize(width: 568, height: 496)
+    private var baseContentWidth: CGFloat = 584.0
+    private var isAdjustingWindowProgrammatically = false
     private let darkTitlebarColor = NSColor(srgbRed: 0x12 / 255.0, green: 0x22 / 255.0, blue: 0x1D / 255.0, alpha: 1.0)
     private let lightTitlebarColor = NSColor(srgbRed: 0xFF / 255.0, green: 0xFF / 255.0, blue: 0xFF / 255.0, alpha: 1.0)
     private var screenshotPath: String?
@@ -78,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        NotificationCenter.default.removeObserver(self)
         teardownOwnedBackendProcess()
     }
 
@@ -172,10 +176,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         window.titlebarAppearsTransparent = true
         window.collectionBehavior = [.fullScreenNone]
         window.standardWindowButton(.zoomButton)?.isEnabled = false
-        window.contentMinSize = minContentSize
-        window.contentMaxSize = NSSize(width: fixedContentWidth, height: maxVisibleContentHeight())
+        updateWindowSizeConstraints()
         window.setContentSize(initialSize)
-        fixedFrameWidth = window.frameRect(forContentRect: NSRect(origin: .zero, size: defaultContentSize)).width
 
         if forcedTheme == "dark" {
             window.appearance = NSAppearance(named: .darkAqua)
@@ -188,9 +190,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             applyWindowBackground(isDark: darkNow)
         }
         centerWindowWithinVisibleFrame()
+        baseContentWidth = max(
+            minBaseContentWidth,
+            min(maxBaseContentWidth, window.contentRect(forFrameRect: window.frame).width)
+        )
 
         let config = WKWebViewConfiguration()
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        config.userContentController.addUserScript(makeNativeHostUserScript())
         config.userContentController.add(self, name: "hubTheme")
         config.userContentController.add(self, name: "hubResize")
         config.userContentController.add(self, name: "hubDiagAction")
@@ -201,9 +208,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         webView.setValue(false, forKey: "drawsBackground")
         webView.autoresizingMask = [.width, .height]
 
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handlePreferredScrollerStyleChanged(_:)),
+            name: NSScroller.preferredScrollerStyleDidChangeNotification,
+            object: nil
+        )
+
         window.contentView = webView
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func macOSScrollerMetadata() -> (style: String, widthPx: Int) {
+        let style = NSScroller.preferredScrollerStyle == .legacy ? "legacy" : "overlay"
+        let rawWidth = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
+        let widthPx = max(1, Int(ceil(rawWidth)))
+        return (style, widthPx)
+    }
+
+    private func buildNativeHostJS(triggerSync: Bool) -> String {
+        let meta = macOSScrollerMetadata()
+        let syncSnippet = triggerSync
+            ? "if (window.hubApp && window.hubApp.syncScrollbarGutter) { window.hubApp.syncScrollbarGutter(); }"
+            : ""
+        return """
+        (function() {
+            var applyHostMeta = function() {
+                var root = document.documentElement;
+                if (!root) return false;
+                root.dataset.nativeApp = 'macos';
+                root.style.setProperty('--ag-macos-scroller-style', '\(meta.style)');
+                root.style.setProperty('--ag-macos-scroller-width', '\(meta.widthPx)px');
+                return true;
+            };
+            if (!applyHostMeta()) {
+                document.addEventListener('DOMContentLoaded', applyHostMeta, { once: true });
+            }
+            \(syncSnippet)
+        })();
+        """
+    }
+
+    private func makeNativeHostUserScript() -> WKUserScript {
+        return WKUserScript(
+            source: buildNativeHostJS(triggerSync: false),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+    }
+
+    @objc private func handlePreferredScrollerStyleChanged(_ notification: Notification) {
+        DispatchQueue.main.async {
+            guard let wv = self.webView else { return }
+            let ucc = wv.configuration.userContentController
+            ucc.removeAllUserScripts()
+            ucc.addUserScript(self.makeNativeHostUserScript())
+            wv.evaluateJavaScript(self.buildNativeHostJS(triggerSync: true), completionHandler: nil)
+        }
     }
 
     private func readLocalAccountCount() -> Int? {
@@ -233,6 +295,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         return 32.0
     }
 
+    private func currentZoomScale() -> CGFloat {
+        guard let wv = webView else { return 1.0 }
+        return max(1.0, wv.pageZoom)
+    }
+
+    private func horizontalFrameChromeWidth() -> CGFloat {
+        guard let win = window else { return 0.0 }
+        let delta = win.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 100, height: 100)).width - 100.0
+        return max(0.0, delta)
+    }
+
+    private func maxVisibleContentWidth() -> CGFloat {
+        guard let visible = (window?.screen ?? NSScreen.main)?.visibleFrame else {
+            return maxBaseContentWidth
+        }
+        return max(320.0, floor(visible.width - horizontalFrameChromeWidth()))
+    }
+
+    private func currentMinContentWidth() -> CGFloat {
+        let scaled = ceil(minBaseContentWidth * currentZoomScale())
+        return min(scaled, maxVisibleContentWidth())
+    }
+
+    private func currentMaxContentWidth() -> CGFloat {
+        let minW = currentMinContentWidth()
+        let scaled = ceil(maxBaseContentWidth * currentZoomScale())
+        return max(minW, min(scaled, maxVisibleContentWidth()))
+    }
+
+    private func frameWidth(forContentWidth contentWidth: CGFloat) -> CGFloat {
+        guard let win = window else { return contentWidth }
+        return win.frameRect(forContentRect: NSRect(x: 0, y: 0, width: contentWidth, height: minContentSize.height)).width
+    }
+
+    private func currentMinFrameWidth() -> CGFloat {
+        return frameWidth(forContentWidth: currentMinContentWidth())
+    }
+
+    private func currentMaxFrameWidth() -> CGFloat {
+        return frameWidth(forContentWidth: currentMaxContentWidth())
+    }
+
+    private func updateWindowSizeConstraints() {
+        guard let win = window else { return }
+        win.contentMinSize = NSSize(width: currentMinContentWidth(), height: minContentSize.height)
+        win.contentMaxSize = NSSize(width: currentMaxContentWidth(), height: maxVisibleContentHeight())
+    }
+
     private func maxVisibleContentHeight() -> CGFloat {
         guard let visible = (window?.screen ?? NSScreen.main)?.visibleFrame else {
             return 920.0
@@ -241,26 +351,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         return max(minContentSize.height, visible.height - titleBarHeight - 12.0)
     }
 
+    private func preferredContentHeight(forAccountCount count: Int) -> CGFloat {
+        let rows = max(9, min(20, count))
+        return CGFloat(158 + rows * 38)
+    }
+
     private func clampedInitialContentSize() -> NSSize {
         let preferredH: CGFloat
         if let cnt = readLocalAccountCount() {
-            let rows = max(9, min(20, cnt))
-            preferredH = CGFloat(154 + rows * 38)
+            preferredH = preferredContentHeight(forAccountCount: cnt)
         } else {
             preferredH = defaultContentSize.height
         }
         guard let visible = NSScreen.main?.visibleFrame else {
-            return NSSize(width: fixedContentWidth, height: preferredH)
+            return NSSize(width: defaultContentWidth, height: preferredH)
         }
+        let maxW = max(320.0, floor(visible.width))
         let maxH = max(minContentSize.height, visible.height - 32.0 - 16.0)
         return NSSize(
-            width: fixedContentWidth,
+            width: min(defaultContentWidth, maxW),
             height: min(preferredH, maxH)
         )
     }
 
     func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
-        return NSSize(width: fixedFrameWidth, height: frameSize.height)
+        let clampedW = max(currentMinFrameWidth(), min(currentMaxFrameWidth(), frameSize.width))
+        return NSSize(width: clampedW, height: frameSize.height)
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard !isAdjustingWindowProgrammatically, let win = window else { return }
+        let contentW = win.contentRect(forFrameRect: win.frame).width
+        let unzoomed = contentW / currentZoomScale()
+        baseContentWidth = max(minBaseContentWidth, min(maxBaseContentWidth, unzoomed))
+    }
+
+    func windowDidChangeScreen(_ notification: Notification) {
+        updateWindowSizeConstraints()
     }
 
     private func centerWindowWithinVisibleFrame() {
@@ -277,7 +404,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
         frame.origin.x = visible.origin.x + floor((visible.width - frame.width) / 2.0)
         frame.origin.y = visible.origin.y + floor((visible.height - frame.height) / 2.0)
+        isAdjustingWindowProgrammatically = true
         window.setFrame(frame, display: false)
+        isAdjustingWindowProgrammatically = false
     }
 
     // MARK: - Menu Actions & LaunchAgent Management
@@ -480,33 +609,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         evalHubJS("if (window.hubApp && window.hubApp.openHelp) { window.hubApp.openHelp(); } else { window.dispatchEvent(new KeyboardEvent('keydown', { key: '?' })); }")
     }
 
+    private func applyPageZoom(_ targetZoom: CGFloat) {
+        guard let wv = webView else { return }
+        let clampedZoom = max(0.8, min(1.5, round(targetZoom * 10.0) / 10.0))
+        wv.pageZoom = clampedZoom
+        updateWindowSizeConstraints()
+
+        let minW = currentMinContentWidth()
+        let maxW = currentMaxContentWidth()
+        let targetContentW = max(minW, min(maxW, ceil(baseContentWidth * currentZoomScale())))
+        let targetFrameW = frameWidth(forContentWidth: targetContentW)
+
+        let oldFrame = window.frame
+        if abs(oldFrame.width - targetFrameW) >= 1.0 {
+            var newFrame = oldFrame
+            let deltaW = targetFrameW - oldFrame.width
+            newFrame.size.width = targetFrameW
+            newFrame.origin.x = oldFrame.origin.x - floor(deltaW / 2.0)
+            if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
+                if newFrame.width > visible.width {
+                    newFrame.size.width = visible.width
+                }
+                if newFrame.maxX > visible.maxX {
+                    newFrame.origin.x = visible.maxX - newFrame.width
+                }
+                if newFrame.origin.x < visible.origin.x {
+                    newFrame.origin.x = visible.origin.x
+                }
+            }
+            isAdjustingWindowProgrammatically = true
+            window.setFrame(newFrame, display: true, animate: false)
+            isAdjustingWindowProgrammatically = false
+        }
+
+        evalHubJS("if (window.hubApp && window.hubApp.syncScrollbarGutter) { window.hubApp.syncScrollbarGutter(); }")
+    }
+
     @objc private func zoomReset() {
-        webView.pageZoom = 1.0
+        applyPageZoom(1.0)
     }
 
     @objc private func zoomIn() {
-        webView.pageZoom = min(1.5, webView.pageZoom + 0.1)
+        guard let wv = webView else { return }
+        applyPageZoom(wv.pageZoom + 0.1)
     }
 
     @objc private func zoomOut() {
-        webView.pageZoom = max(0.8, webView.pageZoom - 0.1)
+        guard let wv = webView else { return }
+        applyPageZoom(wv.pageZoom - 0.1)
     }
 
-    // Adaptive vertical window height while strictly preserving locked 544px width
+    // Adaptive vertical window height while preserving user window width within min and max bounds
     private func applyAdaptiveContentHeight(_ requestedHeight: CGFloat, centerIfInitial: Bool = false) {
+        updateWindowSizeConstraints()
         let maxH = maxVisibleContentHeight()
         let clampedH = max(minContentSize.height, min(maxH, ceil(requestedHeight)))
-        window.contentMaxSize = NSSize(width: fixedContentWidth, height: maxH)
-        let currentContentH = window.contentRect(forFrameRect: window.frame).height
-        if abs(currentContentH - clampedH) < 1.0 && !centerIfInitial {
+        let oldFrame = window.frame
+        let currentContentRect = window.contentRect(forFrameRect: oldFrame)
+        let targetFrameW = max(currentMinFrameWidth(), min(currentMaxFrameWidth(), oldFrame.width))
+        let widthChanged = abs(oldFrame.width - targetFrameW) >= 1.0
+        let heightChanged = abs(currentContentRect.height - clampedH) >= 1.0
+        if !heightChanged && !widthChanged && !centerIfInitial {
             return
         }
-        let oldFrame = window.frame
-        let targetFrameSize = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: fixedContentWidth, height: clampedH)).size
+        let targetContentW = max(currentMinContentWidth(), min(currentMaxContentWidth(), currentContentRect.width))
+        let targetFrameSize = window.frameRect(
+            forContentRect: NSRect(x: 0, y: 0, width: targetContentW, height: clampedH)
+        ).size
         var newFrame = NSRect(
             x: oldFrame.origin.x,
             y: oldFrame.origin.y + (oldFrame.height - targetFrameSize.height),
-            width: fixedFrameWidth,
+            width: targetFrameW,
             height: targetFrameSize.height
         )
         if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
@@ -514,6 +687,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 newFrame.origin.x = visible.origin.x + floor((visible.width - newFrame.width) / 2.0)
                 newFrame.origin.y = visible.origin.y + floor((visible.height - newFrame.height) / 2.0)
             } else {
+                if widthChanged {
+                    if newFrame.maxX > visible.maxX {
+                        newFrame.origin.x = visible.maxX - newFrame.width
+                    }
+                    if newFrame.origin.x < visible.origin.x {
+                        newFrame.origin.x = visible.origin.x
+                    }
+                }
                 if newFrame.origin.y < visible.origin.y {
                     newFrame.origin.y = visible.origin.y
                 }
@@ -522,7 +703,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 }
             }
         }
+        isAdjustingWindowProgrammatically = true
         window.setFrame(newFrame, display: true, animate: false)
+        isAdjustingWindowProgrammatically = false
     }
 
     // MARK: - WKScriptMessageHandler (Theme, Adaptive Height, Diagnostics)
@@ -1083,8 +1266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
             DispatchQueue.main.async {
                 if let cnt = initialAccountCount, cnt > 0 {
-                    let rows = max(9, min(20, cnt))
-                    let targetH = CGFloat(154 + rows * 38)
+                    let targetH = self.preferredContentHeight(forAccountCount: cnt)
                     self.applyAdaptiveContentHeight(targetH, centerIfInitial: true)
                 }
                 var loadURL = self.hubURL

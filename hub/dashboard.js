@@ -270,7 +270,8 @@
         refreshPollTimerId: null,
         refreshWatchdogId: null,
         lastRefreshVersion: 0,
-        refreshingEmails: new Set()
+        refreshingEmails: new Set(),
+        lastEffectiveRowCount: -1
     };
 
     function lsGet(key, fallback) {
@@ -851,6 +852,8 @@
         if (cancelBtn) cancelBtn.textContent = cfg.cancelText || t('confirmCancel');
         backdrop.classList.add('show');
         backdrop.hidden = false;
+        syncScrollbarGutter();
+        scheduleSyncScrollbarGutter();
         setTimeout(() => {
             if (cfg.warning && cancelBtn) cancelBtn.focus();
             else if (okBtn) okBtn.focus();
@@ -885,6 +888,8 @@
         }
         backdrop.classList.add('show');
         backdrop.hidden = false;
+        syncScrollbarGutter();
+        scheduleSyncScrollbarGutter();
     }
 
     function closeHelpModal() {
@@ -1265,11 +1270,9 @@
         const needPagination = totalMatched > PAGE_SIZE;
         if (pagBar) {
             pagBar.hidden = !needPagination;
-            pagBar.style.display = needPagination ? 'inline-flex' : 'none';
         }
         if (shortcutsHint) {
             shortcutsHint.hidden = needPagination;
-            shortcutsHint.style.display = needPagination ? 'none' : 'inline-flex';
         }
 
         const pageInfo = document.getElementById('page-info') || document.getElementById('page-indicator');
@@ -1280,36 +1283,153 @@
         if (btnPrev) btnPrev.disabled = state.currentPage <= 1;
         if (btnNext) btnNext.disabled = state.currentPage >= totalPages;
 
+        const displayRowCount = totalMatched > 0 ? Math.min(PAGE_SIZE, totalMatched) : allRows.length;
+        state.lastEffectiveRowCount = displayRowCount;
         restoreSelectionState();
         applyFocusHighlight();
-        notifyNativeWindowHeight(allRows.length);
+        notifyNativeWindowHeight(displayRowCount);
+        syncScrollbarGutter();
+    }
+
+    let _scrollbarSyncRafId = 0;
+    let _scrollbarResizeObserver = null;
+
+    function measureScrollport(el) {
+        if (!el) return { visible: false, hasV: false, nativeSbw: 0, overlayV: false };
+        const cs = window.getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || el.clientHeight <= 0 || el.clientWidth <= 0) {
+            return { visible: false, hasV: false, nativeSbw: 0, overlayV: false };
+        }
+        const hasV = el.scrollHeight > el.clientHeight + 1;
+        const borderLR = (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0);
+        const nativeSbw = Math.max(0, Math.round(el.offsetWidth - el.clientWidth - borderLR));
+        const overlayV = hasV && nativeSbw === 0;
+        return { visible: true, hasV: hasV, nativeSbw: nativeSbw, overlayV: overlayV };
+    }
+
+    function setCssVarIfChanged(el, prop, val) {
+        if (!el) return;
+        if (el.style.getPropertyValue(prop) !== val) {
+            el.style.setProperty(prop, val);
+        }
+    }
+
+    function syncScrollbarGutter() {
+        try {
+            const tw = getTableWrap();
+            if (tw) {
+                const m = measureScrollport(tw);
+                const gutterVal = m.overlayV ? '14px' : '0px';
+                tw.classList.toggle('has-vscroll', m.hasV);
+                tw.classList.toggle('has-overlay-vscroll', m.overlayV);
+                setCssVarIfChanged(tw, '--ag-table-overlay-gutter', gutterVal);
+                setCssVarIfChanged(document.documentElement, '--ag-table-overlay-gutter', gutterVal);
+            }
+
+            let anyModalOverlay = false;
+            document.querySelectorAll('.modal-body, .settings-body, .import-body-content').forEach(el => {
+                const m = measureScrollport(el);
+                if (!m.visible) {
+                    el.classList.remove('has-vscroll', 'has-overlay-vscroll');
+                    setCssVarIfChanged(el, '--ag-modal-overlay-gutter', '0px');
+                    return;
+                }
+                const gutterVal = m.overlayV ? '12px' : '0px';
+                if (m.overlayV) anyModalOverlay = true;
+                el.classList.toggle('has-vscroll', m.hasV);
+                el.classList.toggle('has-overlay-vscroll', m.overlayV);
+                setCssVarIfChanged(el, '--ag-modal-overlay-gutter', gutterVal);
+            });
+            setCssVarIfChanged(document.documentElement, '--ag-modal-overlay-gutter', anyModalOverlay ? '12px' : '0px');
+        } catch (e) {}
+    }
+
+    function scheduleSyncScrollbarGutter() {
+        if (_scrollbarSyncRafId) return;
+        if (typeof window.requestAnimationFrame === 'function') {
+            _scrollbarSyncRafId = window.requestAnimationFrame(() => {
+                _scrollbarSyncRafId = 0;
+                syncScrollbarGutter();
+            });
+        } else {
+            syncScrollbarGutter();
+        }
     }
 
     let _lastPostedHeight = 0;
+    let _lastHeightLayoutKey = '';
+    let _heightMeasureRafId = 0;
+
+    function getEffectiveRowCountForHeight() {
+        if (typeof state.lastEffectiveRowCount === 'number' && state.lastEffectiveRowCount >= 0) {
+            return state.lastEffectiveRowCount;
+        }
+        const vis = getVisibleRows().length;
+        return vis > 0 ? vis : getRows().length;
+    }
+
     function notifyNativeWindowHeight(totalRows) {
         try {
             const bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.hubResize;
-            if (!bridge) return;
-            const count = totalRows > 0 ? totalRows : 15;
+            if (!bridge) {
+                scheduleSyncScrollbarGutter();
+                return;
+            }
+            const rawCount = typeof totalRows === 'number' ? totalRows : getEffectiveRowCountForHeight();
+            const count = rawCount > 0 ? rawCount : 15;
             const visibleRows = Math.max(9, Math.min(PAGE_SIZE, count));
             const batchBar = document.getElementById('batch-action-bar');
             const offlineBar = document.getElementById('offline-banner');
-            const extraH = ((batchBar && !batchBar.hidden) ? 38 : 0) + ((offlineBar && !offlineBar.hidden) ? 32 : 0);
-            let targetH = 154 + visibleRows * 38 + extraH;
-            // Measure actual DOM table overflow when all rows fit on one page so the last row is never clipped
-            if (count <= PAGE_SIZE) {
-                const tw = document.querySelector('.table-wrap');
-                if (tw && tw.clientHeight > 0 && tw.scrollHeight > tw.clientHeight + 1) {
-                    const overflow = Math.ceil(tw.scrollHeight - tw.clientHeight);
-                    const domBasedH = Math.ceil(window.innerHeight + overflow);
-                    if (domBasedH > targetH && domBasedH <= 154 + PAGE_SIZE * 38 + extraH + 40) {
-                        targetH = domBasedH;
-                    }
-                }
+            const batchVisible = Boolean(batchBar && !batchBar.hidden);
+            const offlineVisible = Boolean(offlineBar && !offlineBar.hidden);
+            const extraH = (batchVisible ? 38 : 0) + (offlineVisible ? 32 : 0);
+            const chromeBase = 158;
+            const layoutKey = visibleRows + '|' + (batchVisible ? 1 : 0) + '|' + (offlineVisible ? 1 : 0);
+
+            // Preserve manual user vertical resize on background polls when row count and banners are unchanged
+            if (layoutKey === _lastHeightLayoutKey) {
+                scheduleSyncScrollbarGutter();
+                return;
             }
-            if (targetH !== _lastPostedHeight) {
-                _lastPostedHeight = targetH;
-                bridge.postMessage(targetH);
+            _lastHeightLayoutKey = layoutKey;
+
+            const baseTargetH = chromeBase + visibleRows * 38 + extraH;
+            if (baseTargetH !== _lastPostedHeight) {
+                _lastPostedHeight = baseTargetH;
+                bridge.postMessage(baseTargetH);
+            }
+
+            if (_heightMeasureRafId && typeof window.cancelAnimationFrame === 'function') {
+                window.cancelAnimationFrame(_heightMeasureRafId);
+                _heightMeasureRafId = 0;
+            }
+
+            const measureAndSync = () => {
+                _heightMeasureRafId = 0;
+                try {
+                    if (count <= PAGE_SIZE) {
+                        const tw = getTableWrap();
+                        const viewH = document.documentElement ? document.documentElement.clientHeight : 0;
+                        if (tw && viewH > 0 && tw.clientHeight > 0 && tw.scrollHeight > tw.clientHeight + 1) {
+                            if (Math.abs(viewH - baseTargetH) <= 24) {
+                                const overflow = Math.ceil(tw.scrollHeight - tw.clientHeight);
+                                const domBasedH = Math.ceil(viewH + overflow);
+                                const maxAllowedH = chromeBase + PAGE_SIZE * 38 + extraH + 40;
+                                if (domBasedH > _lastPostedHeight && domBasedH <= maxAllowedH) {
+                                    _lastPostedHeight = domBasedH;
+                                    bridge.postMessage(domBasedH);
+                                }
+                            }
+                        }
+                    }
+                } catch (e) {}
+                syncScrollbarGutter();
+            };
+
+            if (typeof window.requestAnimationFrame === 'function') {
+                _heightMeasureRafId = window.requestAnimationFrame(measureAndSync);
+            } else {
+                measureAndSync();
             }
         } catch (e) {}
     }
@@ -1352,9 +1472,9 @@
         if (countEl) countEl.textContent = String(count);
         if (bar) {
             bar.hidden = count === 0;
-            bar.style.display = count > 0 ? 'inline-flex' : 'none';
         }
-        notifyNativeWindowHeight(getRows().length);
+        notifyNativeWindowHeight(getEffectiveRowCountForHeight());
+        syncScrollbarGutter();
     }
 
     function updateMasterCheckbox() {
@@ -1506,11 +1626,12 @@
         const dot = document.getElementById('sync-dot');
         if (banner) {
             banner.hidden = !offline;
-            banner.style.display = offline ? 'flex' : 'none';
         }
         if (dot) {
             dot.classList.toggle('is-offline', offline);
         }
+        notifyNativeWindowHeight(getEffectiveRowCountForHeight());
+        syncScrollbarGutter();
     }
 
     function applyTbodyAndOOB(html) {
@@ -1576,6 +1697,7 @@
 
             if (wrap) wrap.scrollTop = prevScroll;
         }
+        syncScrollbarGutter();
     }
 
     function applyRowRefreshingClasses() {
@@ -2306,8 +2428,10 @@
         const rect = menu.getBoundingClientRect();
         const menuW = rect.width || 184;
         const menuH = rect.height || (isBlocked ? 280 : 240);
-        const clampedX = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8));
-        const clampedY = Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8));
+        const vw = document.documentElement.clientWidth;
+        const vh = document.documentElement.clientHeight;
+        const clampedX = Math.max(8, Math.min(e.clientX, vw - menuW - 8));
+        const clampedY = Math.max(8, Math.min(e.clientY, vh - menuH - 8));
         menu.style.left = clampedX + 'px';
         menu.style.top = clampedY + 'px';
     }
@@ -2486,9 +2610,12 @@
 
                 const nameEl = row.querySelector('.acct-name');
                 const labelText = nameEl ? nameEl.textContent.trim() : '';
+                const vw = document.documentElement.clientWidth;
+                const vh = document.documentElement.clientHeight;
                 const chip = document.createElement('div');
                 chip.id = 'drag-ghost-chip';
                 chip.className = 'drag-ghost-chip';
+                chip.style.maxWidth = Math.max(120, vw - 16) + 'px';
                 const gripSpan = document.createElement('span');
                 gripSpan.className = 'drag-ghost-grip';
                 gripSpan.textContent = '⠿';
@@ -2496,9 +2623,11 @@
                 textSpan.textContent = labelText;
                 chip.appendChild(gripSpan);
                 chip.appendChild(textSpan);
-                chip.style.left = Math.max(8, Math.min(window.innerWidth - 140, e.clientX + 14)) + 'px';
-                chip.style.top = Math.max(8, Math.min(window.innerHeight - 32, e.clientY - 13)) + 'px';
                 document.body.appendChild(chip);
+                const chipW = chip.offsetWidth || 140;
+                const chipH = chip.offsetHeight || 26;
+                chip.style.left = Math.max(8, Math.min(vw - chipW - 8, e.clientX + 14)) + 'px';
+                chip.style.top = Math.max(8, Math.min(vh - chipH - 8, e.clientY - chipH / 2)) + 'px';
 
                 const tableWrap = document.querySelector('.table-wrap');
                 const ctx = {
@@ -2517,8 +2646,11 @@
                 };
 
                 function updateDropTarget(clientX, clientY) {
-                    chip.style.left = Math.max(8, Math.min(window.innerWidth - chip.offsetWidth - 8, clientX + 14)) + 'px';
-                    chip.style.top = Math.max(8, Math.min(window.innerHeight - chip.offsetHeight - 8, clientY - chip.offsetHeight / 2)) + 'px';
+                    const curVw = document.documentElement.clientWidth;
+                    const curVh = document.documentElement.clientHeight;
+                    chip.style.maxWidth = Math.max(120, curVw - 16) + 'px';
+                    chip.style.left = Math.max(8, Math.min(curVw - chip.offsetWidth - 8, clientX + 14)) + 'px';
+                    chip.style.top = Math.max(8, Math.min(curVh - chip.offsetHeight - 8, clientY - chip.offsetHeight / 2)) + 'px';
 
                     if (tableWrap && tableWrap.scrollHeight > tableWrap.clientHeight) {
                         const wr = tableWrap.getBoundingClientRect();
@@ -2630,6 +2762,8 @@
         el.classList.add('show');
         el.hidden = false;
         loadSettingsToUI();
+        syncScrollbarGutter();
+        scheduleSyncScrollbarGutter();
     }
 
     function closeSettingsModal() {
@@ -2691,6 +2825,8 @@
         if (collapseBtn) collapseBtn.hidden = !acked;
         const gated = risky && !acked;
         if (saveBtn) saveBtn.classList.toggle('is-risk-gated', gated);
+        syncScrollbarGutter();
+        scheduleSyncScrollbarGutter();
     }
 
     function loadSettingsToUI() {
@@ -2896,6 +3032,8 @@
         if (el) {
             el.classList.add('show');
             el.hidden = false;
+            syncScrollbarGutter();
+            scheduleSyncScrollbarGutter();
         }
     }
 
@@ -2926,6 +3064,8 @@
             const dt = btn.getAttribute('data-tab') || '';
             btn.classList.toggle('active', dt === target);
         });
+        syncScrollbarGutter();
+        scheduleSyncScrollbarGutter();
     }
 
     async function doStartGoogleOAuth(isolated, btn) {
@@ -3296,6 +3436,22 @@
 
         window.addEventListener('keydown', onGlobalKeyDown);
         window.addEventListener('focus', fetchTableSafely);
+        window.addEventListener('resize', () => {
+            closeContextMenu();
+            scheduleSyncScrollbarGutter();
+        }, { passive: true });
+
+        if (typeof ResizeObserver !== 'undefined' && !_scrollbarResizeObserver) {
+            _scrollbarResizeObserver = new ResizeObserver(() => {
+                scheduleSyncScrollbarGutter();
+            });
+            const observeTargets = new Set();
+            if (wrap) observeTargets.add(wrap);
+            document.querySelectorAll('.settings-body, .modal-body, .import-body-content').forEach(el => {
+                observeTargets.add(el);
+            });
+            observeTargets.forEach(el => _scrollbarResizeObserver.observe(el));
+        }
 
         if (window.matchMedia) {
             const mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -3306,6 +3462,11 @@
     }
 
     function bootstrap() {
+        try {
+            if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.hubResize) {
+                document.documentElement.dataset.nativeApp = 'macos';
+            }
+        } catch (e) {}
         initFromQueryAndStorage();
         applyTheme(state.theme);
         applyLanguage(state.langPref, true);
@@ -3316,6 +3477,7 @@
         initDragSort();
         startCountdownTicker();
         setupAutoRefreshTimer();
+        syncScrollbarGutter();
         try {
             const modalParam = (new URLSearchParams(window.location.search).get('modal') || '').toLowerCase();
             if (modalParam === 'settings') openSettingsModal();
@@ -3347,7 +3509,8 @@
         setTheme: applyTheme,
         cycleTheme: cycleTheme,
         setLang: applyLanguage,
-        resetFilters: resetAllFilters
+        resetFilters: resetAllFilters,
+        syncScrollbarGutter: syncScrollbarGutter
     };
 
     window.toggleMask = toggleMask;

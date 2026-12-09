@@ -7,7 +7,7 @@ Antigravity Hub provides a portable `x86_64` AppImage (built on Ubuntu 22.04 wit
 Run the tag-pinned installer (verifies `SHA256SUMS.txt` before installing):
 
 ```bash
-curl -fsSL https://github.com/dunova/antigravity-hub/releases/download/v5.7.3/install.sh | bash
+curl -fsSL https://github.com/dunova/antigravity-hub/releases/download/v5.7.4/install.sh | bash
 ```
 
 What this installs:
@@ -17,7 +17,7 @@ What this installs:
 - Desktop launcher at `~/.local/share/applications/antigravity-hub.desktop` with absolute `Exec=` path
 - User daemon unit at `~/.config/systemd/user/antigravity-hub.service` (automatically skipped on non-systemd environments)
 
-You can also download `Antigravity-Hub-v5.7.3-linux-x86_64.AppImage` directly from [GitHub Releases](https://github.com/dunova/antigravity-hub/releases/latest).
+You can also download `Antigravity-Hub-v5.7.4-linux-x86_64.AppImage` directly from [GitHub Releases](https://github.com/dunova/antigravity-hub/releases/latest).
 
 ## 2. Arch Linux / Omarchy Package (`PKGBUILD`)
 

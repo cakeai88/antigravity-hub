@@ -4,6 +4,14 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.7.4] - 2026-12-09
+
+### Fixed
+- **macOS Left/Right Layout Symmetry & Non-Overlapping Dedicated Scrollbars (`hub/dashboard.css`, `hub/dashboard.js`, `hub/server.py`)**: Isolated standard `scrollbar-width` and `scrollbar-color` rules inside `@supports (-moz-appearance: none)` so macOS WKWebView and Chromium honor the dedicated `10px` `::-webkit-scrollbar` track instead of falling back to wide unstyled gutters that clipped right-side Action buttons (`Switch` / `In Use`) and erased the active row right border. Added runtime `syncScrollbarGutter()` overlay-scrollbar detection (`--ag-table-overlay-gutter` and `--ag-modal-overlay-gutter`), made `.col-email` fluid (`width: auto`) with balanced desktop and compact column rules, centered checkbox and Action cell spacing against the active row stripe, guarded `:not(.is-active)` refresh pulses from clobbering active row borders, refined quota percentage-to-reset spacing, and raised `ThreadingHTTPServer.request_queue_size` to `64` for concurrent loopback requests.
+- **Zoom-Safe Resizable macOS Window (`deploy/macos/AntigravityHub.swift`)**: Replaced the rigid `544pt` width lock with a `584px` default (`568px` to `820px` screen-clamped horizontal resize range), fixed the `1px` vertical overflow at 16 accounts (`158 + rows * 38`), added zoom-safe width scaling when `pageZoom > 1.0`, and injected an `atDocumentStart` host script (`data-native-app="macos"` plus live `NSScroller` style and width updates).
+- **Settings Modal & Responsive Viewport Polish (`hub/dashboard.css`, `hub/dashboard.js`, `hub/server.py`)**: Added dedicated `8px` non-overlapping scrollbars for Settings and dialog bodies, widened `.cfg-row > .flt-select` so English `"Manual only (Recommended)"` renders unclipped, replaced undefined `--ag-accent` and `--ag-accent-text` variables so the manual-only green status dot renders visibly across light and dark themes, hardened ToS and Help grid wrapping, and added responsive viewport metadata to the dashboard and OAuth callback responses.
+- **Linux Qt6 QML Scrollbar Parity (`src/AccountListView.qml`, `src/AddAccountDialog.qml`, `src/HelpOverlay.qml`)**: Added `anchors.rightMargin: 6` to `activeRowFrame` and `keyboardFocusFrame` so the `6px` scrollbar never covers active or keyboard-focused row borders, reserved right clearance for `addAccountScrollBar` in `AddAccountDialog.qml`, and added a styled `6px` Omarchy vertical scrollbar with symmetric 50/50 columns in `HelpOverlay.qml`.
+
 ## [5.7.3] - 2026-12-09
 
 ### Fixed

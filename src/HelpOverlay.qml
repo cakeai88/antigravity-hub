@@ -116,15 +116,49 @@ Popup {
             contentWidth: availableWidth
             clip: true
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            ScrollBar.vertical: ScrollBar {
+                id: helpScrollBar
+                policy: ScrollBar.AsNeeded
+                visible: size < 0.999
+                minimumSize: 0.06
+                width: 6
+                padding: 1
+                hoverEnabled: true
+                contentItem: Rectangle {
+                    implicitWidth: 4
+                    radius: 0
+                    visible: helpScrollBar.size < 0.999
+                    color: helpScrollBar.pressed ?
+                           ((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1") :
+                           (helpScrollBar.hovered ?
+                               Qt.alpha((theme && theme.accent && theme.accent.charAt(0) === '#') ? theme.accent : "#8BCBB1", 0.85) :
+                               ((theme && theme.mode === "light") ? "#885C6660" : "#94A8BEB4"))
+                }
+                background: Rectangle {
+                    implicitWidth: 6
+                    radius: 0
+                    visible: helpScrollBar.size < 0.999
+                    color: (theme && theme.surface1 && theme.surface1.charAt(0) === '#') ? theme.surface1 : ((theme && theme.mode === "light") ? "#FFFFFF" : "#13221D")
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        width: 1
+                        radius: 0
+                        color: (theme && theme.hairline && theme.hairline.charAt(0) === '#') ? theme.hairline : ((theme && theme.mode === "light") ? "#1A1C1F1D" : "#1AECF2EE")
+                    }
+                }
+            }
 
             RowLayout {
                 id: cheatRow
-                width: cheatScroll.availableWidth
+                width: Math.max(0, cheatScroll.availableWidth - (helpScrollBar.visible ? 10 : 0))
                 spacing: 20
 
                 // Left Column: Navigation
                 ColumnLayout {
                     Layout.fillWidth: true
+                    Layout.preferredWidth: 1
                     Layout.alignment: Qt.AlignTop
                     spacing: 10
 
@@ -198,6 +232,7 @@ Popup {
                 // Right Column: Actions
                 ColumnLayout {
                     Layout.fillWidth: true
+                    Layout.preferredWidth: 1
                     Layout.alignment: Qt.AlignTop
                     spacing: 10
 

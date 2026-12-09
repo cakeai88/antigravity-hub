@@ -175,7 +175,7 @@ Dialog {
 
             ColumnLayout {
                 id: bodyCol
-                width: bodyScroll.availableWidth
+                width: Math.max(0, bodyScroll.availableWidth - (addAccountScrollBar.visible ? 8 : 0))
                 spacing: 12
 
                 // 2. Option 1: Ingest Active Credentials
@@ -439,6 +439,7 @@ Dialog {
                             anchors.fill: parent
                             anchors.margins: 6
                             clip: true
+                            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
                             TextArea {
                                 id: jsonArea
