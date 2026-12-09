@@ -1,0 +1,206 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-and-web:
+    name: Python & Web (${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.12"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install librsvg and pytest
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends librsvg2-bin
+          python -m pip install --upgrade pip pytest
+
+      - name: Compile Python sources
+        run: python -m py_compile start_hub.py core/*.py hub/*.py cli/*.py scripts/*.py
+
+      - name: Check Web UI JavaScript syntax
+        run: node --check hub/dashboard.js
+
+      - name: Validate shell script syntax
+        run: |
+          bash -n bin/install deploy/install_linux.sh deploy/macos/build_macos_dmg.sh \
+            deploy/macos/restart_hub_daemon.sh deploy/linux/build_linux_appimage.sh scripts/install.sh
+
+      - name: Validate i18n JSON symmetry
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          en = json.loads(Path("src/i18n/en.json").read_text(encoding="utf-8"))
+          zh = json.loads(Path("src/i18n/zh-CN.json").read_text(encoding="utf-8"))
+          missing_zh = sorted(set(en) - set(zh))
+          missing_en = sorted(set(zh) - set(en))
+          assert not missing_zh and not missing_en, f"i18n key mismatch: zh={missing_zh}, en={missing_en}"
+          print(f"i18n OK: {len(en)} symmetric keys")
+          PY
+
+      - name: Check version SSOT sync
+        run: python3 scripts/check_version_sync.py
+
+      - name: Check brand asset integrity
+        run: python3 scripts/generate_brand_assets.py --check
+
+      - name: Run Python test suite
+        run: PYTHONPATH=. pytest -q tests/
+
+  linux-qt6:
+    name: Linux Qt6 Build & Tests (Ubuntu 22.04)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system link dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            libgl1-mesa-dev \
+            libxkbcommon-dev \
+            libdbus-1-dev \
+            libvulkan-dev
+
+      - name: Install Qt 6.8.3 LTS
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.3"
+          host: "linux"
+          target: "desktop"
+          arch: "linux_gcc_64"
+          modules: "qtsvg"
+
+      - name: Ensure qmake6 shim in Qt bin directory
+        run: |
+          if [ -n "${Qt6_DIR:-}" ] && [ -x "${Qt6_DIR}/bin/qmake" ] && [ ! -x "${Qt6_DIR}/bin/qmake6" ]; then
+            ln -sf "${Qt6_DIR}/bin/qmake" "${Qt6_DIR}/bin/qmake6"
+          fi
+          which qmake6
+          qmake6 -v
+
+      - name: Run Qt6 offscreen test suite
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ./bin/test
+
+      - name: Build antigravity-hub binary
+        run: ./bin/build
+
+  macos-swift:
+    name: macOS Swift & Bundle Checks
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile AntigravityHub.swift with warnings as errors
+        run: |
+          swiftc -O -warnings-as-errors \
+            -target arm64-apple-macos12.0 \
+            -framework Cocoa \
+            -framework WebKit \
+            deploy/macos/AntigravityHub.swift \
+            -o /tmp/AntigravityHub-arm64
+          lipo -archs /tmp/AntigravityHub-arm64
+
+          if ! swiftc -O -warnings-as-errors \
+            -target x86_64-apple-macos12.0 \
+            -framework Cocoa \
+            -framework WebKit \
+            deploy/macos/AntigravityHub.swift \
+            -o /tmp/AntigravityHub-x86_64; then
+            swiftc -O -warnings-as-errors \
+              -target x86_64-apple-macos13.0 \
+              -framework Cocoa \
+              -framework WebKit \
+              deploy/macos/AntigravityHub.swift \
+              -o /tmp/AntigravityHub-x86_64
+          fi
+          lipo -archs /tmp/AntigravityHub-x86_64
+
+      - name: Verify appIcon.icns generation via sips and iconutil
+        run: |
+          ICON_SRC="assets/brand/icons/1024.png"
+          ICONSET="/tmp/appIcon.iconset"
+          rm -rf "$ICONSET" /tmp/appIcon.icns
+          mkdir -p "$ICONSET"
+          sips -z 16 16     "$ICON_SRC" --out "${ICONSET}/icon_16x16.png" >/dev/null
+          sips -z 32 32     "$ICON_SRC" --out "${ICONSET}/icon_16x16@2x.png" >/dev/null
+          sips -z 32 32     "$ICON_SRC" --out "${ICONSET}/icon_32x32.png" >/dev/null
+          sips -z 64 64     "$ICON_SRC" --out "${ICONSET}/icon_32x32@2x.png" >/dev/null
+          sips -z 128 128   "$ICON_SRC" --out "${ICONSET}/icon_128x128.png" >/dev/null
+          sips -z 256 256   "$ICON_SRC" --out "${ICONSET}/icon_128x128@2x.png" >/dev/null
+          sips -z 256 256   "$ICON_SRC" --out "${ICONSET}/icon_256x256.png" >/dev/null
+          sips -z 512 512   "$ICON_SRC" --out "${ICONSET}/icon_256x256@2x.png" >/dev/null
+          sips -z 512 512   "$ICON_SRC" --out "${ICONSET}/icon_512x512.png" >/dev/null
+          cp "$ICON_SRC" "${ICONSET}/icon_512x512@2x.png"
+          iconutil -c icns "$ICONSET" -o /tmp/appIcon.icns
+          sips -g pixelWidth -g pixelHeight /tmp/appIcon.icns
+
+      - name: Lint Info.plist template and macOS scripts
+        run: |
+          VER="$(tr -d '[:space:]' < VERSION)"
+          cat > /tmp/Info.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>CFBundleExecutable</key>
+              <string>AntigravityHub</string>
+              <key>CFBundleIdentifier</key>
+              <string>com.dunova.antigravity-hub</string>
+              <key>CFBundleName</key>
+              <string>Antigravity Hub</string>
+              <key>CFBundleShortVersionString</key>
+              <string>${VER}</string>
+              <key>CFBundleVersion</key>
+              <string>${VER}</string>
+              <key>CFBundlePackageType</key>
+              <string>APPL</string>
+              <key>CFBundleIconFile</key>
+              <string>appIcon</string>
+              <key>LSMinimumSystemVersion</key>
+              <string>12.0</string>
+              <key>NSHighResolutionCapable</key>
+              <true/>
+              <key>NSAppTransportSecurity</key>
+              <dict>
+                  <key>NSAllowsLocalNetworking</key>
+                  <true/>
+              </dict>
+          </dict>
+          </plist>
+          EOF
+          plutil -lint /tmp/Info.plist
+          bash -n deploy/macos/build_macos_dmg.sh deploy/macos/restart_hub_daemon.sh

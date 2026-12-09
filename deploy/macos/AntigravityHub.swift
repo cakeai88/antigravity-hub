@@ -6,7 +6,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var window: NSWindow!
     private var webView: WKWebView!
     private var backendProcess: Process?
+    private var keepDaemonMenuItem: NSMenuItem?
     private let hubURL = URL(string: "http://127.0.0.1:18088")!
+    private let daemonLabel = "com.dunova.antigravity-hub.daemon"
 
     private let fixedContentWidth: CGFloat = 544.0
     private let defaultContentSize = NSSize(width: 544, height: 762)
@@ -17,6 +19,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var screenshotPath: String?
     private var forcedTheme: String?
     private var forcedModal: String?
+
+    private enum HubProbeResult {
+        case notRunning
+        case healthy(version: String?, accountCount: Int?)
+        case legacyVersion(accountCount: Int?)
+        case foreignPortOccupant
+    }
 
     private func parseCLIArgs() {
         let args = CommandLine.arguments
@@ -72,6 +81,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         teardownOwnedBackendProcess()
     }
 
+    private func launchAgentPlistPath(home: String = NSHomeDirectory()) -> String {
+        return "\(home)/Library/LaunchAgents/\(daemonLabel).plist"
+    }
+
+    private func isLaunchAgentInstalled() -> Bool {
+        return FileManager.default.fileExists(atPath: launchAgentPlistPath())
+    }
+
+    private func refreshKeepDaemonMenuState() {
+        DispatchQueue.main.async {
+            self.keepDaemonMenuItem?.state = self.isLaunchAgentInstalled() ? .on : .off
+        }
+    }
+
     private func setupMenu() {
         let mainMenu = NSMenu()
 
@@ -79,6 +102,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         mainMenu.addItem(appItem)
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "Settings...", action: #selector(openSettings), keyEquivalent: ",")
+        let daemonItem = NSMenuItem(
+            title: "Keep Daemon Running at Login",
+            action: #selector(toggleKeepDaemonAtLogin(_:)),
+            keyEquivalent: ""
+        )
+        daemonItem.target = self
+        daemonItem.state = isLaunchAgentInstalled() ? .on : .off
+        keepDaemonMenuItem = daemonItem
+        appMenu.addItem(daemonItem)
         appMenu.addItem(NSMenuItem.separator())
         appMenu.addItem(withTitle: "Hide Antigravity Hub", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(withTitle: "Quit Antigravity Hub", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -161,6 +193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         config.userContentController.add(self, name: "hubTheme")
         config.userContentController.add(self, name: "hubResize")
+        config.userContentController.add(self, name: "hubDiagAction")
 
         webView = WKWebView(frame: rect, configuration: config)
         webView.navigationDelegate = self
@@ -247,7 +280,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         window.setFrame(frame, display: false)
     }
 
-    // MARK: - Menu Actions & JS Bridge
+    // MARK: - Menu Actions & LaunchAgent Management
 
     private func evalHubJS(_ script: String) {
         DispatchQueue.main.async {
@@ -263,6 +296,160 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         WKWebsiteDataStore.default().removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) {
             DispatchQueue.main.async {
                 completion()
+            }
+        }
+    }
+
+    private func isBundleInAllowedApplicationsPath(home: String) -> Bool {
+        let bundlePath = Bundle.main.bundlePath
+        if bundlePath.contains("/AppTranslocation/") || bundlePath.hasPrefix("/Volumes/") {
+            return false
+        }
+        return bundlePath.hasPrefix("/Applications/") || bundlePath.hasPrefix("\(home)/Applications/")
+    }
+
+    private func showAlert(title: String, message: String, style: NSAlert.Style = .informational) {
+        DispatchQueue.main.async {
+            let alert = NSAlert()
+            alert.alertStyle = style
+            alert.messageText = title
+            alert.informativeText = message
+            alert.addButton(withTitle: "OK")
+            if let win = self.window {
+                alert.beginSheetModal(for: win, completionHandler: nil)
+            } else {
+                alert.runModal()
+            }
+        }
+    }
+
+    @discardableResult
+    private func runLaunchctl(_ arguments: [String]) -> Int32 {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        proc.arguments = arguments
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus
+        } catch {
+            return -1
+        }
+    }
+
+    private func buildBackendEnvironment(home: String) -> [String: String] {
+        return [
+            "PYTHONUNBUFFERED": "1",
+            "PYTHONNOUSERSITE": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "SSL_CERT_FILE": "/etc/ssl/cert.pem",
+            "ANTIGRAVITY_HUB_DIR": "\(home)/.antigravity_hub",
+            "PATH": "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+        ]
+    }
+
+    private func writeLaunchAgentPlist(home: String, pythonBin: String, backendDir: String) throws -> String {
+        let plistDir = "\(home)/Library/LaunchAgents"
+        let logDir = "\(home)/Library/Logs"
+        let logPath = "\(logDir)/antigravity-hub.log"
+        let plistPath = launchAgentPlistPath(home: home)
+        let startScript = "\(backendDir)/start_hub.py"
+
+        try FileManager.default.createDirectory(atPath: plistDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: logDir, withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: logPath) {
+            FileManager.default.createFile(atPath: logPath, contents: nil)
+        }
+
+        let plistDict: [String: Any] = [
+            "Label": daemonLabel,
+            "ProgramArguments": [pythonBin, startScript, "--port", "18088"],
+            "WorkingDirectory": backendDir,
+            "EnvironmentVariables": buildBackendEnvironment(home: home),
+            "LimitLoadToSessionType": ["Aqua"],
+            "RunAtLoad": true,
+            "KeepAlive": true,
+            "ThrottleInterval": 3,
+            "StandardOutPath": logPath,
+            "StandardErrorPath": logPath,
+        ]
+        let xmlData = try PropertyListSerialization.data(
+            fromPropertyList: plistDict,
+            format: .xml,
+            options: 0
+        )
+        try xmlData.write(to: URL(fileURLWithPath: plistPath), options: .atomic)
+        return plistPath
+    }
+
+    private func installAndStartLaunchAgent(home: String, pythonBin: String, backendDir: String) -> Bool {
+        let uid = getuid()
+        let domain = "gui/\(uid)"
+        let target = "\(domain)/\(daemonLabel)"
+
+        teardownOwnedBackendProcess()
+
+        do {
+            let plistPath = try writeLaunchAgentPlist(home: home, pythonBin: pythonBin, backendDir: backendDir)
+            _ = runLaunchctl(["bootout", target])
+            let bootStatus = runLaunchctl(["bootstrap", domain, plistPath])
+            let kickStatus = runLaunchctl(["kickstart", "-k", target])
+            return bootStatus == 0 || kickStatus == 0
+        } catch {
+            NSLog("Failed to write LaunchAgent plist: \(error)")
+            return false
+        }
+    }
+
+    private func uninstallLaunchAgent(home: String) {
+        let uid = getuid()
+        let target = "gui/\(uid)/\(daemonLabel)"
+        _ = runLaunchctl(["bootout", target])
+        try? FileManager.default.removeItem(atPath: launchAgentPlistPath(home: home))
+    }
+
+    @objc private func toggleKeepDaemonAtLogin(_ sender: NSMenuItem) {
+        let home = NSHomeDirectory()
+        if isLaunchAgentInstalled() {
+            DispatchQueue.global(qos: .userInitiated).async {
+                self.uninstallLaunchAgent(home: home)
+                self.refreshKeepDaemonMenuState()
+            }
+            return
+        }
+
+        if !isBundleInAllowedApplicationsPath(home: home) {
+            showAlert(
+                title: "Move Antigravity Hub to Applications",
+                message: "Drag Antigravity Hub.app into /Applications (or ~/Applications) and reopen it before enabling login background daemon startup.",
+                style: .warning
+            )
+            refreshKeepDaemonMenuState()
+            return
+        }
+
+        guard let backendDir = resolveBackendDir(home: home),
+              let pythonBin = resolvePythonBinary(home: home) else {
+            showAlert(
+                title: "Runtime Not Found",
+                message: "Unable to locate the bundled Python runtime or backend scripts inside Antigravity Hub.app.",
+                style: .critical
+            )
+            refreshKeepDaemonMenuState()
+            return
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ok = self.installAndStartLaunchAgent(home: home, pythonBin: pythonBin, backendDir: backendDir)
+            self.refreshKeepDaemonMenuState()
+            if !ok {
+                self.showAlert(
+                    title: "LaunchAgent Setup Failed",
+                    message: "Could not bootstrap the login daemon via launchctl. Check ~/Library/Logs/antigravity-hub.log for details.",
+                    style: .warning
+                )
             }
         }
     }
@@ -305,7 +492,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         webView.pageZoom = max(0.8, webView.pageZoom - 0.1)
     }
 
-    // Adaptive vertical window height while strictly preserving locked 640px width
+    // Adaptive vertical window height while strictly preserving locked 544px width
     private func applyAdaptiveContentHeight(_ requestedHeight: CGFloat, centerIfInitial: Bool = false) {
         let maxH = maxVisibleContentHeight()
         let clampedH = max(minContentSize.height, min(maxH, ceil(requestedHeight)))
@@ -338,9 +525,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         window.setFrame(newFrame, display: true, animate: false)
     }
 
-    // MARK: - WKScriptMessageHandler (Theme & Adaptive Height Sync)
+    // MARK: - WKScriptMessageHandler (Theme, Adaptive Height, Diagnostics)
+
+    private func openDaemonLogs() {
+        let home = NSHomeDirectory()
+        let launchdLog = "\(home)/Library/Logs/antigravity-hub.log"
+        let serverLog = "\(home)/.antigravity_hub/logs/server.log"
+        let targetPath: String
+        if FileManager.default.fileExists(atPath: serverLog) {
+            targetPath = serverLog
+        } else {
+            let logDir = "\(home)/Library/Logs"
+            try? FileManager.default.createDirectory(atPath: logDir, withIntermediateDirectories: true)
+            if !FileManager.default.fileExists(atPath: launchdLog) {
+                FileManager.default.createFile(atPath: launchdLog, contents: nil)
+            }
+            targetPath = launchdLog
+        }
+        NSWorkspace.shared.open(URL(fileURLWithPath: targetPath))
+    }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == "hubDiagAction" {
+            let action = (message.body as? String) ?? ""
+            DispatchQueue.main.async {
+                if action == "openLogs" {
+                    self.openDaemonLogs()
+                } else if action == "retry" {
+                    self.startBackendAndLoad()
+                }
+            }
+            return
+        }
         if message.name == "hubResize" {
             let rawH: CGFloat? = (message.body as? NSNumber).map { CGFloat($0.doubleValue) }
             guard let targetH = rawH, targetH.isFinite, targetH > 200 else { return }
@@ -375,7 +591,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
         guard scheme == "http" || scheme == "https" else { return false }
         let host = url.host?.lowercased() ?? ""
-        return host == "127.0.0.1" || host == "localhost"
+        return host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
     }
 
     func webView(
@@ -453,22 +669,78 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
     }
 
-    // MARK: - Backend Lifecycle
+    // MARK: - Runtime & Backend Resolution
 
-    private func resolvePythonBinary(home: String) -> String {
-        let candidates = [
-            "\(home)/.local/bin/python3.14",
-            "/usr/local/bin/python3",
+    private func hasXcodeCommandLineTools() -> Bool {
+        if FileManager.default.isExecutableFile(atPath: "/Library/Developer/CommandLineTools/usr/bin/python3") {
+            return true
+        }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+        proc.arguments = ["-p"]
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus == 0
+        } catch {
+            return false
+        }
+    }
+
+    private func resolveBackendDir(home: String) -> String? {
+        var candidates: [String] = []
+        if let resURL = Bundle.main.resourceURL {
+            candidates.append(resURL.appendingPathComponent("backend").path)
+        }
+        if let envRepo = ProcessInfo.processInfo.environment["ANTIGRAVITY_HUB_REPO"], !envRepo.isEmpty {
+            candidates.append(envRepo)
+        }
+        candidates.append("\(home)/Projects/antigravity-hub")
+
+        for dir in candidates {
+            let script = "\(dir)/start_hub.py"
+            if FileManager.default.fileExists(atPath: script) {
+                return dir
+            }
+        }
+        return nil
+    }
+
+    private func resolvePythonBinary(home: String) -> String? {
+        let bundledResPython = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Resources/python/bin/python3").path
+        let bundledFwPython = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Frameworks/python/bin/python3").path
+        var candidates = [
+            bundledResPython,
+            bundledFwPython,
             "/opt/homebrew/bin/python3",
+            "/usr/local/bin/python3",
+            "\(home)/.local/bin/python3.14",
+            "\(home)/.local/bin/python3",
             "/opt/homebrew/opt/python@3.13/libexec/bin/python3",
-            "/usr/bin/python3",
         ]
+        if hasXcodeCommandLineTools() {
+            candidates.append("/usr/bin/python3")
+        }
         for path in candidates {
             if FileManager.default.isExecutableFile(atPath: path) {
                 return path
             }
         }
-        return "/usr/bin/python3"
+        return nil
+    }
+
+    private func expectedAppVersion() -> String? {
+        if let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
+            let trimmed = ver.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return nil
     }
 
     private func isPortListening() -> Bool {
@@ -486,83 +758,329 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
     }
 
+    private func fetchLocalEndpoint(_ path: String, timeout: TimeInterval = 1.5) -> (Int, Data?) {
+        guard let url = URL(string: "http://127.0.0.1:18088\(path)") else {
+            return (0, nil)
+        }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        req.httpMethod = "GET"
+
+        let sem = DispatchSemaphore(value: 0)
+        var statusCode = 0
+        var bodyData: Data? = nil
+        let task = URLSession.shared.dataTask(with: req) { data, response, _ in
+            if let http = response as? HTTPURLResponse {
+                statusCode = http.statusCode
+            }
+            bodyData = data
+            sem.signal()
+        }
+        task.resume()
+        _ = sem.wait(timeout: .now() + timeout + 0.5)
+        return (statusCode, bodyData)
+    }
+
+    private func probeRunningHub() -> HubProbeResult {
+        if !isPortListening() {
+            return .notRunning
+        }
+        let (healthCode, healthData) = fetchLocalEndpoint("/api/health")
+        if healthCode == 200,
+           let data = healthData,
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let ver = obj["version"] as? String
+            let cnt = obj["account_count"] as? Int
+            return .healthy(version: ver, accountCount: cnt)
+        }
+        if healthCode == 404 {
+            let (statusCode, statusData) = fetchLocalEndpoint("/api/status")
+            if statusCode == 200,
+               let data = statusData,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let accs = obj["accounts"] as? [String: Any] {
+                return .legacyVersion(accountCount: accs.count)
+            }
+        }
+        return .foreignPortOccupant
+    }
+
+    // MARK: - Diagnostic View
+
+    private func escapeHTML(_ text: String) -> String {
+        return text
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "'", with: "&#39;")
+    }
+
+    private func renderDiagnosticPage(title: String, summary: String, detail: String) {
+        let isDark: Bool
+        if forcedTheme == "dark" {
+            isDark = true
+        } else if forcedTheme == "light" {
+            isDark = false
+        } else {
+            isDark = isEffectiveDark(NSApp.effectiveAppearance)
+        }
+        let bg = isDark ? "#0F1E19" : "#F7F5EE"
+        let cardBg = isDark ? "#152922" : "#FFFFFF"
+        let border = isDark ? "#2A4A3E" : "#D6DDD8"
+        let text = isDark ? "#ECF2EE" : "#182420"
+        let muted = isDark ? "#9DB5A9" : "#4D625A"
+        let accent = isDark ? "#8BCBB1" : "#1B4D3E"
+        let accentText = isDark ? "#0F1E19" : "#FFFFFF"
+
+        let html = """
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+        <meta charset="utf-8" />
+        <style>
+          * { box-sizing: border-box; margin: 0; padding: 0; }
+          body {
+            background: \(bg);
+            color: \(text);
+            font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            padding: 24px;
+          }
+          .card {
+            width: 100%;
+            max-width: 448px;
+            background: \(cardBg);
+            border: 1px solid \(border);
+            padding: 24px;
+          }
+          .eyebrow {
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 11px;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: \(accent);
+            margin-bottom: 8px;
+          }
+          h1 {
+            font-size: 18px;
+            font-weight: 600;
+            margin-bottom: 10px;
+          }
+          p {
+            font-size: 13px;
+            line-height: 1.55;
+            color: \(muted);
+            margin-bottom: 14px;
+          }
+          pre {
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 11px;
+            line-height: 1.5;
+            color: \(text);
+            background: \(bg);
+            border: 1px solid \(border);
+            padding: 10px 12px;
+            white-space: pre-wrap;
+            word-break: break-word;
+            margin-bottom: 18px;
+          }
+          .actions {
+            display: flex;
+            gap: 10px;
+          }
+          button {
+            appearance: none;
+            border: 1px solid \(border);
+            background: transparent;
+            color: \(text);
+            padding: 8px 14px;
+            font-size: 13px;
+            font-weight: 500;
+            cursor: pointer;
+          }
+          button.primary {
+            background: \(accent);
+            border-color: \(accent);
+            color: \(accentText);
+          }
+        </style>
+        </head>
+        <body>
+          <div class="card">
+            <div class="eyebrow">Antigravity Hub Diagnostics</div>
+            <h1>\(escapeHTML(title))</h1>
+            <p>\(escapeHTML(summary))</p>
+            <pre>\(escapeHTML(detail))</pre>
+            <div class="actions">
+              <button class="primary" onclick="window.webkit.messageHandlers.hubDiagAction.postMessage('retry')">Retry</button>
+              <button onclick="window.webkit.messageHandlers.hubDiagAction.postMessage('openLogs')">Open Logs</button>
+            </div>
+          </div>
+        </body>
+        </html>
+        """
+        DispatchQueue.main.async {
+            self.webView.loadHTMLString(html, baseURL: nil)
+        }
+    }
+
+    // MARK: - Backend Lifecycle
+
+    private func spawnLocalBackend(home: String, pythonBin: String, backendDir: String) -> Bool {
+        let startScript = "\(backendDir)/start_hub.py"
+        let logDir = "\(home)/Library/Logs"
+        let logPath = "\(logDir)/antigravity-hub.log"
+        try? FileManager.default.createDirectory(atPath: logDir, withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: logPath) {
+            FileManager.default.createFile(atPath: logPath, contents: nil)
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: pythonBin)
+        proc.arguments = [startScript, "--port", "18088"]
+        proc.currentDirectoryURL = URL(fileURLWithPath: backendDir)
+
+        var env = ProcessInfo.processInfo.environment
+        for (k, v) in buildBackendEnvironment(home: home) {
+            env[k] = v
+        }
+        proc.environment = env
+
+        if let logHandle = FileHandle(forWritingAtPath: logPath) {
+            logHandle.seekToEndOfFile()
+            proc.standardOutput = logHandle
+            proc.standardError = logHandle
+        }
+        do {
+            try proc.run()
+            self.backendProcess = proc
+            return true
+        } catch {
+            NSLog("Failed to spawn Antigravity Hub backend: \(error)")
+            return false
+        }
+    }
+
     private func startBackendAndLoad() {
         DispatchQueue.global(qos: .userInitiated).async {
             let home = NSHomeDirectory()
-            if !self.isPortListening() {
-                let daemonLabel = "com.dunova.antigravity-hub.daemon"
-                let plistPath = "\(home)/Library/LaunchAgents/\(daemonLabel).plist"
-                var startedByLaunchd = false
-                if FileManager.default.fileExists(atPath: plistPath) {
-                    let uid = getuid()
-                    let target = "gui/\(uid)/\(daemonLabel)"
-                    let kick = Process()
-                    kick.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-                    kick.arguments = ["kickstart", target]
-                    kick.standardOutput = FileHandle.nullDevice
-                    kick.standardError = FileHandle.nullDevice
-                    try? kick.run()
-                    kick.waitUntilExit()
-                    if kick.terminationStatus != 0 {
-                        let boot = Process()
-                        boot.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-                        boot.arguments = ["bootstrap", "gui/\(uid)", plistPath]
-                        boot.standardOutput = FileHandle.nullDevice
-                        boot.standardError = FileHandle.nullDevice
-                        try? boot.run()
-                        boot.waitUntilExit()
-                        startedByLaunchd = (boot.terminationStatus == 0)
+            let appVersion = self.expectedAppVersion()
+            let plistPath = self.launchAgentPlistPath(home: home)
+            let hasManagedAgent = FileManager.default.fileExists(atPath: plistPath)
+            let backendDir = self.resolveBackendDir(home: home)
+            let pythonBin = self.resolvePythonBinary(home: home)
+
+            let initialProbe = self.probeRunningHub()
+            switch initialProbe {
+            case .foreignPortOccupant:
+                self.renderDiagnosticPage(
+                    title: "Port 18088 Is Already In Use",
+                    summary: "Another process is listening on 127.0.0.1:18088 and did not respond as Antigravity Hub.",
+                    detail: "Inspect the listener with:\nlsof -nP -iTCP:18088 -sTCP:LISTEN\n\nStop the conflicting process, then click Retry."
+                )
+                return
+
+            case .legacyVersion:
+                if hasManagedAgent,
+                   self.isBundleInAllowedApplicationsPath(home: home),
+                   let bDir = backendDir,
+                   let py = pythonBin {
+                    _ = self.installAndStartLaunchAgent(home: home, pythonBin: py, backendDir: bDir)
+                } else {
+                    self.renderDiagnosticPage(
+                        title: "Older Daemon Version Detected",
+                        summary: "An external Antigravity Hub daemon (v5.6.0 or earlier) is running on port 18088. Antigravity Hub will not terminate unmanaged processes automatically.",
+                        detail: "App version: \(appVersion ?? "unknown")\nRunning daemon: legacy (<= 5.6.0)\n\nRestart your external daemon from the new installation, or enable 'Keep Daemon Running at Login' after moving the app to /Applications, then click Retry."
+                    )
+                    return
+                }
+
+            case .healthy(let runningVersion, _):
+                if let expected = appVersion,
+                   let current = runningVersion,
+                   current != expected {
+                    if hasManagedAgent,
+                       self.isBundleInAllowedApplicationsPath(home: home),
+                       let bDir = backendDir,
+                       let py = pythonBin {
+                        _ = self.installAndStartLaunchAgent(home: home, pythonBin: py, backendDir: bDir)
                     } else {
-                        startedByLaunchd = true
+                        self.renderDiagnosticPage(
+                            title: "Daemon Version Mismatch",
+                            summary: "An unmanaged background daemon on port 18088 is running a different version. Antigravity Hub will not terminate unmanaged processes automatically.",
+                            detail: "App version: \(expected)\nRunning daemon: \(current)\n\nStop the older daemon process manually, then click Retry."
+                        )
+                        return
                     }
                 }
+
+            case .notRunning:
+                var startedByLaunchd = false
+                if hasManagedAgent {
+                    let uid = getuid()
+                    let target = "gui/\(uid)/\(self.daemonLabel)"
+                    if self.isBundleInAllowedApplicationsPath(home: home),
+                       let bDir = backendDir,
+                       let py = pythonBin {
+                        startedByLaunchd = self.installAndStartLaunchAgent(home: home, pythonBin: py, backendDir: bDir)
+                    } else {
+                        if self.runLaunchctl(["kickstart", target]) == 0 {
+                            startedByLaunchd = true
+                        } else if self.runLaunchctl(["bootstrap", "gui/\(uid)", plistPath]) == 0 {
+                            startedByLaunchd = true
+                        }
+                    }
+                }
+
                 if !startedByLaunchd {
-                    let pythonBin = self.resolvePythonBinary(home: home)
-                    let startScript = "\(home)/Projects/antigravity-hub/start_hub.py"
-                    let logDir = "\(home)/Library/Logs"
-                    let logPath = "\(logDir)/antigravity-hub.log"
-                    try? FileManager.default.createDirectory(atPath: logDir, withIntermediateDirectories: true)
-                    if !FileManager.default.fileExists(atPath: logPath) {
-                        FileManager.default.createFile(atPath: logPath, contents: nil)
+                    guard let bDir = backendDir, let py = pythonBin else {
+                        self.renderDiagnosticPage(
+                            title: "Unable to Locate Runtime",
+                            summary: "Antigravity Hub could not find its bundled Python runtime or backend files.",
+                            detail: "Bundle: \(Bundle.main.bundlePath)\nBackend dir: \(backendDir ?? "missing")\nPython binary: \(pythonBin ?? "missing")\n\nReinstall Antigravity Hub.app from the official DMG release."
+                        )
+                        return
                     }
-
-                    let proc = Process()
-                    proc.executableURL = URL(fileURLWithPath: pythonBin)
-                    proc.arguments = [startScript, "--port", "18088"]
-                    proc.currentDirectoryURL = URL(fileURLWithPath: "\(home)/Projects/antigravity-hub")
-
-                    var env = ProcessInfo.processInfo.environment
-                    env["PYTHONUNBUFFERED"] = "1"
-                    env["ANTIGRAVITY_HUB_DIR"] = "\(home)/.antigravity_hub"
-                    env["PATH"] = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-                    proc.environment = env
-
-                    if let logHandle = FileHandle(forWritingAtPath: logPath) {
-                        logHandle.seekToEndOfFile()
-                        proc.standardOutput = logHandle
-                        proc.standardError = logHandle
-                    }
-                    do {
-                        try proc.run()
-                        self.backendProcess = proc
-                    } catch {
-                        NSLog("Failed to spawn Antigravity Hub backend: \(error)")
+                    if !self.spawnLocalBackend(home: home, pythonBin: py, backendDir: bDir) {
+                        self.renderDiagnosticPage(
+                            title: "Backend Failed to Start",
+                            summary: "Could not launch the local Antigravity Hub Python daemon.",
+                            detail: "Python: \(py)\nBackend: \(bDir)/start_hub.py\nLog: \(home)/Library/Logs/antigravity-hub.log"
+                        )
+                        return
                     }
                 }
             }
 
-            let statusURL = URL(string: "http://127.0.0.1:18088/api/status")!
+            // Wait up to 8 seconds for /api/health readiness
+            var ready = false
             var initialAccountCount: Int? = nil
-            for _ in 0..<24 {
-                if let data = try? Data(contentsOf: statusURL) {
-                    if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                       let accs = obj["accounts"] as? [String: Any] {
-                        initialAccountCount = accs.count
+            for _ in 0..<32 {
+                let (code, data) = self.fetchLocalEndpoint("/api/health", timeout: 1.0)
+                if code == 200 {
+                    ready = true
+                    if let d = data,
+                       let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                       let cnt = obj["account_count"] as? Int {
+                        initialAccountCount = cnt
                     }
                     break
                 }
                 Thread.sleep(forTimeInterval: 0.25)
             }
+
+            if !ready {
+                self.renderDiagnosticPage(
+                    title: "Local Daemon Did Not Respond",
+                    summary: "Antigravity Hub waited 8 seconds for http://127.0.0.1:18088/api/health without a ready response.",
+                    detail: "Log files:\n\(home)/.antigravity_hub/logs/server.log\n\(home)/Library/Logs/antigravity-hub.log\n\nInspect the logs for startup errors, then click Retry."
+                )
+                return
+            }
+
             DispatchQueue.main.async {
                 if let cnt = initialAccountCount, cnt > 0 {
                     let rows = max(9, min(20, cnt))
@@ -597,7 +1115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     // Only terminate the backend process spawned by this app instance.
-    // Never pkill external headless start_hub.py daemons (e.g. on Mac 02).
+    // Never pkill external headless start_hub.py daemons.
     private func teardownOwnedBackendProcess() {
         guard let proc = backendProcess else { return }
         if proc.isRunning {

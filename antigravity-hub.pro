@@ -8,14 +8,14 @@ QT += core gui qml quick quickcontrols2 dbus network svg
 CONFIG += c++17 release
 CONFIG -= debug
 TARGET = antigravity-hub
-VERSION = 4.4.1
+VERSION = 5.7.0
 TEMPLATE = app
 
 # Strict compiler hygiene & warning flags
 QMAKE_CXXFLAGS += -Wall -Wextra -Wpedantic
 
 # Flat directory inclusion
-INCLUDEPATH += src
+INCLUDEPATH += src $$OUT_PWD $$PWD/build
 DEPENDPATH += src
 
 # Headers

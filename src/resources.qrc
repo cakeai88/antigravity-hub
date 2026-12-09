@@ -12,6 +12,7 @@
 
         <!-- Vector Graphic Assets -->
         <file alias="assets/logo.svg">assets/logo.svg</file>
+        <file alias="assets/app-icon.svg">assets/app-icon.svg</file>
         <file alias="assets/icons/gear.svg">assets/icons/gear.svg</file>
         <file alias="assets/icons/eye.svg">assets/icons/eye.svg</file>
         <file alias="assets/icons/eye-off.svg">assets/icons/eye-off.svg</file>

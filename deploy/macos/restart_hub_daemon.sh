@@ -3,8 +3,9 @@
 # Running under gui/<uid> (LimitLoadToSessionType=Aqua) avoids SSH session Keychain -25308 errors.
 set -euo pipefail
 
+SCRIPT_REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LABEL="com.dunova.antigravity-hub.daemon"
-REPO_DIR="$HOME/Projects/antigravity-hub"
+REPO_DIR=""
 PORT="18088"
 NICE_LEVEL=""
 PY_BIN=""
@@ -27,7 +28,6 @@ PLIST_DIR="$HOME/Library/LaunchAgents"
 PLIST_PATH="${PLIST_DIR}/${LABEL}.plist"
 LOG_DIR="$HOME/Library/Logs"
 LOG_PATH="${LOG_DIR}/antigravity-hub.log"
-START_SCRIPT="${REPO_DIR}/start_hub.py"
 
 if [ "$UNINSTALL" = "1" ]; then
   launchctl bootout "${DOMAIN}/${LABEL}" 2>/dev/null || true
@@ -36,21 +36,43 @@ if [ "$UNINSTALL" = "1" ]; then
   exit 0
 fi
 
-if [ ! -f "$START_SCRIPT" ]; then
-  echo "start_hub.py not found: $START_SCRIPT" >&2
+# Auto-detect backend directory (repo script location -> /Applications .app -> ~/Applications .app -> legacy fallback)
+if [ -z "$REPO_DIR" ]; then
+  for cand_dir in \
+    "$SCRIPT_REPO_DIR" \
+    "/Applications/Antigravity Hub.app/Contents/Resources/backend" \
+    "$HOME/Applications/Antigravity Hub.app/Contents/Resources/backend" \
+    "$HOME/Projects/antigravity-hub"; do
+    if [ -f "${cand_dir}/start_hub.py" ]; then
+      REPO_DIR="$cand_dir"
+      break
+    fi
+  done
+fi
+
+START_SCRIPT="${REPO_DIR}/start_hub.py"
+if [ -z "$REPO_DIR" ] || [ ! -f "$START_SCRIPT" ]; then
+  echo "start_hub.py not found (checked script dir and /Applications/Antigravity Hub.app)" >&2
   exit 1
 fi
 
 if [ -z "$PY_BIN" ]; then
   RUNNING_PY="$(ps -eo command= | awk '/[s]tart_hub\.py/{print $1; exit}' || true)"
+  APP_SYS_PY="/Applications/Antigravity Hub.app/Contents/Resources/python/bin/python3"
+  APP_USR_PY="$HOME/Applications/Antigravity Hub.app/Contents/Resources/python/bin/python3"
   for cand in \
+    "$APP_SYS_PY" \
+    "$APP_USR_PY" \
     "$RUNNING_PY" \
-    "$HOME/.local/bin/python3.14" \
-    "$HOME/.local/bin/python3" \
     "/opt/homebrew/bin/python3" \
     "/usr/local/bin/python3" \
+    "$HOME/.local/bin/python3.14" \
+    "$HOME/.local/bin/python3" \
     "$(command -v python3 2>/dev/null || true)"; do
     if [ -n "$cand" ] && [ -x "$cand" ]; then
+      if [ "$cand" = "/usr/bin/python3" ] && [ ! -x "/Library/Developer/CommandLineTools/usr/bin/python3" ] && ! xcode-select -p >/dev/null 2>&1; then
+        continue
+      fi
       PY_BIN="$cand"
       break
     fi
@@ -93,6 +115,12 @@ cat >"$TMP_PLIST" <<EOF
     <dict>
         <key>PYTHONUNBUFFERED</key>
         <string>1</string>
+        <key>PYTHONNOUSERSITE</key>
+        <string>1</string>
+        <key>PYTHONDONTWRITEBYTECODE</key>
+        <string>1</string>
+        <key>SSL_CERT_FILE</key>
+        <string>/etc/ssl/cert.pem</string>
         <key>ANTIGRAVITY_HUB_DIR</key>
         <string>${HOME}/.antigravity_hub</string>
         <key>PATH</key>
@@ -139,9 +167,11 @@ if launchctl print "$DOMAIN" >/dev/null 2>&1; then
   LAUNCH_MODE="launchd_aqua"
 else
   if [ -n "$NICE_LEVEL" ]; then
-    nohup nice -n "$NICE_LEVEL" "$PY_BIN" "$START_SCRIPT" --port "$PORT" >>"$LOG_PATH" 2>&1 </dev/null &
+    SSL_CERT_FILE=/etc/ssl/cert.pem PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
+      nohup nice -n "$NICE_LEVEL" "$PY_BIN" "$START_SCRIPT" --port "$PORT" >>"$LOG_PATH" 2>&1 </dev/null &
   else
-    nohup "$PY_BIN" "$START_SCRIPT" --port "$PORT" >>"$LOG_PATH" 2>&1 </dev/null &
+    SSL_CERT_FILE=/etc/ssl/cert.pem PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 \
+      nohup "$PY_BIN" "$START_SCRIPT" --port "$PORT" >>"$LOG_PATH" 2>&1 </dev/null &
   fi
   disown || true
   LAUNCH_MODE="nohup_fallback"
@@ -150,11 +180,13 @@ fi
 # Wait up to 8s for HTTP readiness on localhost.
 HTTP_CODE="000"
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+  HTTP_CODE="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/api/health" || echo "000")"
+  [ "$HTTP_CODE" = "200" ] && break
   HTTP_CODE="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/api/status" || echo "000")"
   [ "$HTTP_CODE" = "200" ] && break
   sleep 0.5
 done
 
 NEW_PID="$(ps -eo pid=,command= | awk '/[s]tart_hub\.py/{print $1; exit}' || true)"
-echo "LAUNCH_MODE=${LAUNCH_MODE} PY_BIN=${PY_BIN} PID=${NEW_PID} HTTP=${HTTP_CODE} LOG=${LOG_PATH}"
+echo "LAUNCH_MODE=${LAUNCH_MODE} PY_BIN=${PY_BIN} REPO_DIR=${REPO_DIR} PID=${NEW_PID} HTTP=${HTTP_CODE} LOG=${LOG_PATH}"
 test "$HTTP_CODE" = "200"

@@ -1,13 +1,14 @@
 # Configuration and Local API Reference
 
-Antigravity Hub stores all runtime state under `~/.antigravity_hub/` (overridable via `ANTIGRAVITY_HUB_DIR` or `--data-dir`).
+Antigravity Hub stores all runtime state under `~/.antigravity_hub/` (overridable via `ANTIGRAVITY_HUB_DIR` or `--data-dir`). Server logs are written to `~/.antigravity_hub/logs/server.log` (mode `0600`).
 
 ## 1. Settings File (`hub_settings.json`)
 
-Located at `~/.antigravity_hub/data/hub_settings.json` and managed via the Settings dialog or `/api/settings`:
+Located at `~/.antigravity_hub/data/hub_settings.json` and managed via Preferences or `POST /api/settings`:
 
 | Key | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
+| `language` | string | `"system"` | UI language preference (`"system"`, `"en"`, `"zh-CN"`). |
 | `rotation_strategy` | string | `"highest-quota"` | Selection order among eligible accounts (`highest-quota`, `round-robin`, `least-used`, `sticky`). |
 | `gemini_threshold` | float | `0.0` | Minimum remaining Gemini 5H ratio (`0.0` to `0.5`) before proactive rotation triggers. |
 | `claude_threshold` | float | `0.0` | Minimum remaining Claude 5H ratio (`0.0` to `0.5`) before proactive rotation triggers. |
@@ -22,10 +23,12 @@ Located at `~/.antigravity_hub/data/hub_settings.json` and managed via the Setti
 | `auto_verify_expired` | boolean | `true` | Re-verify accounts whose reset timestamp has elapsed. |
 | `hide_exhausted` | boolean | `false` | Hide exhausted accounts from the table view. |
 | `table_density` | string | `"standard"` | Table row density (`compact`, `standard`, `relaxed`). |
+| `fleet_sync_enabled` | boolean | `false` | Enable zero-config LAN / VLAN multi-device anti-collision sync (UDP/HTTP port `18089`, RFC-1918 and RFC-6598 private networks only). |
+| `fleet_device_slot` | integer | `0` | Optional manual device badge slot (`0` for auto, or `1` to `4`). |
 
 ## 2. Rotation Modes and Strategies
 
-### Rotation Modes (`auto_rotation.json`)
+### Rotation Modes (`auto_rotation_config.json`)
 
 | Mode | Primary Bucket | Eligible Pool |
 | :--- | :--- | :--- |
@@ -70,7 +73,7 @@ antigravity-hub [OPTIONS]
 | Flag | Description |
 | :--- | :--- |
 | `-h`, `--help` | Show CLI help and exit. |
-| `-v`, `--version` | Show application version (`5.6.0`) and exit. |
+| `-v`, `--version` | Show application version (`5.7.0`) and exit. |
 | `--theme <auto\|dark\|light>` | Override initial color theme. |
 | `--lang <zh-CN\|en>` | Override initial UI language. |
 | `--masked` | Start with privacy masking (`******`) enabled. |
@@ -81,7 +84,7 @@ antigravity-hub [OPTIONS]
 
 ## 4. Per-Account Proxy Configuration
 
-Each account entry in `accounts_hub.json` supports an optional `proxy_url` field (HTTP or SOCKS5). Configure it via `/api/set_proxy`:
+Each account entry in `accounts_hub.json` supports an optional `proxy_url` field (HTTP or SOCKS5). Configure it via `POST /api/set_proxy`:
 
 ```bash
 curl -s -X POST http://127.0.0.1:18088/api/set_proxy \
@@ -93,20 +96,25 @@ Pass an empty `proxy_url` (`""`) to clear the per-account proxy and fall back to
 
 ## 5. Local HTTP API (`127.0.0.1:18088`)
 
-All dynamic endpoints return `Cache-Control: no-store, no-cache, must-revalidate, max-age=0`.
+Security invariants enforced on all routes:
+- All dynamic endpoints return `Cache-Control: no-store, no-cache, must-revalidate, max-age=0`.
+- `Host` headers are validated strictly against `127.0.0.1`, `localhost`, and `::1` matching the bound server port (DNS rebinding protection).
+- All `POST` routes enforce same-origin checks (rejecting `Sec-Fetch-Site: cross-site` and `same-site`, as well as mismatched or `null` `Origin` headers) and a hard `2 MB` request body limit (`413 Payload Too Large`).
+- `GET /api/status` recursively strips all OAuth/session tokens before returning JSON.
 
 ### Read Endpoints (`GET`)
 
 | Endpoint | Response | Description |
 | :--- | :--- | :--- |
 | `/` or `/index.html` | `text/html` | Full dashboard HTML shell. |
+| `/icon.svg` | `image/svg+xml` | Unified vector application icon. |
+| `/api/health` | `application/json` | Lightweight liveness check (`{"ok": true, "version": "...", "account_count": N}`). |
+| `/api/status` | `application/json` | Token-redacted daemon state, version, active account, and pool summary. |
 | `/api/table` | `text/html` | Rendered `<tr>` rows plus `hx-swap-oob` fragments. |
-| `/api/status` | `application/json` | Daemon health, version, active account, and pool counts. |
 | `/api/settings` | `application/json` | Current `hub_settings.json` configuration. |
 | `/api/rotation-status` | `application/json` | Current rotation mode, policy, and manual lock state. |
 | `/api/refresh/status` | `application/json` | Active or last background refresh job progress (`done`, `total`, `version`, `blocked`, `recovered`). |
 | `/api/unblock/status` | `application/json` | Status of active 403 verification watch. |
-| `/api/export` | `application/json` | Download full accounts backup JSON. |
 | `/api/oauth/poll?state=...` | `application/json` | Poll OAuth callback completion status. |
 
 ### Mutation Endpoints (`POST`)
@@ -124,9 +132,11 @@ All dynamic endpoints return `Cache-Control: no-store, no-cache, must-revalidate
 | `/api/set_proxy` | `{"email": "...", "proxy_url": "..."}` | Set or clear a per-account HTTP/SOCKS5 proxy URL. |
 | `/api/unblock` | `email=...` | Launch verification flow for a `validation_blocked` account. |
 | `/api/unblock/check` | `{"email": "..."}` | Probe verification recovery immediately. |
-| `/api/oauth/start` | `{"isolated": true, "open_browser": true}` | Start Google OAuth authorization flow. |
+| `/api/region_unlock` | `{"url": "https://...google.com/..."}` | Open an allowlisted official Google verification URL. |
+| `/api/oauth/start` | `{"isolated": true, "open_browser": true}` | Start Google OAuth authorization flow with 32-byte single-use `state`. |
 | `/api/oauth/manual_code` | `{"code_or_url": "..."}` | Exchange a pasted OAuth callback URL or authorization code. |
 | `/api/ingest_active` | empty | Ingest the currently active IDE/Keychain account. |
 | `/api/import` | `{"json_data": "..."}` | Import accounts from JSON backup payload. |
+| `/api/export` | empty | Export full accounts backup JSON (same-origin `POST` only). |
 | `/api/export_selected` | `{"emails": [...]}` | Export a subset of accounts as JSON. |
 | `/api/delete_accounts` | `{"emails": [...]}` | Archive and remove selected inactive accounts. |

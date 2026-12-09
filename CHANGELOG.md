@@ -4,6 +4,19 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.7.0] - 2026-12-09
+
+### Added
+- **Unified Brand Icon System (`assets/brand/antigravity-hub-icon.svg`)**: Single vector master icon (Omarchy dark squircle with sharp geometric `A` and emerald center diamond) deterministically rasterized via `scripts/generate_brand_assets.py` across macOS `.icns`, Linux Hicolor SVG/`16x16` to `512x512` PNGs, Qt6 embedded `qrc` fallback, Web `/icon.svg`, and documentation assets.
+- **Self-Contained macOS `.dmg` & Login Daemon Toggle (`deploy/macos/`)**: Added `build_macos_dmg.sh` and `python-standalone.lock` (Astral CPython `3.12.16+20261208` with SHA-256 verification, `SSL_CERT_FILE=/etc/ssl/cert.pem`, and inside-out signing) so macOS users drag `Antigravity Hub.app` into `/Applications` with zero Xcode, Homebrew, or Python setup. Added native `"Keep Daemon Running at Login"` menu toggle with `/Applications` allowlist guard, `/api/health` version-drift detection, and an interactive startup diagnostic card (`hubDiagAction`).
+- **Cross-Distro Linux AppImage, Complete Arch `PKGBUILD` & Tag-Pinned Installer**: Added `deploy/linux/build_linux_appimage.sh` (Ubuntu 22.04 + Qt 6.8.3 LTS), `scripts/install.sh` (tag-pinned download with `SHA256SUMS.txt` verification and automatic FUSE fallback), `pkgbuild/antigravity-hub.install`, Homebrew Cask template (`packaging/homebrew/antigravity-hub.rb`), and live GitHub Actions `.github/workflows/ci.yml` + `.github/workflows/release.yml`.
+- **Single-Source Version Sync (`VERSION`)**: Added root `VERSION` file, `scripts/check_version_sync.py`, and generated `build/version.h` so Python, Qt6 C++/QML, packaging, and documentation stay strictly synchronized.
+- **Zero-Account Onboarding Experience (Linux Qt6 + macOS Web)**: Separated first-launch empty-pool onboarding cards (direct one-click active keychain ingest and account import actions) from zero-match search/filter states, aligned Web tri-state theme icons with Qt6, and added zero-flash SSR language detection.
+
+### Security
+- **Localhost HTTP Hardening (`hub/server.py`)**: Escaped OAuth callback HTML with `Content-Security-Policy: default-src 'none'` and upgraded `state` to single-use 32-byte tokens with 10-minute TTL; recursively redacted all token fields from `GET /api/status` and added lightweight `GET /api/health`; moved `/api/export` to same-origin `POST`; added IPv6-safe `Host` validation, `Sec-Fetch-Site` / `Origin` CSRF guards, `2 MB` POST body cap (`413`), Google-domain allowlist on `/api/region_unlock`, and moved logs from `/tmp` to `~/.antigravity_hub/logs/server.log` (`0600`).
+- **Cross-Platform LS Discovery (`core/ls_discovery.py`)**: Unified desktop `hub_*.json` prioritization and `agy-hub-ssh` orphan filtering across Linux `/proc` and macOS `ps` for all 6 discovery call sites.
+
 ## [5.6.0] - 2026-12-07
 
 ### Added
@@ -124,6 +137,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - Initial v4 release featuring the tight-fit adaptive window, three-tier quota matrix UI, and automated quota-aware account rotation daemon.
 
+[5.7.0]: https://github.com/dunova/antigravity-hub/compare/v5.6.0...v5.7.0
 [5.6.0]: https://github.com/dunova/antigravity-hub/compare/v5.5.10...v5.6.0
 [5.5.10]: https://github.com/dunova/antigravity-hub/compare/v5.5.9...v5.5.10
 [5.5.9]: https://github.com/dunova/antigravity-hub/compare/v5.5.8...v5.5.9

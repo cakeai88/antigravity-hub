@@ -471,5 +471,8 @@
   "Multi-Device Sync": "局域网多机防撞号",
   "Prevent same-account rotation across devices on LAN/VLAN": "局域网/虚拟局域网内防同号冲突，多机在线显示角标",
   "Auto": "自动",
-  "Device Slot": "本机编号"
+  "Device Slot": "本机编号",
+  "No accounts connected yet": "暂未连接任何账号",
+  "Sync your active IDE login or add a Google account to start managing quotas.": "一键吸纳当前 IDE 活跃凭据，或添加 Google 账号开始管理配额。",
+  "Sync Active Account": "吸纳当前账号"
 }

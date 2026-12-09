@@ -1,0 +1,12 @@
+post_install() {
+  echo "==> Enable and start the Antigravity Hub background daemon for your user:"
+  echo "    systemctl --user enable --now antigravity-hub.service"
+  echo "==> If an older user unit exists at ~/.config/systemd/user/antigravity-hub.service,"
+  echo "    remove it so it does not shadow /usr/lib/systemd/user/antigravity-hub.service."
+}
+
+post_upgrade() {
+  echo "==> Reload and restart the user daemon after upgrade:"
+  echo "    systemctl --user daemon-reload && systemctl --user try-restart antigravity-hub.service"
+  echo "==> Verify no stale ~/.config/systemd/user/antigravity-hub.service shadows /usr/lib/systemd/user/."
+}

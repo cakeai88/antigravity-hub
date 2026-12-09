@@ -330,7 +330,8 @@ def cleanup_stale_session_scope_caches(cache_paths: Optional[List[str]] = None) 
 
 
 def probe_language_server_pids() -> Set[str]:
-    """探测当前运行中的 language_server antigravity 进程 PID 集合"""
+    """探测当前运行中的 language_server antigravity 进程 PID 集合 (排除 Remote-SSH 孤儿进程)"""
+    from core.ls_discovery import is_ssh_orphan_ls_pid
     try:
         res = subprocess.run(
             ["pgrep", "-f", "language_server.*antigravity"],
@@ -338,7 +339,11 @@ def probe_language_server_pids() -> Set[str]:
             text=True,
             timeout=3,
         )
-        return {tok.strip() for tok in (res.stdout or "").split() if tok.strip().isdigit()}
+        return {
+            tok.strip()
+            for tok in (res.stdout or "").split()
+            if tok.strip().isdigit() and not is_ssh_orphan_ls_pid(int(tok.strip()))
+        }
     except Exception:
         return set()
 

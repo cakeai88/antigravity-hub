@@ -813,6 +813,11 @@ ApplicationWindow {
                 objectName: "accountListView"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                onAddAccountRequested: {
+                    if (headerBar && typeof headerBar.openAddAccountDialog === "function") {
+                        headerBar.openAddAccountDialog();
+                    }
+                }
             }
         }
 

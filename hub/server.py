@@ -30,16 +30,31 @@ import logging
 import datetime
 import uuid
 import hashlib
+import secrets
+from html import escape as html_escape
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from typing import Dict, Any, List, Optional, Tuple
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-__version__ = "5.6.0"
-__canonical_version_tag__ = "20261207-v5.6.0-LAN_MULTI_DEVICE_SYNC"
-__last_updated__ = "2026-12-07 12:48:00"
-__canonical_doctrine__ = "Antigravity Hub v5.6.0: Zero-proxy multi-account manager, dual-window quota monitor, and LAN/VLAN multi-device auto-rotator for Linux and macOS"
+def _load_repo_version(default: str = "5.7.0") -> str:
+    version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
+    try:
+        with open(version_file, "r", encoding="utf-8") as _vf:
+            v = _vf.read().strip()
+            if v:
+                return v
+    except OSError:
+        pass
+    return default
+
+
+__version__ = "5.7.0"
+__version__ = _load_repo_version(__version__)
+__canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
+__last_updated__ = "2026-12-09 15:30:00"
+__canonical_doctrine__ = f"Antigravity Hub v{__version__}: Zero-proxy multi-account manager, dual-window quota monitor, and LAN/VLAN multi-device auto-rotator for Linux and macOS"
 
 # 纳管并注册导入引擎兼容别名，彻底根除跨平台模块丢失隐患
 from hub import importer as import_accounts_hub
@@ -85,6 +100,30 @@ try:
         APP_ICON_512_BYTES = _f.read()
 except Exception:
     APP_ICON_512_BYTES = LOGO_PNG_BYTES
+
+ICON_SVG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icon.svg")
+_BRAND_MASTER_SVG_PATH = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "assets", "brand", "antigravity-hub-icon.svg")
+)
+_FALLBACK_ICON_SVG_BYTES = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">'
+    b'<rect x="32" y="32" width="448" height="448" rx="104" fill="#0F1E19" stroke="#2A4A3E" stroke-width="6"/>'
+    b'<path d="M256 106L382 370H328L256 218L184 370H130L256 106Z" fill="#ECF2EE"/>'
+    b'<path d="M256 280L294 322L256 364L218 322L256 280Z" fill="#8BCBB1"/>'
+    b'</svg>'
+)
+
+
+def _get_icon_svg_bytes() -> bytes:
+    for candidate in (ICON_SVG_PATH, _BRAND_MASTER_SVG_PATH):
+        try:
+            with open(candidate, "rb") as _sf:
+                data = _sf.read()
+            if data:
+                return data
+        except OSError:
+            continue
+    return _FALLBACK_ICON_SVG_BYTES
 
 OAUTH_CREDS_PATH = os.path.expanduser("~/.gemini/oauth_creds.json")
 GOOGLE_ACCOUNTS_PATH = os.path.expanduser("~/.gemini/google_accounts.json")
@@ -138,13 +177,28 @@ TOKEN_REFRESH_SKEW_SECONDS = 900  # 15 分钟临期偏置，平时 100% 本地�
 ANTIGRAVITY_TOOLS_DIR = os.path.expanduser("~/.antigravity_tools")
 ANTIGRAVITY_TOOLS_ACCOUNTS_DIR = os.path.join(ANTIGRAVITY_TOOLS_DIR, "accounts")
 
+SERVER_LOG_DIR = os.path.join(BASE_DATA_DIR, "logs")
+SERVER_LOG_PATH = os.path.join(SERVER_LOG_DIR, "server.log")
+_log_handlers: List[logging.Handler] = [logging.StreamHandler(sys.stdout)]
+try:
+    os.makedirs(SERVER_LOG_DIR, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(SERVER_LOG_DIR, 0o700)
+    except OSError:
+        pass
+    _fh = logging.FileHandler(SERVER_LOG_PATH)
+    try:
+        os.chmod(SERVER_LOG_PATH, 0o600)
+    except OSError:
+        pass
+    _log_handlers.append(_fh)
+except OSError:
+    pass
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] [HubServer] %(message)s",
-    handlers=[
-        logging.StreamHandler(sys.stdout),
-        logging.FileHandler("/tmp/antigravity_hub_server.log")
-    ]
+    handlers=_log_handlers,
 )
 logger = logging.getLogger("HubServer")
 
@@ -587,6 +641,7 @@ def get_hub_settings() -> Dict[str, Any]:
         "table_density": "standard",
         "fleet_sync_enabled": False,
         "fleet_node_slot": "auto",
+        "language": "system",
     }
     if os.path.isfile(HUB_SETTINGS_PATH):
         try:
@@ -623,6 +678,15 @@ def save_hub_settings(new_cfg: Dict[str, Any]) -> Dict[str, Any]:
         cfg["fleet_node_slot"] = normalize_slot(cfg.get("fleet_node_slot", "auto"))
     except Exception:
         cfg["fleet_node_slot"] = "auto"
+    raw_lang = str(cfg.get("language") or "system").strip()
+    if raw_lang in ("zh-CN", "en", "system"):
+        cfg["language"] = raw_lang
+    elif raw_lang.lower().startswith("zh"):
+        cfg["language"] = "zh-CN"
+    elif raw_lang.lower().startswith("en"):
+        cfg["language"] = "en"
+    else:
+        cfg["language"] = "system"
     cfg["updated_at"] = int(time.time())
     atomic_write_json(HUB_SETTINGS_PATH, cfg)
     logger.info(f"💾 [控制台设置持久化] 已保存设置 -> {HUB_SETTINGS_PATH}")
@@ -1342,7 +1406,7 @@ class HubEngine:
         GetUserStatus 接口实时读取当前活跃账号的 Gemini 4 Argon 周额度与 Claude 5.5 模型矩阵。
         100% 本地回环通信，0 外部网络请求，0 风控风险！
         """
-        import glob
+        from core.ls_discovery import find_live_daemon_entries
         daemon_dir = os.path.expanduser("~/.gemini/antigravity/daemon")
         if not os.path.isdir(daemon_dir):
             return False
@@ -1355,23 +1419,12 @@ class HubEngine:
             return False
 
         updated_any = False
-        daemon_files = sorted(
-            glob.glob(os.path.join(daemon_dir, "*.json")),
-            key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0,
-            reverse=True
-        )
-        for jf in daemon_files:
+        for d_info in find_live_daemon_entries(daemon_dir):
             try:
-                with open(jf, "r", encoding="utf-8") as f:
-                    d_info = json.load(f)
                 pid = d_info.get("pid")
                 http_port = d_info.get("httpPort")
                 csrf_token = d_info.get("csrfToken")
                 if not pid or not http_port or not csrf_token:
-                    continue
-                try:
-                    os.kill(int(pid), 0)
-                except OSError:
                     continue
 
                 url = f"http://127.0.0.1:{http_port}/exa.language_server_pb.LanguageServerService/GetUserStatus"
@@ -1828,25 +1881,17 @@ class HubEngine:
 
     def _probe_active_language_server_email(self) -> str:
         """快速查询当前存活 language_server 的已认证邮箱，失败返回空串"""
-        import glob
+        from core.ls_discovery import find_live_daemon_entries
         daemon_dir = os.path.expanduser("~/.gemini/antigravity/daemon")
         if not os.path.isdir(daemon_dir):
             return ""
-        daemon_files = sorted(
-            glob.glob(os.path.join(daemon_dir, "*.json")),
-            key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0,
-            reverse=True,
-        )
-        for jf in daemon_files:
+        for d_info in find_live_daemon_entries(daemon_dir):
             try:
-                with open(jf, "r", encoding="utf-8") as f:
-                    d_info = json.load(f)
                 pid = d_info.get("pid")
                 http_port = d_info.get("httpPort")
                 csrf_token = d_info.get("csrfToken")
                 if not pid or not http_port or not csrf_token:
                     continue
-                os.kill(int(pid), 0)
                 req = urllib.request.Request(
                     f"http://127.0.0.1:{http_port}/exa.language_server_pb.LanguageServerService/GetUserStatus",
                     data=b"{}",
@@ -4782,7 +4827,103 @@ def render_pool_count_pill_html(g_ready: int, c_ready: int, shown: int, total_co
     return f'<span id="pool-count-pill" class="count-pill"{oob_attr}>{shown} / {total_count}</span>'
 
 
-def render_table_rows(include_oob: bool = False) -> str:
+def _parse_accept_language(header_val: str) -> List[str]:
+    """Parse HTTP Accept-Language header ordered by descending quality factor."""
+    if not header_val:
+        return []
+    parsed_items: List[Tuple[float, int, str]] = []
+    for idx, part in enumerate(str(header_val).split(",")):
+        token = part.strip()
+        if not token:
+            continue
+        segs = [s.strip() for s in token.split(";")]
+        tag = segs[0].lower()
+        q = 1.0
+        for param in segs[1:]:
+            if param.lower().startswith("q="):
+                try:
+                    q = float(param[2:].strip())
+                except ValueError:
+                    q = 0.0
+        if q > 0.0 and tag and tag != "*":
+            parsed_items.append((q, idx, tag))
+    parsed_items.sort(key=lambda item: (-item[0], item[1]))
+    return [tag for _, _, tag in parsed_items]
+
+
+def resolve_ssr_language(accept_language: str = "") -> str:
+    """Resolve SSR language deterministically: saved (non-system) -> Accept-Language -> LANG -> en."""
+    try:
+        saved_lang = str(get_hub_settings().get("language") or "system").strip()
+    except Exception:
+        saved_lang = "system"
+    if saved_lang and saved_lang.lower() != "system":
+        if saved_lang.lower().startswith("zh"):
+            return "zh-CN"
+        if saved_lang.lower().startswith("en"):
+            return "en"
+
+    for tag in _parse_accept_language(accept_language):
+        if tag.startswith("zh"):
+            return "zh-CN"
+        if tag.startswith("en"):
+            return "en"
+
+    env_lang = str(os.environ.get("LANG") or "").strip().lower()
+    if env_lang.startswith("zh"):
+        return "zh-CN"
+    if env_lang.startswith("en"):
+        return "en"
+
+    return "en"
+
+
+def render_onboarding_empty_row_html(lang: str = "zh-CN") -> str:
+    is_en = (lang == "en")
+    title = "No accounts in pool yet" if is_en else "账号池暂无账号"
+    subtitle = (
+        "Sync your active IDE account in one click, or import via Google OAuth / JSON."
+        if is_en
+        else "一键吸纳当前 IDE 活跃账号，或通过 Google 授权 / JSON 导入。"
+    )
+    sync_label = "Sync Active Account" if is_en else "吸纳当前活跃账号"
+    add_label = "Add / Import Account" if is_en else "添加 / 导入账号"
+    return (
+        '<tr id="onboarding-empty-row" class="empty-state-row onboarding-empty-row">'
+        '<td colspan="7" class="empty-state-cell">'
+        '<div class="onboarding-empty-card">'
+        '<div class="onboarding-empty-icon" aria-hidden="true">'
+        '<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor">'
+        '<path d="M12 2.1L21.7 20.9H17.8L12 9.3L6.2 20.9H2.3L12 2.1Z"/>'
+        '<path d="M12 14.6L14.7 17.5L12 20.4L9.3 17.5L12 14.6Z"/>'
+        '</svg>'
+        '</div>'
+        f'<div class="onboarding-empty-title">{title}</div>'
+        f'<div class="onboarding-empty-sub">{subtitle}</div>'
+        '<div class="onboarding-empty-actions">'
+        f'<button type="button" id="btn-empty-sync-active" class="btn-hdr btn-hdr-primary onboarding-cta-primary" onclick="doSyncActiveAccount(this)">{sync_label}</button>'
+        f'<button type="button" id="btn-empty-add-account" class="btn-hdr onboarding-cta-secondary" onclick="openImportModal()">{add_label}</button>'
+        '</div>'
+        '</div></td></tr>'
+    )
+
+
+def render_filter_empty_row_html(lang: str = "zh-CN") -> str:
+    is_en = (lang == "en")
+    title = "No matching accounts" if is_en else "未找到匹配的账号"
+    reset_lbl = "Reset Filters" if is_en else "重置筛选条件"
+    return (
+        '<tr id="filter-empty-row" class="empty-state-row filter-empty-row" hidden>'
+        '<td colspan="7" class="empty-state-cell">'
+        '<div class="empty-state-inner">'
+        f'<span class="empty-state-title">{title}</span>'
+        f'<button type="button" class="btn-hdr filter-empty-reset-btn" onclick="resetAllFilters()">{reset_lbl}</button>'
+        '</div></td></tr>'
+    )
+
+
+def render_table_rows(include_oob: bool = False, lang: Optional[str] = None) -> str:
+    eff_lang = lang if lang in ("zh-CN", "en") else resolve_ssr_language()
     data = ENGINE.load_accounts()
     active_email = data.get("active_email", "")
     accounts = data.get("accounts", {})
@@ -4792,12 +4933,7 @@ def render_table_rows(include_oob: bool = False) -> str:
     g_ready, c_ready = _count_pool_readiness(accounts)
 
     if not accounts:
-        empty_row = (
-            '<tr id="empty-state-row" class="empty-state-row">'
-            '<td colspan="7"><div class="empty-state-box">'
-            '<span>暂无账号，请点击右上角 + 添加</span>'
-            '</div></td></tr>'
-        )
+        empty_row = render_onboarding_empty_row_html(eff_lang)
         if include_oob:
             return (
                 empty_row
@@ -4964,6 +5100,7 @@ def render_table_rows(include_oob: bool = False) -> str:
         )
         rows.append(row)
 
+    rows.append(render_filter_empty_row_html(eff_lang))
     output = "\n".join(rows)
     if include_oob:
         output += "\n" + render_manual_lock_pill_html(active_email, oob=True)
@@ -5023,7 +5160,9 @@ def _load_dashboard_js() -> str:
         return "/* dashboard.js not ready */"
 
 
-def render_dashboard_html() -> str:
+def render_dashboard_html(accept_language: str = "") -> str:
+    eff_lang = resolve_ssr_language(accept_language)
+    is_en = (eff_lang == "en")
     data = ENGINE.load_accounts()
     accounts = data.get("accounts", {})
     active_email = data.get("active_email", "")
@@ -5033,7 +5172,7 @@ def render_dashboard_html() -> str:
     g_ready, c_ready = _count_pool_readiness(accounts)
 
     rot_btn_html = render_rotation_button_html(oob=False)
-    table_rows = render_table_rows(include_oob=False)
+    table_rows = render_table_rows(include_oob=False, lang=eff_lang)
     version_marker_html = render_version_marker_html(oob=False)
     manual_lock_pill_html = render_manual_lock_pill_html(active_email, oob=False)
     footer_tier_html = render_footer_tier_summary_html(total_count, pro_total, ultra_count, free_count, oob=False)
@@ -5045,12 +5184,26 @@ def render_dashboard_html() -> str:
     sc_hidden = " hidden" if total_count > 20 else ""
     total_pages = max(1, (total_count + 19) // 20)
 
+    add_btn_label = "+ Add" if is_en else "+ 添加"
+    add_btn_title = "Add or import accounts" if is_en else "添加或导入账号"
+    refresh_title = "Refresh all pool quotas (R)" if is_en else "手动刷新全池配额 (快捷键: R)"
+    refresh_aria = "Refresh quotas" if is_en else "刷新配额"
+    mask_title = "Toggle privacy mask (M)" if is_en else "切换账号打码脱敏 (快捷键: M)"
+    mask_aria = "Toggle mask" if is_en else "切换打码"
+    theme_title = "Theme: Auto" if is_en else "主题: 跟随系统"
+    theme_aria = "Toggle theme" if is_en else "切换主题"
+    settings_title = "Console settings (S)" if is_en else "控制台设置 (快捷键: S)"
+    settings_aria = "Console settings" if is_en else "控制台设置"
+    search_ph = "Search accounts..." if is_en else "搜索账号..."
+    offline_txt = "Backend connection lost, reconnecting..." if is_en else "后端连接暂时中断，正在自动重连..."
+
     return f"""<!DOCTYPE html>
-<html lang="zh-CN" data-theme="auto">
+<html lang="{eff_lang}" data-theme="auto" data-theme-pref="auto">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Antigravity Hub</title>
+    <link rel="icon" type="image/svg+xml" href="/icon.svg?v={__version__}">
     <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png?v={__version__}">
     <link rel="icon" type="image/png" sizes="512x512" href="/logo.png?v={__version__}">
     <link rel="apple-touch-icon" href="/logo.png?v={__version__}">
@@ -5072,19 +5225,21 @@ def render_dashboard_html() -> str:
                 <span class="brand-title">Antigravity Hub</span>
             </div>
             <div class="top-right">
-                <button type="button" id="btn-add-account" class="btn-hdr btn-hdr-primary" onclick="openImportModal()" title="添加或导入账号">+ 添加</button>
-                <button type="button" id="btn-refresh-all" class="btn-hdr btn-hdr-icon" onclick="triggerFullRefresh(this)" title="手动刷新全池配额 (快捷键: R)" aria-label="刷新配额">
+                <button type="button" id="btn-add-account" class="btn-hdr btn-hdr-primary" onclick="openImportModal()" title="{add_btn_title}">{add_btn_label}</button>
+                <button type="button" id="btn-refresh-all" class="btn-hdr btn-hdr-icon" onclick="triggerFullRefresh(this)" title="{refresh_title}" aria-label="{refresh_aria}">
                     <svg class="icon-refresh" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14-4.5L4 8.5"/><path d="M4 4v4.5h4.5"/><path d="M4 13a8 8 0 0 0 14 4.5l2-2"/><path d="M20 20v-4.5h-4.5"/></svg>
                     <span class="btn-lbl" id="btn-refresh-lbl" hidden></span>
                 </button>
-                <button type="button" id="btn-mask-toggle" class="btn-hdr btn-hdr-icon" onclick="toggleMask()" title="切换账号打码脱敏 (快捷键: M)" aria-label="切换打码">
+                <button type="button" id="btn-mask-toggle" class="btn-hdr btn-hdr-icon" onclick="toggleMask()" title="{mask_title}" aria-label="{mask_aria}">
                     <svg class="icon-eye" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
                     <svg class="icon-eye-off" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.9 5.8A10.7 10.7 0 0 1 12 5.5c6.2 0 10 6.5 10 6.5a18.2 18.2 0 0 1-3.2 4.1"/><path d="M6.4 7.3A18.3 18.3 0 0 0 2 12s3.8 6.5 10 6.5c1.5 0 2.9-.3 4.2-.9"/><path d="M10.6 10.6a2.5 2.5 0 0 0 2.8 2.8"/><path d="M3 3l18 18"/></svg>
                 </button>
-                <button type="button" id="btn-theme-toggle" class="btn-hdr btn-hdr-icon" onclick="cycleTheme()" title="切换主题 (Auto / Dark / Light)" aria-label="切换主题">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+                <button type="button" id="btn-theme-toggle" class="btn-hdr btn-hdr-icon" onclick="cycleTheme()" title="{theme_title}" aria-label="{theme_aria}">
+                    <svg class="icon-theme icon-theme-light" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+                    <svg class="icon-theme icon-theme-dark" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/></svg>
+                    <svg class="icon-theme icon-theme-auto" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor" stroke="none"/></svg>
                 </button>
-                <button type="button" id="btn-settings" class="btn-hdr btn-hdr-icon" onclick="openSettingsModal()" title="控制台设置 (快捷键: S)" aria-label="控制台设置">
+                <button type="button" id="btn-settings" class="btn-hdr btn-hdr-icon" onclick="openSettingsModal()" title="{settings_title}" aria-label="{settings_aria}">
                     <svg class="icon-gear" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6"/><circle cx="12" cy="12" r="6.5"/></svg>
                 </button>
                 {rot_btn_html}
@@ -5093,13 +5248,13 @@ def render_dashboard_html() -> str:
         </header>
 
         <div id="offline-banner" class="offline-banner" hidden>
-            <span data-i18n="offline_msg">后端连接暂时中断，正在自动重连...</span>
+            <span class="offline-text" data-i18n="offline_msg">{offline_txt}</span>
         </div>
 
         <div class="control-bar">
             <div class="search-wrap">
                 <svg class="search-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                <input type="text" id="search-input" class="search-input" placeholder="搜索账号..." autocomplete="off">
+                <input type="text" id="search-input" class="search-input" placeholder="{search_ph}" autocomplete="off">
                 <kbd class="search-kbd" id="search-kbd">/</kbd>
                 <button type="button" id="btn-search-clear" class="search-clear" onclick="clearSearch()" hidden>×</button>
             </div>
@@ -5391,6 +5546,70 @@ def render_dashboard_html() -> str:
 
 
 OAUTH_STATES: Dict[str, Dict[str, Any]] = {}
+OAUTH_STATE_TTL_SECONDS = 600
+MAX_POST_BODY_BYTES = 2 * 1024 * 1024
+ALLOWED_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+SENSITIVE_CREDENTIAL_KEYS = frozenset({
+    "refresh_token",
+    "access_token",
+    "id_token",
+    "token",
+    "oauth_token",
+    "session_token",
+    "cookies",
+    "auth_data",
+})
+ALLOWED_REGION_UNLOCK_HOSTS = frozenset({
+    "policies.google.com",
+    "accounts.google.com",
+    "myaccount.google.com",
+    "support.google.com",
+})
+
+
+def _sanitize_status_payload(obj: Any) -> Any:
+    """Recursively strip all credential keys from /api/status payloads."""
+    if isinstance(obj, dict):
+        cleaned: Dict[str, Any] = {}
+        for k, v in obj.items():
+            if str(k).strip().lower() in SENSITIVE_CREDENTIAL_KEYS:
+                continue
+            cleaned[k] = _sanitize_status_payload(v)
+        return cleaned
+    if isinstance(obj, list):
+        return [_sanitize_status_payload(item) for item in obj]
+    return obj
+
+
+def _is_allowed_region_unlock_url(url: str) -> bool:
+    """Strict allowlist for /api/region_unlock: https:// on official Google hosts only."""
+    raw = str(url or "").strip()
+    if not raw:
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != "https":
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host:
+        return False
+    if host in ALLOWED_REGION_UNLOCK_HOSTS:
+        return True
+    return host.endswith(".google.com") and len(host) > len(".google.com")
+
+
+def _prune_expired_oauth_states(now_ts: Optional[float] = None) -> None:
+    now_val = time.time() if now_ts is None else float(now_ts)
+    expired = [
+        st for st, info in list(OAUTH_STATES.items())
+        if not isinstance(info, dict) or (now_val - float(info.get("created_at") or 0.0)) > OAUTH_STATE_TTL_SECONDS
+    ]
+    for st in expired:
+        OAUTH_STATES.pop(st, None)
 
 
 class HubHTTPRequestHandler(BaseHTTPRequestHandler):
@@ -5409,23 +5628,109 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
         except Exception:
             pass
 
-    def do_HEAD(self):
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.end_headers()
-
     def _send_no_cache_headers(self):
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
         self.send_header("Pragma", "no-cache")
 
+    def _send_json_error(self, status_code: int, message: str, extra_headers: Optional[Dict[str, str]] = None):
+        payload = json.dumps({"ok": False, "error": message}, ensure_ascii=False).encode("utf-8")
+        self.send_response(status_code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self._send_no_cache_headers()
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _is_allowed_local_request(self, require_same_origin: bool = False) -> bool:
+        expected_port = int(getattr(self.server, "server_port", SERVER_PORT))
+
+        host_header = (self.headers.get("Host") or "").strip()
+        if not host_header or any(ch in host_header for ch in (" ", "\t", "/", "@", "?", "#")):
+            return False
+        try:
+            parsed_host = urllib.parse.urlsplit(f"//{host_header}")
+            host_name = (parsed_host.hostname or "").lower()
+            host_port = parsed_host.port
+        except ValueError:
+            return False
+        if (
+            parsed_host.username is not None
+            or parsed_host.password is not None
+            or parsed_host.path
+            or parsed_host.query
+            or parsed_host.fragment
+        ):
+            return False
+        if host_name not in ALLOWED_LOCAL_HOSTS:
+            return False
+        effective_host_port = host_port if host_port is not None else 80
+        if effective_host_port != expected_port:
+            return False
+
+        if require_same_origin:
+            sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if sec_fetch_site and sec_fetch_site not in ("same-origin", "none"):
+                return False
+
+            origin_header = (self.headers.get("Origin") or "").strip()
+            if origin_header:
+                if origin_header.lower() == "null":
+                    return False
+                try:
+                    parsed_origin = urllib.parse.urlsplit(origin_header)
+                    origin_scheme = (parsed_origin.scheme or "").lower()
+                    origin_host = (parsed_origin.hostname or "").lower()
+                    origin_port = parsed_origin.port
+                except ValueError:
+                    return False
+                if (
+                    parsed_origin.username is not None
+                    or parsed_origin.password is not None
+                    or parsed_origin.path not in ("", "/")
+                    or parsed_origin.query
+                    or parsed_origin.fragment
+                ):
+                    return False
+                effective_origin_port = origin_port if origin_port is not None else (443 if origin_scheme == "https" else 80)
+                if origin_scheme != "http" or origin_host not in ALLOWED_LOCAL_HOSTS or effective_origin_port != expected_port:
+                    return False
+
+        return True
+
+    def do_HEAD(self):
+        if not self._is_allowed_local_request(require_same_origin=False):
+            self.send_response(403)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.end_headers()
+
     def do_GET(self):
+        if not self._is_allowed_local_request(require_same_origin=False):
+            self._send_json_error(403, "Forbidden host")
+            return
         parsed = urllib.parse.urlparse(self.path)
+        accept_lang = self.headers.get("Accept-Language", "")
         if parsed.path == "/static/htmx.min.js":
             self.send_response(200)
             self.send_header("Content-Type", "application/javascript; charset=utf-8")
             self.send_header("Cache-Control", "public, max-age=31536000, immutable")
             self.end_headers()
             self.wfile.write(HTMX_JS_BYTES)
+            return
+        elif parsed.path == "/icon.svg":
+            svg_bytes = _get_icon_svg_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-cache, must-revalidate")
+            self.end_headers()
+            self.wfile.write(svg_bytes)
             return
         elif parsed.path == "/logo.png":
             self.send_response(200)
@@ -5453,7 +5758,7 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
                 ENGINE.auto_ingest_system_account()
             except Exception:
                 pass
-            html = render_dashboard_html()
+            html = render_dashboard_html(accept_language=accept_lang)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self._send_no_cache_headers()
@@ -5471,19 +5776,45 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
                 ENGINE.auto_ingest_system_account()
             except Exception:
                 pass
-            html = render_table_rows(include_oob=True)
+            html = render_table_rows(include_oob=True, lang=resolve_ssr_language(accept_lang))
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self._send_no_cache_headers()
             self.end_headers()
             self.wfile.write(html.encode("utf-8"))
-        elif parsed.path == "/api/status":
-            data = ENGINE.load_accounts()
+        elif parsed.path == "/api/health":
+            raw_data = ENGINE.load_accounts()
+            accounts = raw_data.get("accounts", {}) if isinstance(raw_data, dict) else {}
+            health_payload = {
+                "ok": True,
+                "version": __version__,
+                "account_count": len(accounts) if isinstance(accounts, dict) else 0,
+            }
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self._send_no_cache_headers()
             self.end_headers()
-            self.wfile.write(json.dumps(data).encode("utf-8"))
+            self.wfile.write(json.dumps(health_payload, ensure_ascii=False).encode("utf-8"))
+            return
+        elif parsed.path == "/api/status":
+            raw_data = ENGINE.load_accounts()
+            sanitized = _sanitize_status_payload(raw_data if isinstance(raw_data, dict) else {})
+            if not isinstance(sanitized, dict):
+                sanitized = {}
+            accounts_obj = sanitized.get("accounts")
+            if not isinstance(accounts_obj, dict):
+                accounts_obj = {}
+                sanitized["accounts"] = accounts_obj
+            sanitized["active_email"] = str(sanitized.get("active_email") or "")
+            sanitized["account_count"] = len(accounts_obj)
+            sanitized["version"] = __version__
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self._send_no_cache_headers()
+            self.end_headers()
+            self.wfile.write(json.dumps(sanitized, ensure_ascii=False).encode("utf-8"))
         elif parsed.path == "/api/refresh/status":
             st_obj = ENGINE.get_refresh_status()
             self.send_response(200)
@@ -5530,69 +5861,115 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(cfg).encode("utf-8"))
             return
         elif parsed.path == "/api/export":
-            from hub.importer import export_accounts_backup
-            backup_data = export_accounts_backup(ACCOUNTS_HUB_FILE)
-            resp_bytes = json.dumps(backup_data, indent=2, ensure_ascii=False).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Disposition", 'attachment; filename="antigravity_accounts_backup.json"')
-            self.send_header("Content-Length", str(len(resp_bytes)))
-            self.end_headers()
-            self.wfile.write(resp_bytes)
+            self._send_json_error(
+                405,
+                "Method Not Allowed; use POST /api/export",
+                extra_headers={"Allow": "POST"},
+            )
             return
         elif parsed.path == "/api/oauth/poll":
+            _prune_expired_oauth_states()
             qs = urllib.parse.parse_qs(parsed.query)
             state = qs.get("state", [""])[0]
-            info = OAUTH_STATES.get(state, {"status": "pending", "email": "", "message": ""})
+            raw_info = OAUTH_STATES.get(state)
+            if isinstance(raw_info, dict):
+                info = {
+                    "status": str(raw_info.get("status") or "pending"),
+                    "email": str(raw_info.get("email") or ""),
+                    "message": str(raw_info.get("message") or ""),
+                }
+            else:
+                info = {"status": "pending", "email": "", "message": ""}
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self._send_no_cache_headers()
             self.end_headers()
             self.wfile.write(json.dumps(info, ensure_ascii=False).encode("utf-8"))
             return
         elif parsed.path == "/oauth-callback":
             from hub.importer import exchange_oauth_code_and_ingest
+            _prune_expired_oauth_states()
             qs = urllib.parse.parse_qs(parsed.query)
             code = qs.get("code", [""])[0]
             state = qs.get("state", [""])[0]
             err = qs.get("error", [""])[0]
-            redirect_uri = f"http://127.0.0.1:{SERVER_PORT}/oauth-callback"
-            if state in OAUTH_STATES and OAUTH_STATES[state].get("redirect_uri"):
-                redirect_uri = OAUTH_STATES[state]["redirect_uri"]
+
+            state_entry = OAUTH_STATES.get(state) if state else None
+            now_ts = time.time()
+            state_valid = (
+                isinstance(state_entry, dict)
+                and state_entry.get("status") == "pending"
+                and (now_ts - float(state_entry.get("created_at") or 0.0)) <= OAUTH_STATE_TTL_SECONDS
+            )
+            if not state_valid:
+                invalid_html = (
+                    '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
+                    '<title>Invalid OAuth State</title>'
+                    '<style>body{background:#0A1410;color:#E6F0EA;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;'
+                    'display:flex;align-items:center;justify-content:center;height:100vh;margin:0;}'
+                    '.box{background:#12221D;border:1px solid #A83A49;padding:20px 24px;max-width:440px;}'
+                    '.hdr{color:#EFAEB3;font-weight:700;margin-bottom:8px;}</style></head>'
+                    '<body><div class="box"><div class="hdr">Invalid or Expired OAuth State</div>'
+                    '<div>This authorization link is invalid, expired, or has already been used. '
+                    'Please restart sign-in from Antigravity Hub.</div></div></body></html>'
+                )
+                self.send_response(400)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self._send_no_cache_headers()
+                self.end_headers()
+                self.wfile.write(invalid_html.encode("utf-8"))
+                return
+
+            # Consume pending state immediately so replays cannot re-enter
+            state_entry["status"] = "processing"
+            server_port = int(getattr(self.server, "server_port", SERVER_PORT))
+            redirect_uri = str(state_entry.get("redirect_uri") or f"http://127.0.0.1:{server_port}/oauth-callback")
 
             if err:
-                msg = f"Google 授权被拒绝或取消: {err}"
-                if state:
-                    OAUTH_STATES[state] = {"status": "error", "email": "", "message": msg}
+                msg = f"Google authorization denied or cancelled: {err}"
+                OAUTH_STATES[state] = {
+                    "status": "error",
+                    "created_at": state_entry.get("created_at", now_ts),
+                    "email": "",
+                    "message": msg,
+                }
                 ok, email = False, ""
             else:
                 ok, email, msg = exchange_oauth_code_and_ingest(code, redirect_uri, accounts_file=ACCOUNTS_HUB_FILE)
-                if state:
-                    OAUTH_STATES[state] = {
-                        "status": "success" if ok else "error",
-                        "email": email,
-                        "message": msg
-                    }
+                OAUTH_STATES[state] = {
+                    "status": "success" if ok else "error",
+                    "created_at": state_entry.get("created_at", now_ts),
+                    "email": email,
+                    "message": msg,
+                }
                 if ok:
                     threading.Thread(target=ENGINE.refresh_all_quotas, daemon=True).start()
 
             bg_color = "#10B981" if ok else "#EF4444"
-            title_text = "✅ Google OAuth 授权成功！" if ok else "❌ Google OAuth 授权失败"
+            title_text = "Google OAuth Authorization Succeeded" if ok else "Google OAuth Authorization Failed"
+            safe_title = html_escape(title_text, quote=True)
+            safe_msg = html_escape(str(msg), quote=True)
             cb_html = f"""<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>{title_text}</title>
+<html lang="en"><head><meta charset="utf-8"><title>{safe_title}</title>
 <style>
 body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; display:flex; align-items:center; justify-content:center; height:100vh; margin:0; }}
-.box {{ background:#FFFFFF; border:3px solid #000000; border-radius:8px; box-shadow:6px 6px 0px #000000; width:460px; overflow:hidden; }}
-.hdr {{ background:{bg_color}; color:#000000; padding:14px 18px; font-size:15px; font-weight:900; border-bottom:3px solid #000000; }}
-.bdy {{ padding:20px 18px; font-size:13px; font-weight:700; line-height:1.6; color:#111827; }}
+.box {{ background:#FFFFFF; border:2px solid #111827; width:460px; overflow:hidden; }}
+.hdr {{ background:{bg_color}; color:#000000; padding:14px 18px; font-size:14px; font-weight:700; border-bottom:2px solid #111827; }}
+.bdy {{ padding:20px 18px; font-size:13px; line-height:1.6; color:#111827; word-break:break-word; }}
 </style></head><body>
 <div class="box">
-  <div class="hdr">{title_text}</div>
-  <div class="bdy">{msg}<br><br><span style="color:#4B5563;font-size:11.5px;">此窗口将在 2 秒后自动关闭，请返回 Antigravity Hub 看板...</span></div>
+  <div class="hdr">{safe_title}</div>
+  <div class="bdy">{safe_msg}<br><br><span style="color:#4B5563;font-size:11.5px;">You may close this tab and return to Antigravity Hub.</span></div>
 </div>
-<script>setTimeout(function(){{ window.close(); }}, 1800);</script>
 </body></html>"""
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self._send_no_cache_headers()
             self.end_headers()
             self.wfile.write(cb_html.encode("utf-8"))
             return
@@ -5601,9 +5978,26 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             self.end_headers()
 
     def do_POST(self):
+        if not self._is_allowed_local_request(require_same_origin=True):
+            self._send_json_error(403, "Forbidden origin or host")
+            return
+        raw_cl = (self.headers.get("Content-Length") or "0").strip()
+        try:
+            content_length = int(raw_cl)
+        except ValueError:
+            self._send_json_error(400, "Invalid Content-Length")
+            return
+        if content_length < 0:
+            self._send_json_error(400, "Invalid Content-Length")
+            return
+        if content_length > MAX_POST_BODY_BYTES:
+            self._send_json_error(413, "Payload Too Large (max 2 MB)")
+            return
+
         parsed = urllib.parse.urlparse(self.path)
-        content_length = int(self.headers.get("Content-Length", 0))
-        post_data = self.rfile.read(content_length).decode("utf-8")
+        accept_lang = self.headers.get("Accept-Language", "")
+        req_lang = resolve_ssr_language(accept_lang)
+        post_data = self.rfile.read(content_length).decode("utf-8", errors="replace") if content_length > 0 else ""
         params = urllib.parse.parse_qs(post_data)
 
         if parsed.path == "/api/switch":
@@ -5621,7 +6015,7 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                     except Exception:
                         pass
             # 返回最新渲染的表格行与顶栏 OOB 状态；若切换失败返回 500 阻止前端误报成功
-            html = render_table_rows(include_oob=True)
+            html = render_table_rows(include_oob=True, lang=req_lang)
             self.send_response(200 if ok else 500)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
@@ -5630,7 +6024,7 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
         elif parsed.path == "/api/unlock":
             clear_manual_override_lock()
             logger.info("🔓 [人工锁定已解除] 用户手动点击解除人工保护锁，已恢复后台看门狗自动轮转")
-            html = render_table_rows(include_oob=True)
+            html = render_table_rows(include_oob=True, lang=req_lang)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
@@ -5644,7 +6038,7 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                 if acc:
                     ENGINE.trigger_warmup(email, acc)
                     ENGINE.save_accounts(data)
-            html = render_table_rows(include_oob=True)
+            html = render_table_rows(include_oob=True, lang=req_lang)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
@@ -5654,7 +6048,7 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             # 异步启动全池 PRO 账号随机错峰真实预热线程，绝不阻塞前端界面
             threading.Thread(target=ENGINE.run_hourly_staggered_warmup, kwargs={"force": True}, daemon=True).start()
             logger.info("🔥 [全池随机错峰预热] 用户触发立即预热，后台真实 1-token 激活线程已启动")
-            html = render_table_rows(include_oob=True)
+            html = render_table_rows(include_oob=True, lang=req_lang)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
@@ -5775,7 +6169,7 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                 # 手动点击刷新按钮时绕过 10 分钟临时验证冷却，按需向 Google 同步最新配额
                 ENGINE.refresh_all_quotas(ignore_validation_cooldown=True)
             summary = getattr(ENGINE, "_last_refresh_summary", None) or {}
-            html = render_table_rows(include_oob=True)
+            html = render_table_rows(include_oob=True, lang=req_lang)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self._send_no_cache_headers()
@@ -5831,7 +6225,7 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                     data["accounts_order"] = list(reordered.keys())
                     ENGINE.save_accounts(data)
                     logger.info(f"✅ 账号顺序已持久化保存: {list(reordered.keys())}")
-                html = render_table_rows(include_oob=True)
+                html = render_table_rows(include_oob=True, lang=req_lang)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.end_headers()
@@ -5909,7 +6303,7 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                         )
                         hdr_status = "watching"
 
-            html = render_table_rows(include_oob=True)
+            html = render_table_rows(include_oob=True, lang=req_lang)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("X-Unblock-Status", hdr_status)
@@ -5933,7 +6327,13 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                     custom_url = (params.get("url", [""])[0] or "").strip()
             except Exception:
                 pass
-            target_url = custom_url if custom_url.startswith("https://") else build_region_change_url(target_email)
+            if custom_url:
+                if not _is_allowed_region_unlock_url(custom_url):
+                    self._send_json_error(400, "URL host not allowed; only https://*.google.com URLs are permitted")
+                    return
+                target_url = custom_url
+            else:
+                target_url = build_region_change_url(target_email)
             profile_name = get_account_browser_profile(target_email)
             ok = launch_browser_for_auth(target_url, isolated=True, profile_name=profile_name)
             self.send_response(200)
@@ -6026,12 +6426,14 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             except Exception:
                 pass
 
-            state = f"ag_{int(time.time())}_{random.randint(1000, 9999)}"
-            redirect_uri = f"http://127.0.0.1:{SERVER_PORT}/oauth-callback"
+            _prune_expired_oauth_states()
+            state = secrets.token_urlsafe(32)
+            server_port = int(getattr(self.server, "server_port", SERVER_PORT))
+            redirect_uri = f"http://127.0.0.1:{server_port}/oauth-callback"
             auth_url = build_google_oauth_url(redirect_uri=redirect_uri, state=state)
             OAUTH_STATES[state] = {
                 "status": "pending",
-                "created_at": int(time.time()),
+                "created_at": time.time(),
                 "redirect_uri": redirect_uri,
                 "auth_url": auth_url,
                 "email": "",
@@ -6106,6 +6508,20 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.end_headers()
             self.wfile.write(json.dumps({"status": "ok" if ok else "error", "added": added, "updated": updated, "message": msg}).encode("utf-8"))
+            return
+
+        elif parsed.path == "/api/export":
+            from hub.importer import export_accounts_backup
+            backup_data = export_accounts_backup(ACCOUNTS_HUB_FILE)
+            resp_bytes = json.dumps(backup_data, indent=2, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Disposition", 'attachment; filename="antigravity_accounts_backup.json"')
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self._send_no_cache_headers()
+            self.send_header("Content-Length", str(len(resp_bytes)))
+            self.end_headers()
+            self.wfile.write(resp_bytes)
             return
 
         elif parsed.path == "/api/export_selected":
@@ -6204,7 +6620,7 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
 
                 logger.info(f"🗑️ [批量安全删除] 成功从账号池切除并归档 {len(deletable_emails)} 个账号: {deletable_emails}")
 
-            html = render_table_rows(include_oob=True)
+            html = render_table_rows(include_oob=True, lang=req_lang)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()

@@ -169,8 +169,9 @@ class UltraAndDropdownsTests(unittest.TestCase):
             },
         }
         with patch.object(server.ENGINE, "load_accounts", return_value=fake_accounts), \
+             patch.object(server, "get_hub_settings", return_value={"language": "zh-CN"}), \
              patch.object(server, "get_auto_rotation_config", return_value={"mode": "paid_pro", "enabled": True, "policy": "paid_pro_only"}):
-            html = server.render_dashboard_html()
+            html = server.render_dashboard_html(accept_language="zh-CN")
         self.assertIn('<select id="btn-rotation-toggle"', html)
         self.assertIn('<select id="status-filter-select"', html)
         self.assertIn('<select id="tier-filter-select"', html)

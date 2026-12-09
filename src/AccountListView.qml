@@ -1,5 +1,6 @@
 import QtQuick 2.15
 import QtQuick.Controls 2.15
+import QtQuick.Controls.impl 2.15
 import QtQuick.Layouts 1.15
 import QtQuick.Window 2.15
 
@@ -305,6 +306,7 @@ Item {
     property int selectedCount: Object.keys(selectedEmails).length
 
     signal selectionChanged(int count)
+    signal addAccountRequested()
 
     function selectAllVisible() {
         if (!proxyModel) return;
@@ -1067,10 +1069,15 @@ Item {
                 // =============================================================
                 // 2. 账号列表数据视图 (6px 专属滚动条槽位, 4px 滑块, 严格 20/页分页)
                 // =============================================================
-                ListView {
-                    id: listView
+                Item {
+                    id: listViewport
                     Layout.fillWidth: true
                     Layout.fillHeight: true
+                    clip: true
+
+                ListView {
+                    id: listView
+                    anchors.fill: parent
                     clip: true
                     model: proxyModel
                     currentIndex: -1
@@ -1175,75 +1182,6 @@ Item {
                                         Layout.preferredHeight: 20
                                         radius: 0
                                         color: (theme && theme.trackBg) ? theme.trackBg : "#24ECF2EE"
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // 友好空状态 / 筛选无结果态
-                    Item {
-                        anchors.centerIn: parent
-                        visible: listView.count === 0 && !Boolean(backend && backend.busy)
-                        width: 300
-                        height: 140
-
-                        ColumnLayout {
-                            anchors.centerIn: parent
-                            spacing: 10
-
-                            AppIcon {
-                                Layout.alignment: Qt.AlignHCenter
-                                name: "search"
-                                size: 26
-                                tint: (theme && theme.text3) ? theme.text3 : "#A8BEB4"
-                            }
-
-                            Text {
-                                Layout.alignment: Qt.AlignHCenter
-                                text: (accountModel && accountModel.totalAccounts === 0) ?
-                                      qsTr("No accounts yet. Click + Add to import.") :
-                                      qsTr("No matching accounts found")
-                                font.family: theme.uiFont
-                                font.pixelSize: 12
-                                renderType: Text.NativeRendering
-                                color: (theme && theme.text2) ? theme.text2 : "#DCE7E1"
-                            }
-
-                            Rectangle {
-                                Layout.alignment: Qt.AlignHCenter
-                                visible: accountModel && accountModel.totalAccounts > 0
-                                height: 24
-                                implicitWidth: resetFilterText.implicitWidth + 18
-                                radius: 0
-                                color: resetFilterMouse.containsMouse ?
-                                       ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
-                                       ((theme && theme.surface1) ? theme.surface1 : "#13221D")
-                                border.width: 1
-                                border.color: (theme && theme.controlBorder) ? theme.controlBorder : "#38ECF2EE"
-
-                                Text {
-                                    id: resetFilterText
-                                    anchors.centerIn: parent
-                                    text: qsTr("Reset Filters")
-                                    font.family: theme.uiFont
-                                    font.pixelSize: 11
-                                    font.weight: Font.DemiBold
-                                    renderType: Text.NativeRendering
-                                    color: (theme && theme.text1) ? theme.text1 : "#ECF2EE"
-                                }
-
-                                MouseArea {
-                                    id: resetFilterMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        if (proxyModel) {
-                                            if (typeof proxyModel.setFilterText === "function") proxyModel.setFilterText("");
-                                            if (typeof proxyModel.setStatusTab === "function") proxyModel.setStatusTab("all");
-                                            if (typeof proxyModel.setTierFilter === "function") proxyModel.setTierFilter("ALL");
-                                        }
                                     }
                                 }
                             }
@@ -2602,6 +2540,215 @@ Item {
                                             if (backend && typeof backend.switchAccount === "function") {
                                                 backend.switchAccount(model.email);
                                             }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                    // 0 账号首启引导卡片 (置于 listViewport 内，精确居中且与筛选 0 命中严格隔离)
+                    Rectangle {
+                        id: onboardingEmptyCard
+                        objectName: "onboardingEmptyCard"
+                        anchors.centerIn: parent
+                        visible: Boolean(accountModel && accountModel.totalAccounts === 0 && !(backend && backend.busy))
+                        width: Math.min(372, Math.max(260, parent.width - 32))
+                        height: onboardingContent.implicitHeight + 36
+                        radius: 0
+                        color: (theme && theme.surface1) ? theme.surface1 : ((theme && theme.mode === "light") ? "#F7F6F1" : "#12221D")
+                        border.width: 1
+                        border.color: (theme && theme.border) ? theme.border : ((theme && theme.mode === "light") ? "#261C1F1D" : "#26E6F0EA")
+
+                        ColumnLayout {
+                            id: onboardingContent
+                            anchors.centerIn: parent
+                            width: parent.width - 36
+                            spacing: 10
+
+                            Rectangle {
+                                Layout.alignment: Qt.AlignHCenter
+                                width: 34
+                                height: 34
+                                radius: 0
+                                color: (theme && theme.surface2) ? theme.surface2 : ((theme && theme.mode === "light") ? "#FFFFFF" : "#0F1D18")
+                                border.width: 1
+                                border.color: (theme && theme.border) ? theme.border : ((theme && theme.mode === "light") ? "#261C1F1D" : "#26E6F0EA")
+
+                                IconImage {
+                                    anchors.centerIn: parent
+                                    source: "qrc:/assets/logo.svg"
+                                    width: 18
+                                    height: 18
+                                    sourceSize: Qt.size(18, 18)
+                                    color: (theme && theme.accentText) ? theme.accentText : ((theme && theme.text1) ? theme.text1 : "#ECF2EE")
+                                }
+                            }
+
+                            Text {
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                text: qsTr("No accounts connected yet")
+                                font.family: theme.uiFont
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                                renderType: Text.NativeRendering
+                                color: (theme && theme.text1) ? theme.text1 : "#ECF2EE"
+                            }
+
+                            Text {
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignHCenter
+                                wrapMode: Text.WordWrap
+                                text: qsTr("Sync your active IDE login or add a Google account to start managing quotas.")
+                                font.family: theme.uiFont
+                                font.pixelSize: 11
+                                renderType: Text.NativeRendering
+                                color: (theme && theme.text3) ? theme.text3 : "#91AD9F"
+                            }
+
+                            RowLayout {
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.topMargin: 4
+                                spacing: 8
+
+                                Button {
+                                    id: emptySyncActiveBtn
+                                    objectName: "emptySyncActiveBtn"
+                                    implicitHeight: 28
+                                    leftPadding: 12
+                                    rightPadding: 12
+                                    topPadding: 0
+                                    bottomPadding: 0
+                                    flat: true
+                                    focusPolicy: Qt.StrongFocus
+                                    text: qsTr("Sync Active Account")
+                                    hoverEnabled: true
+                                    background: Rectangle {
+                                        radius: 0
+                                        color: (theme && theme.accent) ? theme.accent : "#1B4D3E"
+                                        opacity: emptySyncActiveBtn.down ? 0.82 : (emptySyncActiveBtn.hovered ? 0.92 : 1.0)
+                                        border.width: 1
+                                        border.color: (theme && theme.accent) ? theme.accent : "#1B4D3E"
+                                    }
+                                    contentItem: Text {
+                                        text: emptySyncActiveBtn.text
+                                        font.family: theme.uiFont
+                                        font.pixelSize: 11
+                                        font.weight: Font.DemiBold
+                                        renderType: Text.NativeRendering
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        color: (theme && theme.accentForeground) ? theme.accentForeground : "#0A1410"
+                                    }
+                                    onClicked: {
+                                        if (backend && typeof backend.ingestActiveAccount === "function") {
+                                            backend.ingestActiveAccount();
+                                        }
+                                    }
+                                }
+
+                                Button {
+                                    id: emptyAddAccountBtn
+                                    objectName: "emptyAddAccountBtn"
+                                    implicitHeight: 28
+                                    leftPadding: 12
+                                    rightPadding: 12
+                                    topPadding: 0
+                                    bottomPadding: 0
+                                    flat: true
+                                    focusPolicy: Qt.StrongFocus
+                                    text: qsTr("+ Add Account")
+                                    hoverEnabled: true
+                                    background: Rectangle {
+                                        radius: 0
+                                        color: emptyAddAccountBtn.hovered ?
+                                               ((theme && theme.surface2) ? theme.surface2 : "#1B3028") :
+                                               ((theme && theme.surface1) ? theme.surface1 : "#12221D")
+                                        border.width: 1
+                                        border.color: (theme && theme.controlBorder) ? theme.controlBorder :
+                                                      ((theme && theme.border) ? theme.border : "#38E6F0EA")
+                                    }
+                                    contentItem: Text {
+                                        text: emptyAddAccountBtn.text
+                                        font.family: theme.uiFont
+                                        font.pixelSize: 11
+                                        font.weight: Font.DemiBold
+                                        renderType: Text.NativeRendering
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                        color: (theme && theme.text1) ? theme.text1 : "#ECF2EE"
+                                    }
+                                    onClicked: accountListView.addAccountRequested()
+                                }
+                            }
+                        }
+                    }
+
+                    // 筛选无结果态 (仅在总账号 > 0 且当前筛选结果为空时显示)
+                    Item {
+                        id: filterEmptyState
+                        objectName: "filterEmptyState"
+                        anchors.centerIn: parent
+                        visible: Boolean(accountModel && accountModel.totalAccounts > 0 && listView.count === 0 && !(backend && backend.busy))
+                        width: 300
+                        height: 140
+
+                        ColumnLayout {
+                            anchors.centerIn: parent
+                            spacing: 10
+
+                            AppIcon {
+                                Layout.alignment: Qt.AlignHCenter
+                                name: "search"
+                                size: 26
+                                tint: (theme && theme.text3) ? theme.text3 : "#A8BEB4"
+                            }
+
+                            Text {
+                                Layout.alignment: Qt.AlignHCenter
+                                text: qsTr("No matching accounts found")
+                                font.family: theme.uiFont
+                                font.pixelSize: 12
+                                renderType: Text.NativeRendering
+                                color: (theme && theme.text2) ? theme.text2 : "#DCE7E1"
+                            }
+
+                            Rectangle {
+                                Layout.alignment: Qt.AlignHCenter
+                                height: 24
+                                implicitWidth: resetFilterText.implicitWidth + 18
+                                radius: 0
+                                color: resetFilterMouse.containsMouse ?
+                                       ((theme && theme.surface3) ? theme.surface3 : "#1C2E27") :
+                                       ((theme && theme.surface1) ? theme.surface1 : "#13221D")
+                                border.width: 1
+                                border.color: (theme && theme.controlBorder) ? theme.controlBorder : "#38ECF2EE"
+
+                                Text {
+                                    id: resetFilterText
+                                    anchors.centerIn: parent
+                                    text: qsTr("Reset Filters")
+                                    font.family: theme.uiFont
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                    renderType: Text.NativeRendering
+                                    color: (theme && theme.text1) ? theme.text1 : "#ECF2EE"
+                                }
+
+                                MouseArea {
+                                    id: resetFilterMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        if (proxyModel) {
+                                            if (typeof proxyModel.setFilterText === "function") proxyModel.setFilterText("");
+                                            if (typeof proxyModel.setStatusTab === "function") proxyModel.setStatusTab("all");
+                                            if (typeof proxyModel.setTierFilter === "function") proxyModel.setTierFilter("ALL");
                                         }
                                     }
                                 }

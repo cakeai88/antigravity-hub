@@ -1,16 +1,17 @@
 [Unit]
-Description=Antigravity Hub (多账号轮换与配额守护中枢)
+Description=Antigravity Hub (Multi-Account Rotation & Quota Daemon)
 After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/Projects/antigravity-hub
-ExecStart=/usr/bin/python3 %h/Projects/antigravity-hub/start_hub.py --port 18088
+WorkingDirectory=@HUB_DIR@
+ExecStart=@PYTHON_BIN@ @HUB_DIR@/start_hub.py --port 18088
 Restart=always
 RestartSec=5
 Nice=10
 MemoryMax=256M
 Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONNOUSERSITE=1
 Environment=ANTIGRAVITY_HUB_DIR=%h/.antigravity_hub
 
 [Install]

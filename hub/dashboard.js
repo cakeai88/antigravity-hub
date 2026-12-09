@@ -36,6 +36,10 @@
             thActions: '操作',
             emptyTitle: '未找到匹配的账号',
             emptyReset: '重置筛选条件',
+            onboardingTitle: '账号池暂无账号',
+            onboardingSub: '一键吸纳当前 IDE 活跃账号，或通过 Google 授权 / JSON 导入。',
+            onboardingSyncBtn: '吸纳当前活跃账号',
+            onboardingAddBtn: '添加 / 导入账号',
             offlineMsg: '后台服务连接中断，正在重试...',
             batchSelectedPrefix: '已选',
             batchSelectedSuffix: '项',
@@ -140,6 +144,10 @@
             thActions: 'Action',
             emptyTitle: 'No matching accounts found',
             emptyReset: 'Reset Filters',
+            onboardingTitle: 'No accounts in pool yet',
+            onboardingSub: 'Sync your active IDE account in one click, or import via Google OAuth / JSON.',
+            onboardingSyncBtn: 'Sync Active Account',
+            onboardingAddBtn: 'Add / Import Account',
             offlineMsg: 'Backend connection lost, retrying...',
             batchSelectedPrefix: 'Selected',
             batchSelectedSuffix: '',
@@ -317,8 +325,14 @@
             state.isMasked = lsGet('hub_account_mask', '0') === '1';
         }
 
-        const savedLang = lsGet('hub_lang', 'zh-CN');
-        state.lang = VALID_LANGS.includes(qLang) ? qLang : (VALID_LANGS.includes(savedLang) ? savedLang : 'zh-CN');
+        const savedLang = lsGet('hub_lang', '');
+        const docLangRaw = (document.documentElement.getAttribute('lang') || '').trim();
+        const docLang = docLangRaw.toLowerCase().startsWith('zh')
+            ? 'zh-CN'
+            : (docLangRaw.toLowerCase().startsWith('en') ? 'en' : 'en');
+        state.lang = VALID_LANGS.includes(qLang)
+            ? qLang
+            : (VALID_LANGS.includes(savedLang) ? savedLang : docLang);
 
         const savedRefresh = lsGet('hub_refresh_sec', '5');
         const parsedRefresh = parseInt(qRefresh !== null ? qRefresh : savedRefresh, 10);
@@ -443,11 +457,33 @@
         if (fSum && state.lang === 'en' && fSum.textContent.startsWith('共 ')) {
             fSum.textContent = fSum.textContent.replace(/^共\s+/, '');
         }
+        const obRow = document.getElementById('onboarding-empty-row');
+        if (obRow) {
+            const obTitle = obRow.querySelector('.onboarding-empty-title');
+            if (obTitle) obTitle.textContent = t('onboardingTitle');
+            const obSub = obRow.querySelector('.onboarding-empty-sub');
+            if (obSub) obSub.textContent = t('onboardingSub');
+            const obSync = obRow.querySelector('#btn-empty-sync-active');
+            if (obSync) obSync.textContent = t('onboardingSyncBtn');
+            const obAdd = obRow.querySelector('#btn-empty-add-account');
+            if (obAdd) obAdd.textContent = t('onboardingAddBtn');
+        }
+        const fltEmptyRow = document.getElementById('filter-empty-row');
+        if (fltEmptyRow) {
+            const fTitle = fltEmptyRow.querySelector('.empty-state-title');
+            if (fTitle) fTitle.textContent = t('emptyTitle');
+            const fReset = fltEmptyRow.querySelector('.filter-empty-reset-btn');
+            if (fReset) fReset.textContent = t('emptyReset');
+        }
     }
 
-    function applyLanguage(lang) {
-        state.lang = VALID_LANGS.includes(lang) ? lang : 'zh-CN';
-        lsSet('hub_lang', state.lang);
+    function applyLanguage(lang, persist) {
+        const docLangRaw = (document.documentElement.getAttribute('lang') || '').trim();
+        const fallbackLang = docLangRaw.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
+        state.lang = VALID_LANGS.includes(lang) ? lang : fallbackLang;
+        if (persist !== false) {
+            lsSet('hub_lang', state.lang);
+        }
         document.documentElement.setAttribute('lang', state.lang);
 
         const addBtn = document.getElementById('btn-add-account');
@@ -913,10 +949,27 @@
             row.style.display = visible ? '' : 'none';
         });
 
-        const emptyRow = document.getElementById('empty-state-row');
-        if (emptyRow) {
-            emptyRow.hidden = totalMatched > 0;
-            emptyRow.style.display = totalMatched > 0 ? 'none' : '';
+        const onboardingRow = document.getElementById('onboarding-empty-row');
+        const filterEmptyRow = document.getElementById('filter-empty-row');
+        if (allRows.length === 0) {
+            if (onboardingRow) {
+                onboardingRow.hidden = false;
+                onboardingRow.style.display = '';
+            }
+            if (filterEmptyRow) {
+                filterEmptyRow.hidden = true;
+                filterEmptyRow.style.display = 'none';
+            }
+        } else {
+            if (onboardingRow) {
+                onboardingRow.hidden = true;
+                onboardingRow.style.display = 'none';
+            }
+            if (filterEmptyRow) {
+                const showFilterEmpty = (totalMatched === 0);
+                filterEmptyRow.hidden = !showFilterEmpty;
+                filterEmptyRow.style.display = showFilterEmpty ? '' : 'none';
+            }
         }
 
         const countPill = document.getElementById('pool-count-pill') || document.getElementById('filter-counter');
@@ -1225,15 +1278,25 @@
 
         const tableDoc = parser.parseFromString('<table><tbody>' + html + '</tbody></table>', 'text/html');
         const trs = tableDoc.querySelectorAll('tbody > tr.acc-row, tbody > tr.account-row, tr.acc-row, tr.account-row');
+        const incomingOnboarding = tableDoc.querySelector('#onboarding-empty-row');
+        const incomingFilterEmpty = tableDoc.querySelector('#filter-empty-row');
         const tbody = getTbody();
-        if (tbody && trs.length > 0) {
+        if (tbody && (trs.length > 0 || incomingOnboarding)) {
             const wrap = getTableWrap();
             const prevScroll = wrap ? wrap.scrollTop : 0;
-            const emptyRow = document.getElementById('empty-state-row');
+            const prevFilterEmpty = document.getElementById('filter-empty-row');
 
             tbody.innerHTML = '';
-            trs.forEach(tr => tbody.appendChild(document.importNode(tr, true)));
-            if (emptyRow) tbody.appendChild(emptyRow);
+            if (trs.length > 0) {
+                trs.forEach(tr => tbody.appendChild(document.importNode(tr, true)));
+                if (incomingFilterEmpty) {
+                    tbody.appendChild(document.importNode(incomingFilterEmpty, true));
+                } else if (prevFilterEmpty) {
+                    tbody.appendChild(prevFilterEmpty);
+                }
+            } else if (incomingOnboarding) {
+                tbody.appendChild(document.importNode(incomingOnboarding, true));
+            }
 
             localizeDynamicDom();
             filterTable();
@@ -2567,8 +2630,24 @@
         }
     }
 
-    function doExportAccounts() {
-        window.location.href = '/api/export';
+    async function doExportAccounts() {
+        try {
+            const resp = await fetch('/api/export', { method: 'POST' });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const blob = await resp.blob();
+            const now = new Date();
+            const ts = now.getFullYear() + pad2(now.getMonth() + 1) + pad2(now.getDate()) + '_' + pad2(now.getHours()) + pad2(now.getMinutes());
+            const url = window.URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'antigravity_accounts_backup_' + ts + '.json';
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            window.URL.revokeObjectURL(url);
+        } catch (err) {
+            showToast('Export failed: ' + err.message, 'error');
+        }
     }
 
     /* ------------------------------------------------------------
@@ -2765,7 +2844,10 @@
     function bootstrap() {
         initFromQueryAndStorage();
         applyTheme(state.theme);
-        applyLanguage(state.lang);
+        const hasExplicitLang = Boolean(
+            lsGet('hub_lang', '') || new URLSearchParams(window.location.search || '').get('lang')
+        );
+        applyLanguage(state.lang, hasExplicitLang);
         bindDelegatedEvents();
         updateSortHeaders();
         filterTable();

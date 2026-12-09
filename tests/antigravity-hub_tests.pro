@@ -8,7 +8,7 @@ TEMPLATE = app
 # Strict compiler hygiene & warning flags
 QMAKE_CXXFLAGS += -Wall -Wextra -Wpedantic
 
-INCLUDEPATH += ../src
+INCLUDEPATH += ../src ../build $$OUT_PWD/..
 DEPENDPATH += ../src
 
 # Headers

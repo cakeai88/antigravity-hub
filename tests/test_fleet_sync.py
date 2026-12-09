@@ -202,9 +202,9 @@ class TestFleetSyncGuard(unittest.TestCase):
 
             # Bring peers #1, #2, #4 online -> ALL 4 corner badges appear in snapshot & Web SSR
             now = time.time()
-            g3.ingest_peer_record({"node_uid": "h1", "slot": "1", "active_fp": email_fingerprint("acc1@example.com"), "ts": now}, sender_ip="10.0.0.11", now_ts=now)
-            g3.ingest_peer_record({"node_uid": "h2", "slot": "2", "active_fp": email_fingerprint("acc2@example.com"), "ts": now}, sender_ip="10.0.0.12", now_ts=now)
-            g3.ingest_peer_record({"node_uid": "h4", "slot": "4", "active_fp": email_fingerprint("acc4@example.com"), "ts": now}, sender_ip="10.0.0.14", now_ts=now)
+            g3.ingest_peer_record({"node_uid": "h1", "slot": "1", "active_fp": email_fingerprint("acc1@example.com"), "ts": now}, sender_ip="10.10.0.11", now_ts=now)
+            g3.ingest_peer_record({"node_uid": "h2", "slot": "2", "active_fp": email_fingerprint("acc2@example.com"), "ts": now}, sender_ip="10.10.0.12", now_ts=now)
+            g3.ingest_peer_record({"node_uid": "h4", "slot": "4", "active_fp": email_fingerprint("acc4@example.com"), "ts": now}, sender_ip="10.10.0.14", now_ts=now)
 
             with open(state_path, "r", encoding="utf-8") as f:
                 snap = json.load(f)

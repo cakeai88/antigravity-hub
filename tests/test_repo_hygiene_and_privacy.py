@@ -21,7 +21,10 @@ REQUIRED_OSS_FILES = [
     "SECURITY.md",
     "CODE_OF_CONDUCT.md",
     "LICENSE",
-    "deploy/github-actions-ci.yml",
+    "VERSION",
+    ".github/workflows/ci.yml",
+    ".github/workflows/release.yml",
+    "assets/brand/antigravity-hub-icon.svg",
     ".github/ISSUE_TEMPLATE/bug_report.yml",
     ".github/ISSUE_TEMPLATE/feature_request.yml",
     ".github/PULL_REQUEST_TEMPLATE.md",
@@ -35,7 +38,7 @@ REQUIRED_OSS_FILES = [
 FORBIDDEN_PATTERNS = [
     ("personal_home_linux", re.compile(r"/home/" + r"dunova\b")),
     ("personal_home_mac", re.compile(r"/Users/" + r"a1234\b")),
-    ("lan_ip", re.compile(r"\b10\.0\.0\.\d{1,3}\b")),
+    ("lan_ip", re.compile(r"\b10\.0\.0\.(?!0/8\b)\d{1,3}\b")),
     ("internal_mining", re.compile(r"\b(?:iotaminer|iota-kick|iota_ui_zero)\b", re.IGNORECASE)),
     ("live_refresh_token", re.compile(r"1//0[A-Za-z0-9_-]{20,}")),
     (
@@ -128,21 +131,24 @@ class RepoHygieneAndPrivacyTests(unittest.TestCase):
         self.assertEqual(broken, [], f"Broken relative links/images: {broken}")
 
     def test_version_parity_across_server_cpp_and_pkgbuild(self):
-        server_txt = (ROOT / "hub" / "server.py").read_text(encoding="utf-8")
+        version_ssot = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        import hub.server as srv
         main_txt = (ROOT / "src" / "main.cpp").read_text(encoding="utf-8")
+        pro_txt = (ROOT / "antigravity-hub.pro").read_text(encoding="utf-8")
         pkg_txt = (ROOT / "pkgbuild" / "PKGBUILD").read_text(encoding="utf-8")
 
-        m_srv = re.search(r'^__version__\s*=\s*"([^"]+)"', server_txt, re.MULTILINE)
-        m_cpp = re.search(r'setApplicationVersion\(QStringLiteral\("([^"]+)"\)\)', main_txt)
+        m_cpp_fallback = re.search(r'#define\s+ANTIGRAVITY_HUB_VERSION\s+"([^"]+)"', main_txt)
+        m_pro = re.search(r'^VERSION\s*=\s*([^\s#]+)', pro_txt, re.MULTILINE)
         m_pkg = re.search(r'^pkgver=([^\s#]+)', pkg_txt, re.MULTILINE)
 
-        self.assertIsNotNone(m_srv, "__version__ not found in hub/server.py")
-        self.assertIsNotNone(m_cpp, "setApplicationVersion not found in src/main.cpp")
+        self.assertIsNotNone(m_cpp_fallback, "ANTIGRAVITY_HUB_VERSION fallback not found in src/main.cpp")
+        self.assertIsNotNone(m_pro, "VERSION not found in antigravity-hub.pro")
         self.assertIsNotNone(m_pkg, "pkgver not found in pkgbuild/PKGBUILD")
 
-        v_srv, v_cpp, v_pkg = m_srv.group(1), m_cpp.group(1), m_pkg.group(1)
-        self.assertEqual(v_srv, v_cpp, f"Version mismatch: server.py={v_srv} vs main.cpp={v_cpp}")
-        self.assertEqual(v_srv, v_pkg, f"Version mismatch: server.py={v_srv} vs PKGBUILD={v_pkg}")
+        self.assertEqual(srv.__version__, version_ssot)
+        self.assertEqual(m_cpp_fallback.group(1), version_ssot)
+        self.assertEqual(m_pro.group(1), version_ssot)
+        self.assertEqual(m_pkg.group(1), version_ssot)
 
     def test_zero_prose_dashes_in_readmes(self):
         for name in ("README.md", "README.zh-CN.md"):

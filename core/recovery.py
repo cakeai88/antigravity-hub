@@ -63,33 +63,19 @@ class AntigravitySessionRecoveryManager:
         支持从 ~/.gemini/antigravity/daemon/*.json 极速读取，并回退 ps aux + ss / lsof。
         """
         env = {}
-        # 1. 优先读取 ~/.gemini/antigravity/daemon/*.json
+        # 1. 优先读取 ~/.gemini/antigravity/daemon/*.json (desktop hub_*.json 优先且排除 agy-hub-ssh 孤儿)
+        from core.ls_discovery import find_live_daemon_entries, is_ssh_orphan_ls_pid
         daemon_dir = os.path.expanduser("~/.gemini/antigravity/daemon")
-        if os.path.isdir(daemon_dir):
-            daemon_files = sorted(
-                glob.glob(os.path.join(daemon_dir, "*.json")),
-                key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0,
-                reverse=True
-            )
-            for jf in daemon_files:
-                try:
-                    with open(jf, "r", encoding="utf-8") as f:
-                        d_info = json.load(f)
-                    pid = d_info.get("pid")
-                    http_port = d_info.get("httpPort")
-                    csrf = d_info.get("csrfToken")
-                    if pid and http_port and csrf:
-                        try:
-                            os.kill(int(pid), 0)
-                            env["ANTIGRAVITY_LS_ADDRESS"] = f"127.0.0.1:{http_port}"
-                            env["ANTIGRAVITY_CSRF_TOKEN"] = str(csrf)
-                            env["ANTIGRAVITY_LS_PID"] = str(pid)
-                            self._live_ls_env = env
-                            return env
-                        except OSError:
-                            continue
-                except Exception:
-                    continue
+        for d_info in find_live_daemon_entries(daemon_dir):
+            pid = d_info.get("pid")
+            http_port = d_info.get("httpPort")
+            csrf = d_info.get("csrfToken")
+            if pid and http_port and csrf:
+                env["ANTIGRAVITY_LS_ADDRESS"] = f"127.0.0.1:{http_port}"
+                env["ANTIGRAVITY_CSRF_TOKEN"] = str(csrf)
+                env["ANTIGRAVITY_LS_PID"] = str(pid)
+                self._live_ls_env = env
+                return env
 
         # 2. 回退机制：通过 ps aux 查找
         try:
@@ -98,8 +84,13 @@ class AntigravitySessionRecoveryManager:
             csrf = None
             for line in ps_out.splitlines():
                 if "language_server" in line and "--csrf_token" in line:
+                    if "/.antigravity-hub-server/" in line or re.search(r"--workspace_id(?:\s+|=)agy-hub-ssh\b", line):
+                        continue
                     parts = line.split()
-                    ls_pid = parts[1]
+                    cand_pid = parts[1] if len(parts) > 1 else ""
+                    if not cand_pid or is_ssh_orphan_ls_pid(cand_pid):
+                        continue
+                    ls_pid = cand_pid
                     m = re.search(r"--csrf_token\s+([a-f0-9-]+)", line)
                     if m:
                         csrf = m.group(1)
@@ -189,29 +180,14 @@ class AntigravitySessionRecoveryManager:
         - latestExecutorTerminationReason: NO_TOOL_CALL / USER_CANCELED / ERROR / TERMINAL_CUSTOM_HOOK
         - trajectoryMetadata: nestingDepth / parentConversationId / rootConversationId / subagentSpec
         """
+        from core.ls_discovery import find_live_daemon_entries
         daemon_dir = os.path.expanduser("~/.gemini/antigravity/daemon")
         candidates = []
-        if os.path.isdir(daemon_dir):
-            daemon_files = sorted(
-                glob.glob(os.path.join(daemon_dir, "*.json")),
-                key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0,
-                reverse=True
-            )
-            for jf in daemon_files:
-                try:
-                    with open(jf, "r", encoding="utf-8") as f:
-                        d_info = json.load(f)
-                    pid = d_info.get("pid")
-                    http_port = d_info.get("httpPort")
-                    csrf = d_info.get("csrfToken")
-                    if pid and http_port and csrf:
-                        try:
-                            os.kill(int(pid), 0)
-                            candidates.append((f"127.0.0.1:{http_port}", str(csrf)))
-                        except OSError:
-                            continue
-                except Exception:
-                    continue
+        for d_info in find_live_daemon_entries(daemon_dir):
+            http_port = d_info.get("httpPort")
+            csrf = d_info.get("csrfToken")
+            if http_port and csrf:
+                candidates.append((f"127.0.0.1:{http_port}", str(csrf)))
 
         if not candidates:
             live_env = self.detect_live_ls_env()

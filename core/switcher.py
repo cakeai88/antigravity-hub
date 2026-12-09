@@ -1055,7 +1055,7 @@ class AntigravityPhysicalManager:
 
     def _wait_for_language_server_ready(self, new_pid: str, target_email: str = "", max_wait_sec: float = 12.0) -> bool:
         """等待新 language_server (含 Antigravity 2.36+ State refresh) 完成认证且模型清单就绪后再收尾"""
-        import glob
+        from core.ls_discovery import find_live_daemon_entries, is_ssh_orphan_ls_pid
         daemon_dir = os.path.expanduser("~/.gemini/antigravity/daemon")
         if not os.path.isdir(daemon_dir):
             time.sleep(2.0)
@@ -1065,14 +1065,14 @@ class AntigravityPhysicalManager:
         except Exception:
             time.sleep(2.0)
             return False
+        if is_ssh_orphan_ls_pid(pid_int):
+            return False
         deadline = time.time() + max_wait_sec
         seen_daemon = False
         email_ready_since = 0.0
         while time.time() < deadline:
-            for jf in glob.glob(os.path.join(daemon_dir, "*.json")):
+            for d in find_live_daemon_entries(daemon_dir):
                 try:
-                    with open(jf, "r", encoding="utf-8") as f:
-                        d = json.load(f)
                     if int(d.get("pid") or 0) != pid_int:
                         continue
                     port = d.get("httpPort")

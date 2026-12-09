@@ -15,6 +15,14 @@
 #include "models.h"
 #include "iconprovider.h"
 
+#if __has_include("version.h")
+#include "version.h"
+#else
+#ifndef ANTIGRAVITY_HUB_VERSION
+#define ANTIGRAVITY_HUB_VERSION "5.7.0"
+#endif
+#endif
+
 int main(int argc, char *argv[])
 {
     // Suppress redundant Qt Wayland client-side decorations (CSD)
@@ -24,7 +32,7 @@ int main(int argc, char *argv[])
     // 1. Initialize GUI Application
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("antigravity-hub"));
-    app.setApplicationVersion(QStringLiteral("5.6.0"));
+    app.setApplicationVersion(QStringLiteral(ANTIGRAVITY_HUB_VERSION));
     app.setOrganizationName(QStringLiteral("Omarchy"));
     app.setOrganizationDomain(QStringLiteral("omarchy.org"));
 
@@ -65,7 +73,8 @@ int main(int argc, char *argv[])
     // Crucial Omarchy / Wayland desktop binding:
     // Guarantees Hyprland window rules 'class:^(antigravity-hub)$' and XDG taskbar matching
     app.setDesktopFileName(QStringLiteral("antigravity-hub"));
-    app.setWindowIcon(QIcon::fromTheme(QStringLiteral("antigravity-hub")));
+    app.setWindowIcon(QIcon::fromTheme(QStringLiteral("antigravity-hub"),
+                                       QIcon(QStringLiteral(":/assets/app-icon.svg"))));
 
     // 2. Set Qt Quick Controls 2 Style (must precede QML engine creation)
     QQuickStyle::setStyle(QStringLiteral("Material"));

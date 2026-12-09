@@ -477,5 +477,8 @@
   "Multi-Device Sync": "Multi-Device Sync",
   "Prevent same-account rotation across devices on LAN/VLAN": "Prevent same-account rotation across devices on LAN/VLAN",
   "Auto": "Auto",
-  "Device Slot": "Device Slot"
+  "Device Slot": "Device Slot",
+  "No accounts connected yet": "No accounts connected yet",
+  "Sync your active IDE login or add a Google account to start managing quotas.": "Sync your active IDE login or add a Google account to start managing quotas.",
+  "Sync Active Account": "Sync Active Account"
 }

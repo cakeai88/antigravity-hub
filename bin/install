@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Antigravity Hub — Arch Linux Package & Local Installation Automation Script
+# Antigravity Hub: Arch Linux Package & Local Installation Automation Script
 # ==============================================================================
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN_NAME="antigravity-hub"
-HYPR_CONF="${HOME}/.config/hypr/hyprland.lua"
 
 usage() {
     cat <<EOF
@@ -15,14 +14,14 @@ Usage: bin/install [OPTIONS] [-- [MAKEPKG_FLAGS...]]
 Options:
   --pkg, -p         Build and install via Arch PKGBUILD (makepkg -fsi --noconfirm) [Default]
   --local, -l       Install directly to user space (~/.local/) without sudo
-  --hyprland, -H    Register floating window rule in ~/.config/hypr/hyprland.lua
-  --all, -a         Install package and register Hyprland window rules
+  --hyprland, -H    Print Hyprland integration guidance
+  --all, -a         Install package and print Hyprland guidance
   --help, -h        Show this help message
 
 Examples:
   bin/install                      # Standard Arch package install
   bin/install --local              # Local user-space install without sudo
-  bin/install --hyprland           # Register Hyprland floating window rule
+  bin/install --hyprland           # Hyprland floating window note
   bin/install --all                # Complete package & desktop integration
 EOF
     exit 0
@@ -66,7 +65,6 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# If only --hyprland was specified without explicit --pkg or --local, do not rebuild or package unless requested
 if [[ "${MODE}" == "default" && "${INSTALL_HYPR}" == true ]]; then
     MODE="none"
 elif [[ "${MODE}" == "default" ]]; then
@@ -80,7 +78,7 @@ fi
 
 if [[ "${MODE}" == "pkg" ]]; then
     echo -e "\033[1;34m==>\033[0m Packaging and installing with makepkg..."
-    
+
     if [[ "${EUID}" -eq 0 ]]; then
         echo -e "\033[1;31mError:\033[0m makepkg cannot be executed as root. Use --local or run as normal user." >&2
         exit 1
@@ -92,50 +90,86 @@ if [[ "${MODE}" == "pkg" ]]; then
     fi
 
     cd "${PKGBUILD_DIR}"
-    
-    # Invokes makepkg -fsi --noconfirm
     makepkg -fsi --noconfirm "${EXTRA_ARGS[@]}"
-    
+
     echo -e "\033[1;32m✔\033[0m ${BIN_NAME} Arch package installed successfully."
 
 elif [[ "${MODE}" == "local" ]]; then
     echo -e "\033[1;34m==>\033[0m Installing to user space (~/.local)..."
-    
+
     BIN_DIR="${HOME}/.local/bin"
     APP_DIR="${HOME}/.local/share/applications"
-    ICON_DIR="${HOME}/.local/share/icons/hicolor/scalable/apps"
-    
-    mkdir -p "${BIN_DIR}" "${APP_DIR}" "${ICON_DIR}"
-    
+    ICON_BASE="${HOME}/.local/share/icons/hicolor"
+    SCALABLE_DIR="${ICON_BASE}/scalable/apps"
+    SERVICE_DIR="${HOME}/.config/systemd/user"
+    PYTHON_BIN="$(command -v python3 || echo /usr/bin/python3)"
+
+    mkdir -p "${BIN_DIR}" "${APP_DIR}" "${SCALABLE_DIR}" "${SERVICE_DIR}" \
+        "${HOME}/.antigravity_hub/data" "${HOME}/.antigravity_hub/logs"
+
     # 1. Install binary executable (mode 755)
     install -Dm755 "${ROOT}/build/${BIN_NAME}" "${BIN_DIR}/${BIN_NAME}"
-    
-    # 2. Install desktop entry (mode 644)
+
+    # 2. Install desktop entry with absolute Exec path (mode 644)
     DESKTOP_SRC="${ROOT}/pkgbuild/${BIN_NAME}.desktop"
     [[ -f "${DESKTOP_SRC}" ]] || DESKTOP_SRC="${ROOT}/${BIN_NAME}.desktop"
     if [[ -f "${DESKTOP_SRC}" ]]; then
-        install -Dm644 "${DESKTOP_SRC}" "${APP_DIR}/${BIN_NAME}.desktop"
+        sed "s|^Exec=.*|Exec=${BIN_DIR}/${BIN_NAME}|" "${DESKTOP_SRC}" > "${APP_DIR}/${BIN_NAME}.desktop"
+        chmod 644 "${APP_DIR}/${BIN_NAME}.desktop"
         if command -v update-desktop-database &>/dev/null; then
             update-desktop-database "${APP_DIR}" 2>/dev/null || true
         fi
     fi
-    
-    # 3. Install scalable SVG icon (mode 644)
-    ICON_SRC="${ROOT}/pkgbuild/${BIN_NAME}.svg"
-    [[ -f "${ICON_SRC}" ]] || ICON_SRC="${ROOT}/${BIN_NAME}.svg"
+
+    # 3. Purge stale PNG icons and install unified SVG + multi-size PNG icons
+    rm -f "${ICON_BASE}"/*/apps/"${BIN_NAME}.png" 2>/dev/null || true
+
+    ICON_SRC="${ROOT}/assets/brand/antigravity-hub-icon.svg"
+    [[ -f "${ICON_SRC}" ]] || ICON_SRC="${ROOT}/pkgbuild/${BIN_NAME}.svg"
     if [[ -f "${ICON_SRC}" ]]; then
-        install -Dm644 "${ICON_SRC}" "${ICON_DIR}/${BIN_NAME}.svg"
-        if command -v gtk-update-icon-cache &>/dev/null; then
-            gtk-update-icon-cache -f -t "${HOME}/.local/share/icons/hicolor" 2>/dev/null || true
+        install -Dm644 "${ICON_SRC}" "${SCALABLE_DIR}/${BIN_NAME}.svg"
+    fi
+
+    for sz in 16 32 48 64 128 256 512; do
+        PNG_SRC="${ROOT}/assets/brand/icons/${sz}.png"
+        if [[ -f "${PNG_SRC}" ]]; then
+            install -Dm644 "${PNG_SRC}" "${ICON_BASE}/${sz}x${sz}/apps/${BIN_NAME}.png"
+        fi
+    done
+
+    if command -v gtk-update-icon-cache &>/dev/null; then
+        gtk-update-icon-cache -f -t "${ICON_BASE}" 2>/dev/null || true
+    fi
+
+    # 4. Render systemd user unit dynamically
+    SERVICE_TEMPLATE="${ROOT}/deploy/antigravity-hub.service"
+    USER_UNIT="${SERVICE_DIR}/antigravity-hub.service"
+    if [[ -f "${SERVICE_TEMPLATE}" ]]; then
+        sed -e "s|@PYTHON_BIN@|${PYTHON_BIN}|g" \
+            -e "s|@HUB_DIR@|${ROOT}|g" \
+            "${SERVICE_TEMPLATE}" > "${USER_UNIT}"
+        chmod 644 "${USER_UNIT}"
+
+        if [[ -f "/usr/lib/systemd/user/antigravity-hub.service" ]]; then
+            echo -e "\033[1;33mWarning:\033[0m ${USER_UNIT} shadows /usr/lib/systemd/user/antigravity-hub.service."
+            echo "         Remove ${USER_UNIT} if you prefer the system package unit."
+        fi
+
+        if command -v systemctl &>/dev/null && systemctl --user list-units &>/dev/null; then
+            systemctl --user daemon-reload
+            systemctl --user enable --now antigravity-hub.service
+            echo -e "\033[1;32m✔\033[0m systemd user service enabled and started."
+        else
+            echo -e "\033[1;33mNote:\033[0m systemd user session unavailable; skipped systemctl."
+            echo "      Start backend manually: ${PYTHON_BIN} ${ROOT}/start_hub.py --port 18088"
         fi
     fi
-    
+
     echo -e "\033[1;32m✔\033[0m Successfully installed ${BIN_NAME} to ${BIN_DIR}/${BIN_NAME}."
 fi
 
-# Hyprland window rule configuration
 if [[ "${INSTALL_HYPR}" == true ]]; then
     echo -e "\033[1;34m==>\033[0m Hyprland integration: uses native dynamic tiling (SUPER+T to toggle floating)."
 fi
 
-echo -e "\033[1;32m🎉 Antigravity Hub installation complete!\033[0m"
+echo -e "\033[1;32m✔\033[0m Antigravity Hub installation complete."

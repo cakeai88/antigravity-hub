@@ -6,6 +6,26 @@ set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 mkdir -p "$ROOT/build"
+
+APP_VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
+if [ -z "$APP_VERSION" ]; then
+    echo "ERROR: $ROOT/VERSION is empty" >&2
+    exit 1
+fi
+VERSION_H="$ROOT/build/version.h"
+VERSION_H_TMP="$ROOT/build/version.h.tmp"
+cat > "$VERSION_H_TMP" <<EOF
+#pragma once
+#ifndef ANTIGRAVITY_HUB_VERSION
+#define ANTIGRAVITY_HUB_VERSION "$APP_VERSION"
+#endif
+EOF
+if [ ! -f "$VERSION_H" ] || ! cmp -s "$VERSION_H_TMP" "$VERSION_H"; then
+    mv "$VERSION_H_TMP" "$VERSION_H"
+else
+    rm -f "$VERSION_H_TMP"
+fi
+
 cd "$ROOT/build"
 
 echo "==> Generating Makefile with qmake6..."

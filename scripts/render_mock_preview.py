@@ -9,9 +9,10 @@ adaptive GitHub hero banners, platform showcase, and 1280x640 OpenGraph card
 using 12 fictional example.com accounts in an isolated temporary directory.
 """
 
+from __future__ import annotations
+
 import argparse
 import json
-import math
 import os
 import shutil
 import socket
@@ -20,16 +21,81 @@ import sys
 import tempfile
 import time
 import urllib.request
+from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 ASSETS_DIR = os.path.join(REPO_ROOT, "docs", "assets")
 QT_BIN = os.path.join(REPO_ROOT, "build", "antigravity-hub")
-CHROME_BIN = "/usr/bin/google-chrome-stable"
-FONT_INTER = os.path.join(REPO_ROOT, "src", "fonts", "InterVariable.ttf")
-FONT_MONO = "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf"
-FONT_MONO_BOLD = "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Bold.ttf"
+BRAND_SVG = os.path.join(REPO_ROOT, "assets", "brand", "antigravity-hub-icon.svg")
+BRAND_PNG_256 = os.path.join(REPO_ROOT, "assets", "brand", "icons", "256.png")
+
+
+def _read_version() -> str:
+    version_path = Path(REPO_ROOT) / "VERSION"
+    if version_path.is_file():
+        ver = version_path.read_text(encoding="utf-8").strip()
+        if ver:
+            return ver
+    return "5.7.0"
+
+
+def _find_chrome_bin() -> str | None:
+    env_bin = os.environ.get("CHROME_BIN", "").strip()
+    if env_bin and os.path.isfile(env_bin) and os.access(env_bin, os.X_OK):
+        return env_bin
+    for name in (
+        "google-chrome-stable",
+        "google-chrome",
+        "chromium",
+        "chromium-browser",
+    ):
+        found = shutil.which(name)
+        if found:
+            return found
+    for candidate in (
+        "/usr/bin/google-chrome-stable",
+        "/usr/bin/chromium",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    ):
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _find_font(candidates: list[str]) -> str | None:
+    for path in candidates:
+        if path and os.path.isfile(path):
+            return path
+    return None
+
+
+FONT_INTER = _find_font([
+    os.path.join(REPO_ROOT, "src", "fonts", "InterVariable.ttf"),
+    "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/System/Library/Fonts/SFNS.ttf",
+    "/System/Library/Fonts/Helvetica.ttc",
+])
+FONT_MONO = _find_font([
+    "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf",
+    "/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf",
+    "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf",
+    "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+    "/System/Library/Fonts/Menlo.ttc",
+])
+FONT_MONO_BOLD = _find_font([
+    "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Bold.ttf",
+    "/usr/share/fonts/TTF/JetBrainsMono-Bold.ttf",
+    "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Bold.ttf",
+    "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+    "/System/Library/Fonts/Menlo.ttc",
+]) or FONT_MONO
 
 
 def _iso_after(base_ts: int, seconds: int) -> str:
@@ -156,22 +222,83 @@ def _find_free_port() -> int:
 
 def _wait_for_server(port: int, timeout: float = 10.0) -> None:
     deadline = time.time() + timeout
-    url = f"http://127.0.0.1:{port}/api/status"
+    url = f"http://127.0.0.1:{port}/api/health"
+    fallback_url = f"http://127.0.0.1:{port}/api/status"
     while time.time() < deadline:
-        try:
-            with urllib.request.urlopen(url, timeout=1.0) as resp:
-                if resp.status == 200:
-                    return
-        except Exception:
-            time.sleep(0.15)
+        for probe in (url, fallback_url):
+            try:
+                with urllib.request.urlopen(probe, timeout=1.0) as resp:
+                    if resp.status == 200:
+                        return
+            except Exception:
+                continue
+        time.sleep(0.15)
     raise RuntimeError(f"Ephemeral hub server on port {port} did not become ready in {timeout}s")
 
 
-def _load_font(path: str, size: int) -> ImageFont.FreeTypeFont:
-    try:
-        return ImageFont.truetype(path, size)
-    except Exception:
-        return ImageFont.load_default()
+def _load_font(path: str | None, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    if path:
+        try:
+            return ImageFont.truetype(path, size)
+        except Exception:
+            pass
+    return ImageFont.load_default()
+
+
+def _load_brand_icon(size: int) -> Image.Image:
+    """Render the unified brand icon from assets/brand/antigravity-hub-icon.svg or 256.png."""
+    rsvg = shutil.which("rsvg-convert")
+    if rsvg and os.path.isfile(BRAND_SVG):
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+            tmp_path = tmp.name
+        try:
+            subprocess.run(
+                [rsvg, "-w", str(size), "-h", str(size), BRAND_SVG, "-o", tmp_path],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            with Image.open(tmp_path) as im:
+                return im.convert("RGBA")
+        finally:
+            if os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+
+    if os.path.isfile(BRAND_PNG_256):
+        with Image.open(BRAND_PNG_256) as im:
+            return im.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+
+    # Geometric A + emerald diamond vector fallback (matches assets/brand/antigravity-hub-icon.svg)
+    icon = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(icon)
+    pad = round(size * 32 / 512)
+    radius = round(size * 104 / 512)
+    d.rounded_rectangle(
+        [pad, pad, size - pad, size - pad],
+        radius=radius,
+        fill=(15, 30, 25, 255),
+        outline=(42, 74, 62, 255),
+        width=max(2, round(size * 6 / 512)),
+    )
+    # Sharp geometric A scaled into icon interior
+    s = size / 24.0
+    a_poly = [
+        (12.0 * s, 3.8 * s),
+        (19.6 * s, 19.2 * s),
+        (16.6 * s, 19.2 * s),
+        (12.0 * s, 9.8 * s),
+        (7.4 * s, 19.2 * s),
+        (4.4 * s, 19.2 * s),
+    ]
+    diamond = [
+        (12.0 * s, 14.0 * s),
+        (14.2 * s, 16.4 * s),
+        (12.0 * s, 18.8 * s),
+        (9.8 * s, 16.4 * s),
+    ]
+    d.polygon(a_poly, fill=(236, 242, 238, 255))
+    d.polygon(diamond, fill=(139, 203, 177, 255))
+    return icon
 
 
 def _add_card_shadow(
@@ -300,6 +427,7 @@ def generate_platform_showcase(qt_path: str, web_path: str, out_path: str) -> No
 def generate_social_preview(preview_dark_path: str, out_path: str) -> None:
     """Create 1280x640 GitHub OpenGraph card."""
     w, h = 1280, 640
+    version_tag = f"v{_read_version()}"
     canvas = Image.new("RGBA", (w, h), (14, 26, 22, 255))
     draw = ImageDraw.Draw(canvas)
 
@@ -314,31 +442,23 @@ def generate_social_preview(preview_dark_path: str, out_path: str) -> None:
     draw.rectangle([0, 0, w - 1, h - 1], outline=(48, 76, 66, 255), width=2)
     draw.rectangle([0, 0, 8, h], fill=(139, 203, 177, 255))
 
-    # Crisp Antigravity silhouette mark (scaled from 24x24 viewBox)
-    mark_pts = [
-        (11.63, 3.27), (12.43, 3.27), (13.60, 3.64), (14.84, 4.75), (16.13, 7.28),
-        (17.74, 12.65), (18.91, 16.04), (20.14, 18.32), (21.50, 20.05), (21.01, 20.73),
-        (20.08, 20.61), (18.66, 19.56), (17.18, 17.83), (15.70, 15.30), (14.10, 13.33),
-        (12.99, 12.77), (11.07, 12.77), (9.96, 13.33), (8.11, 15.73), (6.57, 18.26),
-        (4.97, 19.93), (3.61, 20.73), (2.56, 20.48), (2.93, 19.37), (4.66, 17.15),
-        (6.14, 13.45), (7.37, 8.95), (8.67, 5.62), (10.09, 3.89), (11.32, 3.33),
-    ]
-    scale = 2.5
-    ox, oy = 68, 118
-    poly = [(ox + px * scale, oy + py * scale) for px, py in mark_pts]
-    draw.polygon(poly, fill=(139, 203, 177, 255))
+    # Unified brand icon rendered from assets/brand/antigravity-hub-icon.svg
+    brand_icon = _load_brand_icon(72)
+    canvas.alpha_composite(brand_icon, dest=(66, 112))
 
     font_title = _load_font(FONT_INTER, 52)
     font_sub = _load_font(FONT_INTER, 24)
     font_pill = _load_font(FONT_MONO_BOLD, 16)
     font_ver = _load_font(FONT_MONO_BOLD, 18)
 
-    draw.text((146, 124), "Antigravity Hub", fill=(240, 250, 244, 255), font=font_title)
+    draw.text((152, 120), "Antigravity Hub", fill=(240, 250, 244, 255), font=font_title)
 
-    # Version pill
-    draw.rectangle([72, 204, 154, 234], fill=(22, 41, 34, 255), outline=(139, 203, 177, 110), width=1)
-    draw.text((84, 209), "v5.6.0", fill=(167, 223, 197, 255), font=font_ver)
-    draw.text((170, 207), "MIT Open Source  |  Linux & macOS", fill=(145, 173, 159, 255), font=font_ver)
+    # Dynamic version pill
+    ver_bbox = draw.textbbox((0, 0), version_tag, font=font_ver)
+    ver_w = (ver_bbox[2] - ver_bbox[0]) + 24
+    draw.rectangle([72, 204, 72 + ver_w, 234], fill=(22, 41, 34, 255), outline=(139, 203, 177, 110), width=1)
+    draw.text((84, 209), version_tag, fill=(167, 223, 197, 255), font=font_ver)
+    draw.text((72 + ver_w + 16, 207), "MIT Open Source  |  macOS & Linux", fill=(145, 173, 159, 255), font=font_ver)
 
     # Subtitle
     draw.text(
@@ -357,9 +477,9 @@ def generate_social_preview(preview_dark_path: str, out_path: str) -> None:
     # Feature pills
     pills = [
         "5H + Weekly Telemetry",
-        "6-Mode Auto Rotation",
+        "Zero-Proxy Keychain Swap",
+        "LAN Multi-Device Sync",
         "Qt6 & WKWebView Native",
-        "Singleflight Refresh",
     ]
     px_cur, py_cur = 72, 376
     for idx, text in enumerate(pills):
@@ -389,10 +509,14 @@ def generate_social_preview(preview_dark_path: str, out_path: str) -> None:
 
 def run_studio(skip_capture: bool = False) -> None:
     os.makedirs(ASSETS_DIR, exist_ok=True)
-    if not os.path.exists(QT_BIN):
-        raise FileNotFoundError(f"Missing Qt binary at {QT_BIN}; run ./bin/build first.")
-    if not os.path.exists(CHROME_BIN):
-        raise FileNotFoundError(f"Missing Chrome binary at {CHROME_BIN}")
+    if not skip_capture:
+        if not os.path.exists(QT_BIN):
+            raise FileNotFoundError(f"Missing Qt binary at {QT_BIN}; run ./bin/build first.")
+        chrome_bin = _find_chrome_bin()
+        if not chrome_bin:
+            raise FileNotFoundError("Missing Chrome/Chromium binary; install chromium or set CHROME_BIN.")
+    else:
+        chrome_bin = None
 
     tmp_root = tempfile.mkdtemp(prefix="agy_studio_")
     server_proc = None
@@ -417,6 +541,8 @@ def run_studio(skip_capture: bool = False) -> None:
             "auto_verify_expired": True,
             "background_usage_polling": False,
             "hourly_warmup": True,
+            "fleet_sync_enabled": True,
+            "fleet_device_slot": 1,
         }
         with open(os.path.join(data_dir, "hub_settings.json"), "w", encoding="utf-8") as fh:
             json.dump(settings, fh, ensure_ascii=False, indent=2)
@@ -444,7 +570,7 @@ def run_studio(skip_capture: bool = False) -> None:
         _wait_for_server(port)
         base_url = f"http://127.0.0.1:{port}"
 
-        if not skip_capture:
+        if not skip_capture and chrome_bin is not None:
             qt_env = os.environ.copy()
             qt_env["HOME"] = tmp_root
             qt_env["ANTIGRAVITY_HUB_DIR"] = tmp_root
@@ -458,7 +584,7 @@ def run_studio(skip_capture: bool = False) -> None:
                 (preview_dark_tmp, ["--theme", "dark", "--lang", "en"], False),
                 (preview_light_tmp, ["--theme", "light", "--lang", "zh-CN"], False),
                 (os.path.join(ASSETS_DIR, "preview-masked.png"), ["--theme", "dark", "--lang", "en", "--masked"], True),
-                (os.path.join(ASSETS_DIR, "preview-settings.png"), ["--theme", "dark", "--lang", "en", "--dialog", "settings"], False),
+                (os.path.join(ASSETS_DIR, "preview-settings.png"), ["--theme", "dark", "--lang", "en", "--dialog", "settings", "--height", "740"], False),
                 (os.path.join(ASSETS_DIR, "preview-add-account.png"), ["--theme", "dark", "--lang", "en", "--dialog", "add"], False),
                 (os.path.join(ASSETS_DIR, "preview-help.png"), ["--theme", "dark", "--lang", "en", "--dialog", "help"], False),
             ]
@@ -480,7 +606,7 @@ def run_studio(skip_capture: bool = False) -> None:
             chrome_env["HOME"] = chrome_home
             chrome_proc = subprocess.Popen(
                 [
-                    CHROME_BIN,
+                    chrome_bin,
                     "--headless=old",
                     "--disable-gpu",
                     "--no-sandbox",

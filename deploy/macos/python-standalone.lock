@@ -1,0 +1,10 @@
+# Astral python-build-standalone pinned runtime lockfile for macOS self-contained bundles
+# Release: https://github.com/astral-sh/python-build-standalone/releases/tag/20261208
+PYTHON_VERSION=3.12.16
+RELEASE_TAG=20261208
+
+ARM64_URL=https://github.com/astral-sh/python-build-standalone/releases/download/20261208/cpython-3.12.16%2B20261208-aarch64-apple-darwin-install_only_stripped.tar.gz
+ARM64_SHA256=141b69743c3d14686cce46e5264152f8f906ae31d41b2d8e2987542606ce24c9
+
+X86_64_URL=https://github.com/astral-sh/python-build-standalone/releases/download/20261208/cpython-3.12.16%2B20261208-x86_64-apple-darwin-install_only_stripped.tar.gz
+X86_64_SHA256=238b575ca849fbe0e74be01a52a52ea3585b807712063bea10a3190b77d90bc2

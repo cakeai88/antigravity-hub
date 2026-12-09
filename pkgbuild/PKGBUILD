@@ -1,13 +1,14 @@
 # Maintainer: Dunova <dunova@omarchy.org>
 pkgname=antigravity-hub
-pkgver=5.6.0
+pkgver=5.7.0
 pkgrel=1
-pkgdesc='Omarchy native account manager and quota hub for Antigravity'
+pkgdesc='Native multi-account manager and dual-window quota hub for Antigravity'
 arch=('x86_64' 'aarch64')
 url='https://github.com/dunova/antigravity-hub'
 license=('MIT')
-depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'hicolor-icon-theme')
+depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'hicolor-icon-theme' 'python')
 makedepends=('qt6-base' 'qt6-declarative' 'qt6-svg')
+install=antigravity-hub.install
 options=('!debug')
 source=()
 sha256sums=()
@@ -46,15 +47,51 @@ package() {
     _pkgfiles="$_projroot"
   fi
 
-  # Install binary executable (mode 755)
+  # 1. Install native Qt6 binary
   install -Dm755 "$_projroot/build/antigravity-hub" "$pkgdir/usr/bin/antigravity-hub"
 
-  # Install XDG desktop file (mode 644)
-  install -Dm644 "$_pkgfiles/antigravity-hub.desktop" "$pkgdir/usr/share/applications/antigravity-hub.desktop"
+  # 2. Install Python backend into /usr/share/antigravity-hub
+  install -dm755 "$pkgdir/usr/share/antigravity-hub"
+  install -Dm644 "$_projroot/start_hub.py" "$pkgdir/usr/share/antigravity-hub/start_hub.py"
+  if [ -f "$_projroot/VERSION" ]; then
+    install -Dm644 "$_projroot/VERSION" "$pkgdir/usr/share/antigravity-hub/VERSION"
+  else
+    printf '%s\n' "$pkgver" > "$pkgdir/usr/share/antigravity-hub/VERSION"
+    chmod 644 "$pkgdir/usr/share/antigravity-hub/VERSION"
+  fi
+  for _sub in core hub cli; do
+    if [ -d "$_projroot/$_sub" ]; then
+      cp -a "$_projroot/$_sub" "$pkgdir/usr/share/antigravity-hub/$_sub"
+      find "$pkgdir/usr/share/antigravity-hub/$_sub" -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
+      find "$pkgdir/usr/share/antigravity-hub/$_sub" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete 2>/dev/null || true
+    fi
+  done
 
-  # Install Hicolor scalable SVG icon (mode 644)
-  install -Dm644 "$_pkgfiles/antigravity-hub.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/antigravity-hub.svg"
+  # 3. Install rendered systemd user service unit
+  install -dm755 "$pkgdir/usr/lib/systemd/user"
+  sed -e 's|@PYTHON_BIN@|/usr/bin/python3|g' \
+      -e 's|@HUB_DIR@|/usr/share/antigravity-hub|g' \
+      "$_projroot/deploy/antigravity-hub.service" \
+      > "$pkgdir/usr/lib/systemd/user/antigravity-hub.service"
+  chmod 644 "$pkgdir/usr/lib/systemd/user/antigravity-hub.service"
 
-  # Install MIT license (mode 644)
+  # 4. Install XDG desktop entry with absolute Exec path
+  install -dm755 "$pkgdir/usr/share/applications"
+  sed 's|^Exec=.*|Exec=/usr/bin/antigravity-hub|' \
+      "$_pkgfiles/antigravity-hub.desktop" \
+      > "$pkgdir/usr/share/applications/antigravity-hub.desktop"
+  chmod 644 "$pkgdir/usr/share/applications/antigravity-hub.desktop"
+
+  # 5. Install scalable SVG + multi-size PNG Hicolor icons
+  install -Dm644 "$_pkgfiles/antigravity-hub.svg" \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/antigravity-hub.svg"
+  for _sz in 16 32 48 64 128 256 512; do
+    if [ -f "$_projroot/assets/brand/icons/${_sz}.png" ]; then
+      install -Dm644 "$_projroot/assets/brand/icons/${_sz}.png" \
+        "$pkgdir/usr/share/icons/hicolor/${_sz}x${_sz}/apps/antigravity-hub.png"
+    fi
+  done
+
+  # 6. Install MIT license
   install -Dm644 "$_projroot/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

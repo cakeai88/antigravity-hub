@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QIcon>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -16,6 +17,7 @@
 #include <QQuickItem>
 #include <QRegularExpression>
 #include <QMetaProperty>
+#include <QScopeGuard>
 #include <QTimeZone>
 #include <cstdio>
 
@@ -24,6 +26,14 @@
 #include "models.h"
 #include "backend.h"
 #include "iconprovider.h"
+
+#if __has_include("version.h")
+#include "version.h"
+#else
+#ifndef ANTIGRAVITY_HUB_VERSION
+#define ANTIGRAVITY_HUB_VERSION "5.7.0"
+#endif
+#endif
 
 class AntigravityHubTests : public QObject {
     Q_OBJECT
@@ -107,12 +117,15 @@ private slots:
     // v5.6.0 Zero-Config Multi-Device Sync Settings Switch, Slot Pill & Quiet Top-Right Corner Badges Invariants
     void v560MultiDeviceSyncUiAndBadgesInvariants();
 
+    // v5.7.0 Empty Onboarding Card Separation & Embedded App Window Icon Invariants
+    void v570EmptyStateAndEmbeddedWindowIconInvariants();
+
     void cleanupTestCase();
 };
 
 void AntigravityHubTests::initTestCase() {
     qDebug() << "Initializing Antigravity Hub Milestone 1 & 2 test suite...";
-    QCoreApplication::setApplicationVersion(QStringLiteral("4.4.2"));
+    QCoreApplication::setApplicationVersion(QStringLiteral(ANTIGRAVITY_HUB_VERSION));
 }
 
 // -----------------------------------------------------------------------------
@@ -411,15 +424,55 @@ void AntigravityHubTests::themeTriStateMatrixAndContrastInvariants() {
     const QString themeSubdir = tempDir.filePath("theme");
     QDir(tempDir.path()).mkpath("theme");
 
+    const QHash<QString, QByteArray> syntheticPalettes = {
+        {QStringLiteral("jade-horse"),
+         "mode = \"dark\"\n"
+         "accent = \"#8bcbb1\"\nselection = \"#2b5147\"\nmuted = \"#64887b\"\n"
+         "background = \"#142620\"\ndark_background = \"#0f1e19\"\ndarker_background = \"#0a1713\"\nlighter_background = \"#203b31\"\n"
+         "foreground = \"#dfede5\"\ndark_foreground = \"#91ad9f\"\nlight_foreground = \"#bed6c9\"\nbright_foreground = \"#f0faf4\"\n"
+         "red = \"#d88d91\"\nyellow = \"#c5cc91\"\norange = \"#d2ab8d\"\ngreen = \"#8bcbb1\"\ncyan = \"#86c7c5\"\nblue = \"#96b7d0\"\nmagenta = \"#b7a1c8\"\n"},
+        {QStringLiteral("tokyo-night"),
+         "mode = \"dark\"\n"
+         "accent = \"#7aa2f7\"\nselection = \"#292e42\"\nmuted = \"#414868\"\n"
+         "background = \"#1a1b26\"\ndark_background = \"#13141c\"\ndarker_background = \"#0e0e14\"\nlighter_background = \"#24283b\"\n"
+         "foreground = \"#a9b1d6\"\ndark_foreground = \"#565f89\"\nlight_foreground = \"#b4bee6\"\nbright_foreground = \"#c0caf5\"\n"
+         "red = \"#f7768e\"\nyellow = \"#e0af68\"\norange = \"#eb927b\"\ngreen = \"#9ece6a\"\ncyan = \"#449dab\"\nblue = \"#7aa2f7\"\nmagenta = \"#ad8ee6\"\n"},
+        {QStringLiteral("gruvbox"),
+         "mode = \"dark\"\n"
+         "accent = \"#7daea3\"\nselection = \"#504945\"\nmuted = \"#665c54\"\n"
+         "background = \"#282828\"\ndark_background = \"#1e1e1e\"\ndarker_background = \"#161616\"\nlighter_background = \"#3c3836\"\n"
+         "foreground = \"#d4be98\"\ndark_foreground = \"#7c6f64\"\nlight_foreground = \"#bdae93\"\nbright_foreground = \"#d4be98\"\n"
+         "red = \"#ea6962\"\nyellow = \"#d8a657\"\norange = \"#e1875c\"\ngreen = \"#a9b665\"\ncyan = \"#89b482\"\nblue = \"#7daea3\"\nmagenta = \"#d3869b\"\n"},
+        {QStringLiteral("catppuccin-latte"),
+         "mode = \"light\"\n"
+         "accent = \"#1e66f5\"\nselection = \"#ccd0da\"\nmuted = \"#acb0be\"\n"
+         "background = \"#eff1f5\"\ndark_background = \"#e3e4e8\"\ndarker_background = \"#d7d8dc\"\nlighter_background = \"#dce0e8\"\n"
+         "foreground = \"#4c4f69\"\ndark_foreground = \"#9ca0b0\"\nlight_foreground = \"#5c5f77\"\nbright_foreground = \"#4c4f69\"\n"
+         "red = \"#d20f39\"\nyellow = \"#df8e1d\"\norange = \"#d84e2b\"\ngreen = \"#40a02b\"\ncyan = \"#179299\"\nblue = \"#1e66f5\"\nmagenta = \"#ea76cb\"\n"},
+        {QStringLiteral("white"),
+         "mode = \"light\"\n"
+         "accent = \"#6e6e6e\"\nselection = \"#c0c0c0\"\nmuted = \"#808080\"\n"
+         "background = \"#ffffff\"\ndark_background = \"#f5f5f5\"\ndarker_background = \"#e8e8e8\"\nlighter_background = \"#c0c0c0\"\n"
+         "foreground = \"#000000\"\ndark_foreground = \"#c0c0c0\"\nlight_foreground = \"#000000\"\nbright_foreground = \"#000000\"\n"
+         "red = \"#2a2a2a\"\nyellow = \"#4a4a4a\"\ngreen = \"#3a3a3a\"\ncyan = \"#3e3e3e\"\nblue = \"#1a1a1a\"\nmagenta = \"#2e2e2e\"\n"}
+    };
+
     for (const QString &themeName : themeNames) {
         const QString sourceToml = QStringLiteral("/usr/share/omarchy/themes/%1/colors.toml").arg(themeName);
-        QVERIFY2(QFile::exists(sourceToml), qPrintable(QStringLiteral("Source theme missing: %1").arg(sourceToml)));
-
         const QString targetToml = tempDir.filePath("theme/colors.toml");
         if (QFile::exists(targetToml)) {
             QFile::remove(targetToml);
         }
-        QVERIFY(QFile::copy(sourceToml, targetToml));
+        if (QFile::exists(sourceToml)) {
+            QVERIFY(QFile::copy(sourceToml, targetToml));
+        } else {
+            QVERIFY2(syntheticPalettes.contains(themeName),
+                     qPrintable(QStringLiteral("No synthetic fallback palette for: %1").arg(themeName)));
+            QFile outToml(targetToml);
+            QVERIFY(outToml.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text));
+            outToml.write(syntheticPalettes.value(themeName));
+            outToml.close();
+        }
 
         Theme theme(tempDir.path());
 
@@ -3634,6 +3687,131 @@ void AntigravityHubTests::v560MultiDeviceSyncUiAndBadgesInvariants() {
     else qputenv("ANTIGRAVITY_HUB_DIR", prevHubDir.toLocal8Bit());
     if (prevBaseUrl.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_BASE_URL");
     else qputenv("ANTIGRAVITY_HUB_BASE_URL", prevBaseUrl.toLocal8Bit());
+}
+
+void AntigravityHubTests::v570EmptyStateAndEmbeddedWindowIconInvariants() {
+    // 1. Embedded brand window icon resource exists and loads into a non-null QIcon
+    QVERIFY2(QFile::exists(QStringLiteral(":/assets/app-icon.svg")),
+             "qrc:/assets/app-icon.svg must be bundled in resources.qrc");
+    const QIcon embeddedIcon(QStringLiteral(":/assets/app-icon.svg"));
+    QVERIFY2(!embeddedIcon.isNull(), "QIcon(:/assets/app-icon.svg) must not be null");
+    QVERIFY2(!embeddedIcon.pixmap(QSize(64, 64)).isNull(),
+             "QIcon(:/assets/app-icon.svg) must render a non-null 64x64 pixmap");
+
+    // 2. Isolate hub directory and HTTP base URL so live daemon is never touched
+    const QString prevHubDir = qEnvironmentVariable("ANTIGRAVITY_HUB_DIR");
+    const QString prevBaseUrl = qEnvironmentVariable("ANTIGRAVITY_HUB_BASE_URL");
+    const auto restoreEnvGuard = qScopeGuard([&]() {
+        if (prevHubDir.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_DIR");
+        else qputenv("ANTIGRAVITY_HUB_DIR", prevHubDir.toLocal8Bit());
+        if (prevBaseUrl.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_BASE_URL");
+        else qputenv("ANTIGRAVITY_HUB_BASE_URL", prevBaseUrl.toLocal8Bit());
+    });
+
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    QDir(tempDir.path()).mkpath("data");
+
+    const QString accountsPath = tempDir.filePath("data/accounts_hub.json");
+    {
+        QFile f(accountsPath);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text));
+        f.write("{\"active_email\":\"\",\"account_order\":[],\"accounts\":{}}");
+        f.close();
+    }
+
+    qputenv("ANTIGRAVITY_HUB_DIR", tempDir.path().toLocal8Bit());
+    qputenv("ANTIGRAVITY_HUB_BASE_URL", "http://127.0.0.1:1");
+
+    QQmlEngine engine;
+    engine.addImageProvider(QStringLiteral("icons"), new IconProvider());
+    Theme theme(tempDir.path());
+    Translator translator(tempDir.filePath("lang"), ":/i18n");
+    AccountModel accountModel;
+    AccountFilterProxyModel proxyModel;
+    proxyModel.setSourceModel(&accountModel);
+    BackendController backend;
+    backend.setAccountModel(&accountModel);
+
+    QQmlContext *ctx = engine.rootContext();
+    ctx->setContextProperty(QStringLiteral("theme"), &theme);
+    ctx->setContextProperty(QStringLiteral("translator"), &translator);
+    ctx->setContextProperty(QStringLiteral("backend"), &backend);
+    ctx->setContextProperty(QStringLiteral("backendController"), &backend);
+    ctx->setContextProperty(QStringLiteral("accountModel"), &accountModel);
+    ctx->setContextProperty(QStringLiteral("proxyModel"), &proxyModel);
+    ctx->setContextProperty(QStringLiteral("accountFilterProxyModel"), &proxyModel);
+
+    QQmlComponent listComp(&engine, QUrl(QStringLiteral("qrc:/AccountListView.qml")));
+    QVERIFY2(!listComp.isError(), qPrintable(listComp.errorString()));
+    QScopedPointer<QObject> listObj(listComp.create());
+    QVERIFY2(listObj != nullptr, "AccountListView.qml failed to instantiate standalone");
+
+    listObj->setProperty("width", 528);
+    listObj->setProperty("height", 420);
+    QCoreApplication::processEvents();
+
+    QObject *onboardingCard = listObj->findChild<QObject *>(QStringLiteral("onboardingEmptyCard"));
+    QObject *syncBtn = listObj->findChild<QObject *>(QStringLiteral("emptySyncActiveBtn"));
+    QObject *addBtn = listObj->findChild<QObject *>(QStringLiteral("emptyAddAccountBtn"));
+    QObject *filterEmpty = listObj->findChild<QObject *>(QStringLiteral("filterEmptyState"));
+    QVERIFY2(onboardingCard != nullptr, "onboardingEmptyCard not found in AccountListView.qml");
+    QVERIFY2(syncBtn != nullptr, "emptySyncActiveBtn not found in AccountListView.qml");
+    QVERIFY2(addBtn != nullptr, "emptyAddAccountBtn not found in AccountListView.qml");
+    QVERIFY2(filterEmpty != nullptr, "filterEmptyState not found in AccountListView.qml");
+
+    // 3. Zero-account state: onboardingEmptyCard & both buttons visible, filterEmptyState hidden
+    QCOMPARE(accountModel.totalAccounts(), 0);
+    QTRY_COMPARE_WITH_TIMEOUT(onboardingCard->property("visible").toBool(), true, 1500);
+    QCOMPARE(syncBtn->property("visible").toBool(), true);
+    QCOMPARE(addBtn->property("visible").toBool(), true);
+    QCOMPARE(filterEmpty->property("visible").toBool(), false);
+
+    // 4. Clicking emptyAddAccountBtn emits addAccountRequested signal cleanly
+    QSignalSpy addSpy(listObj.data(), SIGNAL(addAccountRequested()));
+    QVERIFY(QMetaObject::invokeMethod(addBtn, "clicked"));
+    QCoreApplication::processEvents();
+    QCOMPARE(addSpy.count(), 1);
+
+    // 5. Non-empty pool with 0-match search filter: onboardingEmptyCard HIDDEN, filterEmptyState visible
+    const qint64 nowTs = QDateTime::currentSecsSinceEpoch();
+    const QString h5Iso = QDateTime::fromSecsSinceEpoch(nowTs + 2 * 3600, QTimeZone::utc()).toString(Qt::ISODate);
+    const QString wIso = QDateTime::fromSecsSinceEpoch(nowTs + 5 * 86400, QTimeZone::utc()).toString(Qt::ISODate);
+    {
+        QFile f(accountsPath);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text));
+        const QByteArray payload = QStringLiteral(
+            "{\"active_email\":\"alice@example.com\","
+            "\"account_order\":[\"alice@example.com\"],"
+            "\"accounts\":{"
+            "\"alice@example.com\":{\"id\":\"1\",\"email\":\"alice@example.com\",\"name\":\"alice\",\"tier\":\"PRO\",\"has_5h\":true,\"has_neon\":true,\"last_refreshed_ts\":%1,"
+            "\"gemini\":{\"quota_5h\":0.8,\"quota_weekly\":0.9,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"},"
+            "\"claude\":{\"quota_5h\":1.0,\"quota_weekly\":1.0,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"}}"
+            "}}"
+        ).arg(nowTs).arg(h5Iso, wIso).toUtf8();
+        f.write(payload);
+        f.close();
+    }
+
+    accountModel.reload();
+    QCoreApplication::processEvents();
+    QCOMPARE(accountModel.totalAccounts(), 1);
+
+    proxyModel.setFilterText(QStringLiteral("zzz_nonexistent_filter_token"));
+    QCoreApplication::processEvents();
+    QCOMPARE(proxyModel.rowCount(), 0);
+    QTRY_COMPARE_WITH_TIMEOUT(onboardingCard->property("visible").toBool(), false, 1500);
+    QTRY_COMPARE_WITH_TIMEOUT(filterEmpty->property("visible").toBool(), true, 1500);
+
+    // 6. Verify Main.qml wires AccountListView.onAddAccountRequested to headerBar.openAddAccountDialog()
+    QFile mainFile(QStringLiteral(":/Main.qml"));
+    QVERIFY(mainFile.open(QIODevice::ReadOnly | QIODevice::Text));
+    const QString mainContent = QString::fromUtf8(mainFile.readAll());
+    mainFile.close();
+    QVERIFY2(mainContent.contains(QStringLiteral("onAddAccountRequested:")),
+             "Main.qml must connect AccountListView.onAddAccountRequested");
+    QVERIFY2(mainContent.contains(QStringLiteral("headerBar.openAddAccountDialog()")),
+             "Main.qml must delegate onAddAccountRequested to headerBar.openAddAccountDialog()");
 }
 
 void AntigravityHubTests::cleanupTestCase() {
