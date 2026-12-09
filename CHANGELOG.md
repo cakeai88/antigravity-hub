@@ -4,6 +4,24 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.7.1] - 2026-12-09
+
+### Performance
+- **Instant 0 ms Optimistic Switch UI (Qt6 + Web/macOS)**: Clicking `Switch` now flips active row highlight, `In Use` state, and self multi-device corner badges immediately in place (`dataChanged` with zero `modelReset` flicker and automatic rollback on failure).
+- **Non-Blocking Split-Phase `/api/switch` (sub-6 ms HTTP RTT)**: Commits active account, anti-bounce anchors, and manual lock in a single write, skips unchanged external pool `fsync` storms, serves lightweight JSON when `Accept: application/json` is requested, and runs physical credential swap plus hot reload in a serialized latest-wins coalescing worker (rapid multi-clicks never trip Electron `MAX_RESTARTS`).
+- **212x Faster Pre-Switch Session Snapshot & Low-Overhead Hot Switch**: Prunes `recovery.scan_active_sessions()` to active/recent-error trajectories in memory with 256 KB tail reads instead of scanning hundreds of MB of historical transcripts, overlaps snapshot capture with token refresh and parallel keychain/file sync, extracts `google_sub` from OAuth `id_token` JWTs with zero extra network RTT, caches Linux keyring `writer_id` and missing `login` collection probes, replaces `pgrep` polling with native Linux `/proc` + `os.kill(pid, 0)`, and dispatches `fleet_sync.finish_claim()` broadcasts asynchronously.
+
+### Changed
+- **Concise English Post-Switch Relay Prompt**: Streamlined `DEFAULT_RELAY_PROMPT` and dynamic resume messages to `[Quota Ready] Resume interrupted tasks and subagents.` while retaining backwards-compatible deduplication for legacy Chinese markers.
+- **Refreshed Flagship README & Autoplay Demo GIFs**: Replaced static dual-OS comparison screenshots with looping EN/ZH cinema Demo GIFs (`docs/assets/demo.gif`, `docs/assets/demo-zh.gif`), dark/light vector zero-proxy architecture diagrams, and 3-panel studio feature strips.
+
+### Fixed
+- **Qt6 Language Dropdown Crash & Stuck Popup (`src/SettingsDialog.qml`)**: Removed a redundant manual `ItemDelegate.onClicked` handler inside `OmarchyComboBox` that fired `activated(int)` twice, threw `ReferenceError: ctrl is not defined` during `QQmlEngine::retranslate()`, and left the language menu stuck open (blocking clicks on `Save & Apply`). Deferred `translator.setLanguage()` via `Qt.callLater` after popup dismissal and removed a redundant concurrent `setRotationMode()` call during `saveAndApply()`.
+- **Cold-Start Disk Settings Hydration & Quick-Toggle Persistence (`src/backend.cpp`, `src/main.cpp`, `src/HeaderBar.qml`, `src/Main.qml`)**: Hydrated `hub_settings.json` and `auto_rotation_config.json` synchronously on startup before QML loads (zero startup language/theme/mask flash), and persisted header Theme and Privacy Mask quick-toggles silently via `persistPreferencePatch()`.
+- **Web / macOS Authoritative Language Persistence & Full Modal Localization (`hub/server.py`, `hub/dashboard.js`)**: Prioritized server-persisted `hub_settings.json` preferences (`data-lang-pref`, `data-theme-pref`, `data-account-mask`) over stale `localStorage` so switching between `Follow System`, `English`, and `简体中文` persists reliably across reloads; added the missing `Follow System` option to `#cfg-language`; synced `#cfg-language`, `#cfg-theme`, `#cfg-mask-default`, and `#cfg-hide-exhausted` on modal open; fixed `saveSettings()` ignoring `#cfg-mask-default`; and localized all Settings, Import, Help, Confirm, Batch, and Pagination controls dynamically.
+- **Web / macOS Interactive Controls & Backend Concurrency (`hub/dashboard.js`, `hub/server.py`)**: Exported missing `window.resolveConfirmModal`, `window.cycleSort`, and `window.hubApp.openHelp` hooks (fixing Delete confirmation clicks and macOS Help menu integration), attached the missing live `input` listener on `#search-input`, fixed the `updateSortBadges` typo to `updateSortHeaders`, serialized `hub_settings.json` / `auto_rotation_config.json` writes with `_HUB_SETTINGS_LOCK`, and moved blocking `auto_ingest_system_account()` calls off `GET /` and `GET /api/table` onto a throttled background worker.
+- **Qt6 Filter Reset, Escape Hierarchy & Test Isolation (`src/AccountListView.qml`, `src/Main.qml`, `tests/`)**: Fixed the non-functional "Reset Filters" empty-state button (direct QML property assignment instead of non-invokable setter checks), scoped `Escape` to close open ComboBox popups before closing Preferences, isolated the Qt6 C++ test suite from any live local daemon on `:18088`, and added interactive Qt6 mouse-click plus real-browser (Obscura V8) reload persistence regression suites.
+
 ## [5.7.0] - 2026-12-09
 
 ### Added
@@ -137,6 +155,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - Initial v4 release featuring the tight-fit adaptive window, three-tier quota matrix UI, and automated quota-aware account rotation daemon.
 
+[5.7.1]: https://github.com/dunova/antigravity-hub/compare/v5.7.0...v5.7.1
 [5.7.0]: https://github.com/dunova/antigravity-hub/compare/v5.6.0...v5.7.0
 [5.6.0]: https://github.com/dunova/antigravity-hub/compare/v5.5.10...v5.6.0
 [5.5.10]: https://github.com/dunova/antigravity-hub/compare/v5.5.9...v5.5.10

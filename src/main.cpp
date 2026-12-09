@@ -19,7 +19,7 @@
 #include "version.h"
 #else
 #ifndef ANTIGRAVITY_HUB_VERSION
-#define ANTIGRAVITY_HUB_VERSION "5.7.0"
+#define ANTIGRAVITY_HUB_VERSION "5.7.1"
 #endif
 #endif
 
@@ -139,6 +139,17 @@ int main(int argc, char *argv[])
             translator.setLanguage(lang);
         }
     });
+
+    // Apply synchronously-loaded disk preferences BEFORE QML loads (zero startup language/theme/mask flash)
+    if (!cliLangPinned && !backend.language().isEmpty()) {
+        translator.setLanguage(backend.language());
+    }
+    if (!cliThemePinned && !backend.themeMode().isEmpty()) {
+        theme.setThemeMode(backend.themeMode());
+    }
+    if (!parser.isSet(maskedOpt)) {
+        accountModel.setIsMasked(backend.isMasked());
+    }
 
     // 5. Initialize QML Application Engine
     QQmlApplicationEngine engine;

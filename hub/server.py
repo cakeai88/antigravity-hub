@@ -38,7 +38,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-def _load_repo_version(default: str = "5.7.0") -> str:
+def _load_repo_version(default: str = "5.7.1") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -50,7 +50,7 @@ def _load_repo_version(default: str = "5.7.0") -> str:
     return default
 
 
-__version__ = "5.7.0"
+__version__ = "5.7.1"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -600,6 +600,50 @@ def get_auto_rotation_config() -> Dict[str, Any]:
     return cfg
 
 
+_HUB_SETTINGS_LOCK = threading.RLock()
+_ASYNC_INGEST_LOCK = threading.Lock()
+_LAST_ASYNC_INGEST_TS = 0.0
+
+
+def _trigger_async_auto_ingest_throttled(min_interval_sec: float = 15.0) -> None:
+    """Trigger system-account auto-ingest asynchronously at most once per interval so HTTP GET never blocks."""
+    global _LAST_ASYNC_INGEST_TS
+    now_ts = time.monotonic()
+    with _ASYNC_INGEST_LOCK:
+        if (now_ts - _LAST_ASYNC_INGEST_TS) < min_interval_sec:
+            return
+        _LAST_ASYNC_INGEST_TS = now_ts
+
+    def _run():
+        try:
+            ENGINE.auto_ingest_system_account()
+        except Exception:
+            pass
+
+    threading.Thread(target=_run, daemon=True, name="hub-auto-ingest").start()
+
+
+def _normalize_theme_mode_pref(raw_val: Any) -> str:
+    v = str(raw_val or "system").strip().lower()
+    if v == "dark":
+        return "dark"
+    if v == "light":
+        return "light"
+    return "system"
+
+
+def _normalize_language_pref(raw_val: Any) -> str:
+    s = str(raw_val or "system").strip()
+    if s in ("zh-CN", "en", "system"):
+        return s
+    low = s.lower()
+    if low.startswith("zh"):
+        return "zh-CN"
+    if low.startswith("en"):
+        return "en"
+    return "system"
+
+
 def set_auto_rotation_config(mode: str = "gemini", enabled: Optional[bool] = None, policy: Optional[str] = None) -> Dict[str, Any]:
     """
     【全局自动轮换配置】持久化原子保存自动轮换七态模式 ('gemini' | 'ultra_only' | 'paid_pro' | 'opus_55' | 'all_pro' | 'free_only' | 'off')。
@@ -614,20 +658,22 @@ def set_auto_rotation_config(mode: str = "gemini", enabled: Optional[bool] = Non
         "updated_at": int(time.time()),
         "updated_by": "hub_ui"
     }
-    atomic_write_json(AUTO_ROTATION_CONFIG_PATH, cfg)
-    # 清理 hub_settings.json 中历史残留的 mode / rotation_mode 副本，确保 auto_rotation_config.json 为唯一真源
-    if os.path.isfile(HUB_SETTINGS_PATH):
-        try:
-            with open(HUB_SETTINGS_PATH, "r", encoding="utf-8") as sf:
-                saved_s = json.load(sf)
-            if isinstance(saved_s, dict) and ("mode" in saved_s or "rotation_mode" in saved_s):
-                saved_s.pop("mode", None)
-                saved_s.pop("rotation_mode", None)
-                atomic_write_json(HUB_SETTINGS_PATH, saved_s)
-        except Exception:
-            pass
+    with _HUB_SETTINGS_LOCK:
+        atomic_write_json(AUTO_ROTATION_CONFIG_PATH, cfg)
+        # 清理 hub_settings.json 中历史残留的 mode / rotation_mode 副本，确保 auto_rotation_config.json 为唯一真源
+        if os.path.isfile(HUB_SETTINGS_PATH):
+            try:
+                with open(HUB_SETTINGS_PATH, "r", encoding="utf-8") as sf:
+                    saved_s = json.load(sf)
+                if isinstance(saved_s, dict) and ("mode" in saved_s or "rotation_mode" in saved_s):
+                    saved_s.pop("mode", None)
+                    saved_s.pop("rotation_mode", None)
+                    atomic_write_json(HUB_SETTINGS_PATH, saved_s)
+            except Exception:
+                pass
     logger.info(f"💾 [轮换配置持久化] 七态模式已保存: mode={norm_mode} (enabled={cfg['enabled']}, policy={cfg['policy']}) -> {AUTO_ROTATION_CONFIG_PATH}")
     return cfg
+
 
 def get_hub_settings() -> Dict[str, Any]:
     """
@@ -650,20 +696,25 @@ def get_hub_settings() -> Dict[str, Any]:
         "table_density": "standard",
         "fleet_sync_enabled": False,
         "fleet_node_slot": "auto",
+        "theme_mode": "system",
         "language": "system",
     }
-    if os.path.isfile(HUB_SETTINGS_PATH):
-        try:
-            with open(HUB_SETTINGS_PATH, "r", encoding="utf-8") as f:
-                saved = json.load(f)
-                defaults.update(saved)
-        except Exception as e:
-            logger.warning(f"读取设置文件异常: {e}")
+    with _HUB_SETTINGS_LOCK:
+        if os.path.isfile(HUB_SETTINGS_PATH):
+            try:
+                with open(HUB_SETTINGS_PATH, "r", encoding="utf-8") as f:
+                    saved = json.load(f)
+                    if isinstance(saved, dict):
+                        defaults.update(saved)
+            except Exception as e:
+                logger.warning(f"读取设置文件异常: {e}")
     try:
         q_stale = int(defaults.get("quota_stale_refresh_sec", 7200) or 0)
         defaults["quota_stale_refresh_sec"] = max(1800, q_stale) if q_stale > 0 else 0
     except Exception:
         defaults["quota_stale_refresh_sec"] = 7200
+    defaults["theme_mode"] = _normalize_theme_mode_pref(defaults.get("theme_mode", "system"))
+    defaults["language"] = _normalize_language_pref(defaults.get("language", "system"))
     return defaults
 
 
@@ -671,33 +722,28 @@ def save_hub_settings(new_cfg: Dict[str, Any]) -> Dict[str, Any]:
     """
     【全局控制台设置】持久化原子保存控制台设置。
     """
-    cfg = get_hub_settings()
-    cfg.update(new_cfg)
-    # 轮换模式唯一真源为 auto_rotation_config.json，避免在 hub_settings.json 残留漂移副本
-    cfg.pop("mode", None)
-    cfg.pop("rotation_mode", None)
-    try:
-        q_stale = int(cfg.get("quota_stale_refresh_sec", 7200) or 0)
-        cfg["quota_stale_refresh_sec"] = max(1800, q_stale) if q_stale > 0 else 0
-    except Exception:
-        cfg["quota_stale_refresh_sec"] = 7200
-    cfg["fleet_sync_enabled"] = bool(cfg.get("fleet_sync_enabled", False))
-    try:
-        from core.fleet_sync import normalize_slot
-        cfg["fleet_node_slot"] = normalize_slot(cfg.get("fleet_node_slot", "auto"))
-    except Exception:
-        cfg["fleet_node_slot"] = "auto"
-    raw_lang = str(cfg.get("language") or "system").strip()
-    if raw_lang in ("zh-CN", "en", "system"):
-        cfg["language"] = raw_lang
-    elif raw_lang.lower().startswith("zh"):
-        cfg["language"] = "zh-CN"
-    elif raw_lang.lower().startswith("en"):
-        cfg["language"] = "en"
-    else:
-        cfg["language"] = "system"
-    cfg["updated_at"] = int(time.time())
-    atomic_write_json(HUB_SETTINGS_PATH, cfg)
+    with _HUB_SETTINGS_LOCK:
+        cfg = get_hub_settings()
+        if isinstance(new_cfg, dict):
+            cfg.update(new_cfg)
+        # 轮换模式唯一真源为 auto_rotation_config.json，避免在 hub_settings.json 残留漂移副本
+        cfg.pop("mode", None)
+        cfg.pop("rotation_mode", None)
+        try:
+            q_stale = int(cfg.get("quota_stale_refresh_sec", 7200) or 0)
+            cfg["quota_stale_refresh_sec"] = max(1800, q_stale) if q_stale > 0 else 0
+        except Exception:
+            cfg["quota_stale_refresh_sec"] = 7200
+        cfg["fleet_sync_enabled"] = bool(cfg.get("fleet_sync_enabled", False))
+        try:
+            from core.fleet_sync import normalize_slot
+            cfg["fleet_node_slot"] = normalize_slot(cfg.get("fleet_node_slot", "auto"))
+        except Exception:
+            cfg["fleet_node_slot"] = "auto"
+        cfg["theme_mode"] = _normalize_theme_mode_pref(cfg.get("theme_mode", "system"))
+        cfg["language"] = _normalize_language_pref(cfg.get("language", "system"))
+        cfg["updated_at"] = int(time.time())
+        atomic_write_json(HUB_SETTINGS_PATH, cfg)
     logger.info(f"💾 [控制台设置持久化] 已保存设置 -> {HUB_SETTINGS_PATH}")
     return cfg
 
@@ -5318,6 +5364,12 @@ def _load_dashboard_js() -> str:
 
 
 def render_dashboard_html(accept_language: str = "") -> str:
+    hub_cfg = get_hub_settings()
+    lang_pref = _normalize_language_pref(hub_cfg.get("language", "system"))
+    theme_pref_raw = _normalize_theme_mode_pref(hub_cfg.get("theme_mode", "system"))
+    theme_pref = "dark" if theme_pref_raw == "dark" else ("light" if theme_pref_raw == "light" else "auto")
+    mask_pref = "1" if bool(hub_cfg.get("account_mask", False)) else "0"
+
     eff_lang = resolve_ssr_language(accept_language)
     is_en = (eff_lang == "en")
     data = ENGINE.load_accounts()
@@ -5354,8 +5406,60 @@ def render_dashboard_html(accept_language: str = "") -> str:
     search_ph = "Search accounts..." if is_en else "搜索账号..."
     offline_txt = "Backend connection lost, reconnecting..." if is_en else "后端连接暂时中断，正在自动重连..."
 
+    # Pre-selected options & SSR bilingual modal labels (prevents mixed-language flash on load)
+    sel_th_auto = " selected" if theme_pref == "auto" else ""
+    sel_th_dark = " selected" if theme_pref == "dark" else ""
+    sel_th_light = " selected" if theme_pref == "light" else ""
+    sel_lg_sys = " selected" if lang_pref == "system" else ""
+    sel_lg_en = " selected" if lang_pref == "en" else ""
+    sel_lg_zh = " selected" if lang_pref == "zh-CN" else ""
+
+    imp_title = "Add / Import Account" if is_en else "账号导入与纳管"
+    imp_tab_oauth = "Google OAuth" if is_en else "Google 授权"
+    imp_tab_sync = "IDE Keychain" if is_en else "IDE 钥匙串"
+    imp_tab_json = "JSON Backup" if is_en else "JSON 备份"
+    imp_oauth_iso = "Isolated Browser OAuth (Recommended)" if is_en else "独立容器授权 (防串号推荐)"
+    imp_oauth_def = "Default Browser OAuth" if is_en else "默认浏览器授权"
+    imp_oauth_wait = "Waiting for OAuth callback..." if is_en else "等待授权回调..."
+    imp_oauth_copy = "Copy Link" if is_en else "复制链接"
+    imp_oauth_ph = "Paste callback URL or code" if is_en else "粘贴回调 URL 或 Code"
+    imp_oauth_submit = "Import Code" if is_en else "解析入库"
+    imp_sync_btn = "Sync Active Account from IDE Keychain" if is_en else "立即从 IDE 钥匙串吸纳当前账号"
+    imp_json_ph = "Paste JSON account array or backup object" if is_en else "粘贴 JSON 账号数组或备份对象"
+    imp_json_btn = "Parse & Merge Import" if is_en else "解析合并入库"
+
+    cfg_title = "Preferences" if is_en else "控制台设置"
+    cfg_sec_rot = "ROTATION & QUOTA" if is_en else "轮换与配额"
+    cfg_sec_beh = "AUTOMATION & DISPLAY" if is_en else "运行偏好"
+    cfg_sec_app = "APPEARANCE" if is_en else "外观与语言"
+    cfg_lbl_rot_mode = "Rotation Mode" if is_en else "自动轮换模式"
+    cfg_lbl_rot_strat = "Auto-Rotation Strategy" if is_en else "选号策略"
+    cfg_lbl_g_thr = "Gemini Threshold (%)" if is_en else "Gemini 切换阈值 (%)"
+    cfg_lbl_c_thr = "Claude Threshold (%)" if is_en else "Claude 切换阈值 (%)"
+    cfg_lbl_auto_ref = "Auto Refresh Policy" if is_en else "自动保鲜刷新"
+    cfg_lbl_warmup = "Auto Random Prewarm" if is_en else "自动随机预热"
+    cfg_lbl_w_model = "Warmup Target" if is_en else "预热目标"
+    cfg_lbl_w_stag = "Stagger Window (s)" if is_en else "错峰窗口 (秒)"
+    cfg_lbl_bg_use = "Background Quota Polling" if is_en else "后台自动查额度"
+    cfg_lbl_sort = "Default Sort" if is_en else "默认排序"
+    cfg_lbl_mask = "Mask Account Identifiers" if is_en else "默认打码脱敏"
+    cfg_lbl_hide_ex = "Hide Exhausted Accounts" if is_en else "隐藏枯竭账号"
+    cfg_lbl_fleet = "Multi-Device Sync (LAN/VLAN)" if is_en else "局域网多机防撞号"
+    cfg_lbl_theme = "Theme" if is_en else "外观主题"
+    cfg_lbl_lang = "Language" if is_en else "界面语言"
+    cfg_opt_sys = "Follow System" if is_en else "跟随系统"
+    cfg_opt_dark = "Dark" if is_en else "暗色"
+    cfg_opt_light = "Light" if is_en else "亮色"
+    cfg_btn_export = "Export Backup" if is_en else "导出备份"
+    cfg_btn_cancel = "Cancel" if is_en else "取消"
+    cfg_btn_save = "Save & Apply" if is_en else "保存应用"
+
+    help_title = "Keyboard Shortcuts" if is_en else "键盘快捷键"
+    conf_title = "Confirm Action" if is_en else "操作确认"
+    conf_ok = "Confirm" if is_en else "确定"
+
     return f"""<!DOCTYPE html>
-<html lang="{eff_lang}" data-theme="auto" data-theme-pref="auto">
+<html lang="{eff_lang}" data-lang-pref="{lang_pref}" data-theme="{theme_pref}" data-theme-pref="{theme_pref}" data-account-mask="{mask_pref}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -5457,10 +5561,10 @@ def render_dashboard_html(accept_language: str = "") -> str:
                     <tr>
                         <th class="th-check"><input type="checkbox" id="select-all-cb" onchange="toggleSelectAll(this)" aria-label="全选"></th>
                         <th class="th-num">#</th>
-                        <th class="th-tier sortable" data-sort="tier" onclick="cycleSort('tier')">类别 <span class="sort-ind"></span></th>
-                        <th class="th-email sortable" data-sort="email" onclick="cycleSort('email')">账号 <span class="sort-ind"></span></th>
-                        <th class="th-gemini sortable" data-sort="gemini_5h_desc" onclick="cycleSort('gemini')">Gemini <span class="sort-ind"></span></th>
-                        <th class="th-claude sortable" data-sort="claude_5h_desc" onclick="cycleSort('claude')">Claude <span class="sort-ind"></span></th>
+                        <th class="th-tier sortable" data-sort="tier">类别 <span class="sort-ind"></span></th>
+                        <th class="th-email sortable" data-sort="email">账号 <span class="sort-ind"></span></th>
+                        <th class="th-gemini sortable" data-sort="gemini_5h_desc">Gemini <span class="sort-ind"></span></th>
+                        <th class="th-claude sortable" data-sort="claude_5h_desc">Claude <span class="sort-ind"></span></th>
                         <th class="th-actions">操作</th>
                     </tr>
                 </thead>
@@ -5493,34 +5597,34 @@ def render_dashboard_html(accept_language: str = "") -> str:
     <div id="import-modal" class="modal-backdrop" hidden>
         <div class="modal-box modal-import">
             <div class="modal-header">
-                <span>账号导入与纳管</span>
+                <span id="import-modal-title">{imp_title}</span>
                 <button type="button" class="modal-close" onclick="closeImportModal()">✕</button>
             </div>
             <div class="modal-tabs">
-                <button type="button" class="modal-tab active" data-tab="oauth" onclick="switchImportTab('oauth')">Google 授权</button>
-                <button type="button" class="modal-tab" data-tab="sync" onclick="switchImportTab('sync')">IDE 钥匙串</button>
-                <button type="button" class="modal-tab" data-tab="json" onclick="switchImportTab('json')">JSON 备份</button>
+                <button type="button" class="modal-tab active" data-tab="oauth" onclick="switchImportTab('oauth')">{imp_tab_oauth}</button>
+                <button type="button" class="modal-tab" data-tab="sync" onclick="switchImportTab('sync')">{imp_tab_sync}</button>
+                <button type="button" class="modal-tab" data-tab="json" onclick="switchImportTab('json')">{imp_tab_json}</button>
             </div>
             <div class="modal-body">
                 <div id="import-pane-oauth" class="import-pane">
-                    <button type="button" id="btn-oauth-isolated" class="btn-primary-full" onclick="doStartGoogleOAuth(true, this)">独立容器授权 (防串号推荐)</button>
-                    <button type="button" id="btn-oauth-browser" class="btn-secondary-full" onclick="doStartGoogleOAuth(false, this)">默认浏览器授权</button>
+                    <button type="button" id="btn-oauth-isolated" class="btn-primary-full" onclick="doStartGoogleOAuth(true, this)">{imp_oauth_iso}</button>
+                    <button type="button" id="btn-oauth-browser" class="btn-secondary-full" onclick="doStartGoogleOAuth(false, this)">{imp_oauth_def}</button>
                     <div id="oauth-status-box" class="oauth-status" hidden>
-                        <span id="oauth-status-text">等待授权回调...</span>
-                        <button type="button" class="btn-hdr" onclick="copyCurrentOAuthUrl()">复制链接</button>
+                        <span id="oauth-status-text">{imp_oauth_wait}</span>
+                        <button type="button" id="btn-copy-oauth-url" class="btn-hdr" onclick="copyCurrentOAuthUrl()">{imp_oauth_copy}</button>
                     </div>
                     <div class="manual-code-row">
-                        <input type="text" id="oauth-manual-code" class="form-input" placeholder="粘贴回调 URL 或 Code">
-                        <button type="button" class="btn-hdr" onclick="doSubmitManualOAuthCode(this)">解析入库</button>
+                        <input type="text" id="oauth-manual-code" class="form-input" placeholder="{imp_oauth_ph}">
+                        <button type="button" id="btn-submit-oauth-code" class="btn-hdr" onclick="doSubmitManualOAuthCode(this)">{imp_oauth_submit}</button>
                     </div>
                 </div>
                 <div id="import-pane-sync" class="import-pane" hidden>
-                    <button type="button" id="btn-sync-active" class="btn-primary-full" onclick="doSyncActiveAccount(this)">立即从 IDE 钥匙串吸纳当前账号</button>
+                    <button type="button" id="btn-sync-active" class="btn-primary-full" onclick="doSyncActiveAccount(this)">{imp_sync_btn}</button>
                 </div>
                 <div id="import-pane-json" class="import-pane" hidden>
                     <input type="file" id="import-file-input" accept=".json" onchange="handleFileUpload(event)">
-                    <textarea id="import-text-input" class="form-textarea" rows="5" placeholder="粘贴 JSON 账号数组或备份对象"></textarea>
-                    <button type="button" class="btn-primary-full" onclick="doSubmitJsonImport(this)">解析合并入库</button>
+                    <textarea id="import-text-input" class="form-textarea" rows="5" placeholder="{imp_json_ph}"></textarea>
+                    <button type="button" id="btn-submit-json-import" class="btn-primary-full" onclick="doSubmitJsonImport(this)">{imp_json_btn}</button>
                 </div>
             </div>
         </div>
@@ -5530,17 +5634,17 @@ def render_dashboard_html(accept_language: str = "") -> str:
         <div class="modal-box modal-settings">
             <div class="modal-header">
                 <div class="modal-title-group">
-                    <span>控制台设置</span>
+                    <span id="settings-modal-title">{cfg_title}</span>
                     {version_marker_html}
                 </div>
                 <button type="button" class="modal-close" onclick="closeSettingsModal()">✕</button>
             </div>
             <div class="modal-body settings-body">
                 <div class="cfg-section">
-                    <div class="cfg-section-title" data-cfg-sec="rotation">轮换与配额</div>
+                    <div class="cfg-section-title" data-cfg-sec="rotation">{cfg_sec_rot}</div>
                     <div class="cfg-card">
                         <div class="cfg-row">
-                            <label for="cfg-rot-mode">自动轮换模式</label>
+                            <label for="cfg-rot-mode">{cfg_lbl_rot_mode}</label>
                             <select id="cfg-rot-mode" class="flt-select">
                                 <option value="gemini">全局轮转</option>
                                 <option value="ultra_only">仅 Ultra</option>
@@ -5551,7 +5655,7 @@ def render_dashboard_html(accept_language: str = "") -> str:
                             </select>
                         </div>
                         <div class="cfg-row">
-                            <label for="cfg-rot-strategy">选号策略</label>
+                            <label for="cfg-rot-strategy">{cfg_lbl_rot_strat}</label>
                             <select id="cfg-rot-strategy" class="flt-select">
                                 <option value="highest-quota">最高可用配额优先</option>
                                 <option value="round-robin">顺序轮询</option>
@@ -5560,15 +5664,15 @@ def render_dashboard_html(accept_language: str = "") -> str:
                             </select>
                         </div>
                         <div class="cfg-row">
-                            <label for="cfg-gemini-threshold">Gemini 切换阈值 (%)</label>
+                            <label for="cfg-gemini-threshold">{cfg_lbl_g_thr}</label>
                             <input type="number" id="cfg-gemini-threshold" class="form-input" min="0" max="50" step="1" value="0">
                         </div>
                         <div class="cfg-row">
-                            <label for="cfg-claude-threshold">Claude 切换阈值 (%)</label>
+                            <label for="cfg-claude-threshold">{cfg_lbl_c_thr}</label>
                             <input type="number" id="cfg-claude-threshold" class="form-input" min="0" max="50" step="1" value="0">
                         </div>
                         <div class="cfg-row">
-                            <label for="cfg-auto-refresh-sec">自动保鲜刷新</label>
+                            <label for="cfg-auto-refresh-sec">{cfg_lbl_auto_ref}</label>
                             <select id="cfg-auto-refresh-sec" class="flt-select">
                                 <option value="0">仅手动刷新</option>
                                 <option value="1800">每 30 分钟</option>
@@ -5580,21 +5684,21 @@ def render_dashboard_html(accept_language: str = "") -> str:
                     </div>
                 </div>
                 <div class="cfg-section">
-                    <div class="cfg-section-title" data-cfg-sec="behavior">运行偏好</div>
+                    <div class="cfg-section-title" data-cfg-sec="behavior">{cfg_sec_beh}</div>
                     <div class="cfg-card">
                         <div class="cfg-row">
-                            <label for="cfg-hourly-warmup">自动随机预热</label>
+                            <label for="cfg-hourly-warmup">{cfg_lbl_warmup}</label>
                             <input type="checkbox" id="cfg-hourly-warmup" checked>
                         </div>
                         <div class="cfg-row">
-                            <label for="cfg-warmup-model">预热目标</label>
+                            <label for="cfg-warmup-model">{cfg_lbl_w_model}</label>
                             <select id="cfg-warmup-model" class="flt-select">
                                 <option value="dual">Gemini + Claude</option>
                                 <option value="gemini_only">仅 Gemini</option>
                             </select>
                         </div>
                         <div class="cfg-row">
-                            <label for="cfg-warmup-stagger">错峰窗口 (秒)</label>
+                            <label for="cfg-warmup-stagger">{cfg_lbl_w_stag}</label>
                             <select id="cfg-warmup-stagger" class="flt-select">
                                 <option value="60">60 秒</option>
                                 <option value="120">120 秒</option>
@@ -5602,11 +5706,11 @@ def render_dashboard_html(accept_language: str = "") -> str:
                             </select>
                         </div>
                         <div class="cfg-row">
-                            <label for="cfg-background-usage">后台自动查额度</label>
+                            <label for="cfg-background-usage">{cfg_lbl_bg_use}</label>
                             <input type="checkbox" id="cfg-background-usage">
                         </div>
                         <div class="cfg-row">
-                            <label for="cfg-default-sort">默认排序</label>
+                            <label for="cfg-default-sort">{cfg_lbl_sort}</label>
                             <select id="cfg-default-sort" class="flt-select">
                                 <option value="default">默认导入顺序</option>
                                 <option value="gemini_5h_desc">Gemini 5H 降序</option>
@@ -5615,48 +5719,49 @@ def render_dashboard_html(accept_language: str = "") -> str:
                             </select>
                         </div>
                         <div class="cfg-row">
-                            <label for="cfg-mask-default">默认打码脱敏</label>
+                            <label for="cfg-mask-default">{cfg_lbl_mask}</label>
                             <input type="checkbox" id="cfg-mask-default">
                         </div>
                         <div class="cfg-row">
-                            <label for="cfg-hide-exhausted">隐藏枯竭账号</label>
+                            <label for="cfg-hide-exhausted">{cfg_lbl_hide_ex}</label>
                             <input type="checkbox" id="cfg-hide-exhausted">
                         </div>
                         <div class="cfg-row">
-                            <label for="cfg-fleet-sync">局域网多机防撞号</label>
+                            <label for="cfg-fleet-sync">{cfg_lbl_fleet}</label>
                             <div class="cfg-fleet-ctrl">
-                                <button type="button" id="cfg-fleet-slot-btn" class="cfg-slot-pill" data-slot="auto" onclick="cycleFleetSlot()" title="点击切换本机编号 (Auto / #1 / #2 / #3 / #4)" hidden>Auto</button>
+                                <button type="button" id="cfg-fleet-slot-btn" class="cfg-slot-pill" data-slot="auto" onclick="cycleFleetSlot()" title="Device Slot (Auto / #1 / #2 / #3 / #4)" hidden>Auto</button>
                                 <input type="checkbox" id="cfg-fleet-sync" onchange="updateFleetSlotVisibility()">
                             </div>
                         </div>
                     </div>
                 </div>
                 <div class="cfg-section">
-                    <div class="cfg-section-title" data-cfg-sec="appearance">外观与语言</div>
+                    <div class="cfg-section-title" data-cfg-sec="appearance">{cfg_sec_app}</div>
                     <div class="cfg-card">
                         <div class="cfg-row">
-                            <label for="cfg-theme">外观主题</label>
+                            <label for="cfg-theme">{cfg_lbl_theme}</label>
                             <select id="cfg-theme" class="flt-select">
-                                <option value="auto">跟随系统</option>
-                                <option value="dark">暗色</option>
-                                <option value="light">亮色</option>
+                                <option value="auto"{sel_th_auto}>{cfg_opt_sys}</option>
+                                <option value="dark"{sel_th_dark}>{cfg_opt_dark}</option>
+                                <option value="light"{sel_th_light}>{cfg_opt_light}</option>
                             </select>
                         </div>
                         <div class="cfg-row">
-                            <label for="cfg-language">界面语言</label>
+                            <label for="cfg-language">{cfg_lbl_lang}</label>
                             <select id="cfg-language" class="flt-select">
-                                <option value="zh-CN">简体中文</option>
-                                <option value="en">English</option>
+                                <option value="system"{sel_lg_sys}>{cfg_opt_sys}</option>
+                                <option value="en"{sel_lg_en}>English</option>
+                                <option value="zh-CN"{sel_lg_zh}>简体中文</option>
                             </select>
                         </div>
                     </div>
                 </div>
             </div>
             <div class="modal-footer">
-                <button type="button" class="btn-hdr" onclick="doExportAccounts()">导出备份</button>
+                <button type="button" id="btn-export-accounts" class="btn-hdr" onclick="doExportAccounts()">{cfg_btn_export}</button>
                 <div class="modal-footer-right">
-                    <button type="button" class="btn-hdr" onclick="closeSettingsModal()">取消</button>
-                    <button type="button" class="btn-hdr btn-hdr-primary" onclick="saveSettings()">保存应用</button>
+                    <button type="button" id="btn-settings-cancel" class="btn-hdr" onclick="closeSettingsModal()">{cfg_btn_cancel}</button>
+                    <button type="button" id="btn-settings-save" class="btn-hdr btn-hdr-primary" onclick="saveSettings()">{cfg_btn_save}</button>
                 </div>
             </div>
         </div>
@@ -5665,10 +5770,10 @@ def render_dashboard_html(accept_language: str = "") -> str:
     <div id="help-modal" class="modal-backdrop" hidden>
         <div class="modal-box modal-help">
             <div class="modal-header">
-                <span>键盘快捷键</span>
+                <span id="help-modal-title">{help_title}</span>
                 <button type="button" class="modal-close" onclick="closeHelpModal()">✕</button>
             </div>
-            <div class="modal-body help-grid">
+            <div id="help-modal-grid" class="modal-body help-grid">
                 <div><kbd>J</kbd> / <kbd>↓</kbd> 下一行</div>
                 <div><kbd>K</kbd> / <kbd>↑</kbd> 上一行</div>
                 <div><kbd>Enter</kbd> 切换选中账号</div>
@@ -5685,13 +5790,13 @@ def render_dashboard_html(accept_language: str = "") -> str:
     <div id="confirm-modal" class="modal-backdrop" hidden>
         <div class="modal-box modal-confirm">
             <div class="modal-header">
-                <span id="confirm-modal-title">操作确认</span>
+                <span id="confirm-modal-title">{conf_title}</span>
                 <button type="button" class="modal-close" onclick="resolveConfirmModal(false)">✕</button>
             </div>
             <div id="confirm-modal-body" class="modal-body"></div>
             <div class="modal-footer">
-                <button type="button" class="btn-hdr" onclick="resolveConfirmModal(false)">取消</button>
-                <button type="button" id="confirm-modal-ok" class="btn-hdr btn-hdr-primary" onclick="resolveConfirmModal(true)">确定</button>
+                <button type="button" id="confirm-modal-cancel" class="btn-hdr" onclick="resolveConfirmModal(false)">{cfg_btn_cancel}</button>
+                <button type="button" id="confirm-modal-ok" class="btn-hdr btn-hdr-primary" onclick="resolveConfirmModal(true)">{conf_ok}</button>
             </div>
         </div>
     </div>
@@ -5911,10 +6016,7 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(APP_ICON_512_BYTES)
             return
         elif parsed.path == "/" or parsed.path == "/index.html":
-            try:
-                ENGINE.auto_ingest_system_account()
-            except Exception:
-                pass
+            _trigger_async_auto_ingest_throttled(15.0)
             html = render_dashboard_html(accept_language=accept_lang)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -5929,10 +6031,7 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         elif parsed.path == "/api/table":
-            try:
-                ENGINE.auto_ingest_system_account()
-            except Exception:
-                pass
+            _trigger_async_auto_ingest_throttled(15.0)
             html = render_table_rows(include_oob=True, lang=resolve_ssr_language(accept_lang))
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -6233,9 +6332,13 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             try:
                 prev_warmup = bool(get_hub_settings().get("hourly_warmup", True))
                 data = json.loads(post_data)
+                if not isinstance(data, dict):
+                    raise ValueError("Settings payload must be a JSON object")
                 updated = save_hub_settings(data)
                 if "mode" in data:
-                    set_auto_rotation_config(mode=data["mode"])
+                    rot_cfg = set_auto_rotation_config(mode=data["mode"])
+                else:
+                    rot_cfg = get_auto_rotation_config()
                 if "fleet_sync_enabled" in data or "fleet_node_slot" in data:
                     sync_fleet_runtime_from_settings(updated)
                 if not prev_warmup and bool(updated.get("hourly_warmup", True)):
@@ -6244,15 +6347,19 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                         kwargs={"force": False},
                         daemon=True,
                     ).start()
-                resp_bytes = json.dumps(updated).encode("utf-8")
+                resp_obj = dict(updated)
+                resp_obj["rotation_mode"] = rot_cfg.get("mode", "gemini")
+                resp_bytes = json.dumps(resp_obj, ensure_ascii=False).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
+                self._send_no_cache_headers()
                 self.end_headers()
                 self.wfile.write(resp_bytes)
                 return
             except Exception as e:
                 self.send_response(400)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
+                self._send_no_cache_headers()
                 self.end_headers()
                 self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
                 return

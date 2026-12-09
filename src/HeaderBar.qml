@@ -298,8 +298,17 @@ Rectangle {
                                   ((theme && theme.controlBorder) ? theme.controlBorder : "#38E6F0EA")))
             border.width: 1
 
-            Keys.onReturnPressed: if (backend) backend.masked = !backend.masked
-            Keys.onSpacePressed: if (backend) backend.masked = !backend.masked
+            function toggleMaskAndPersist() {
+                if (!backend) return;
+                var nextMask = !backend.masked;
+                backend.setMasked(nextMask);
+                if (typeof backend.persistPreferencePatch === "function") {
+                    backend.persistPreferencePatch({ "account_mask": nextMask });
+                }
+            }
+
+            Keys.onReturnPressed: maskCapsule.toggleMaskAndPersist()
+            Keys.onSpacePressed: maskCapsule.toggleMaskAndPersist()
 
             AppIcon {
                 id: maskIcon
@@ -320,9 +329,7 @@ Rectangle {
                 ToolTip.text: (backend && backend.masked) ?
                               (qsTr("Unmask") + "\t[M]") :
                               (qsTr("Mask emails") + "\t[M]")
-                onClicked: {
-                    if (backend) backend.masked = !backend.masked;
-                }
+                onClicked: maskCapsule.toggleMaskAndPersist()
             }
         }
 
@@ -356,6 +363,9 @@ Rectangle {
                     next = (sysEffective === "dark") ? "system" : "dark";
                 }
                 backend.setThemeMode(next);
+                if (typeof backend.persistPreferencePatch === "function") {
+                    backend.persistPreferencePatch({ "theme_mode": next });
+                }
             }
 
             color: themeMouse.containsMouse ?

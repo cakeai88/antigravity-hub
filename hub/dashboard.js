@@ -5,6 +5,7 @@
     const PAGE_SIZE = 20;
     const VALID_THEMES = ['auto', 'dark', 'light'];
     const VALID_LANGS = ['zh-CN', 'en'];
+    const VALID_LANG_PREFS = ['system', 'zh-CN', 'en'];
     const ROTATION_MODES = ['gemini', 'ultra_only', 'pro_only', 'opus_55', 'free_only', 'off'];
 
     const I18N = {
@@ -229,6 +230,8 @@
     const state = {
         theme: 'auto',
         lang: 'zh-CN',
+        langPref: 'system',
+        ssrLang: 'en',
         isMasked: false,
         refreshSec: 5,
         hideExhausted: false,
@@ -307,6 +310,51 @@
     /* ------------------------------------------------------------
      * 1. URL Query Overrides, Theme Bridge & Bilingual i18n
      * ------------------------------------------------------------ */
+    function normalizeThemePref(rawVal) {
+        const v = String(rawVal || 'auto').trim().toLowerCase();
+        if (v === 'dark' || v === 'light') return v;
+        return 'auto';
+    }
+
+    function normalizeLangPref(rawVal) {
+        const s = String(rawVal || 'system').trim();
+        if (VALID_LANG_PREFS.includes(s)) return s;
+        const low = s.toLowerCase();
+        if (low.startsWith('zh')) return 'zh-CN';
+        if (low.startsWith('en')) return 'en';
+        return 'system';
+    }
+
+    function detectSystemLang() {
+        try {
+            const navLang = (navigator.language || (navigator.languages && navigator.languages[0]) || '').toLowerCase();
+            if (navLang.startsWith('zh')) return 'zh-CN';
+            if (navLang.startsWith('en')) return 'en';
+        } catch (e) {}
+        return state.ssrLang || 'en';
+    }
+
+    function resolveEffectiveLang(pref) {
+        const norm = normalizeLangPref(pref);
+        if (norm === 'zh-CN' || norm === 'en') return norm;
+        const docPref = (document.documentElement.getAttribute('data-lang-pref') || '').trim();
+        if (docPref === 'system' && VALID_LANGS.includes(state.ssrLang)) {
+            return state.ssrLang;
+        }
+        return detectSystemLang();
+    }
+
+    function persistPreferencePatch(patch) {
+        if (!patch || typeof patch !== 'object') return;
+        try {
+            fetch('/api/settings', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(patch)
+            }).catch(() => {});
+        } catch (e) {}
+    }
+
     function initFromQueryAndStorage() {
         const params = new URLSearchParams(window.location.search || '');
         const qTheme = params.get('theme');
@@ -314,25 +362,42 @@
         const qLang = params.get('lang');
         const qRefresh = params.get('refresh');
 
+        const docThemeAttr = document.documentElement.getAttribute('data-theme-pref');
         const savedTheme = lsGet('hub_theme', 'auto');
-        state.theme = VALID_THEMES.includes(qTheme) ? qTheme : (VALID_THEMES.includes(savedTheme) ? savedTheme : 'auto');
+        if (qTheme !== null) {
+            state.theme = normalizeThemePref(qTheme);
+        } else if (docThemeAttr !== null && docThemeAttr !== '') {
+            state.theme = normalizeThemePref(docThemeAttr);
+        } else {
+            state.theme = normalizeThemePref(savedTheme);
+        }
 
+        const docMaskAttr = document.documentElement.getAttribute('data-account-mask');
         if (qMasked === '1' || qMasked === 'true') {
             state.isMasked = true;
         } else if (qMasked === '0' || qMasked === 'false') {
             state.isMasked = false;
+        } else if (docMaskAttr === '1' || docMaskAttr === '0') {
+            state.isMasked = (docMaskAttr === '1');
         } else {
             state.isMasked = lsGet('hub_account_mask', '0') === '1';
         }
 
-        const savedLang = lsGet('hub_lang', '');
         const docLangRaw = (document.documentElement.getAttribute('lang') || '').trim();
-        const docLang = docLangRaw.toLowerCase().startsWith('zh')
-            ? 'zh-CN'
-            : (docLangRaw.toLowerCase().startsWith('en') ? 'en' : 'en');
-        state.lang = VALID_LANGS.includes(qLang)
-            ? qLang
-            : (VALID_LANGS.includes(savedLang) ? savedLang : docLang);
+        state.ssrLang = docLangRaw.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
+        const docLangPrefRaw = document.documentElement.getAttribute('data-lang-pref');
+        const savedLangPref = lsGet('hub_lang_pref', '') || lsGet('hub_lang', '');
+        if (qLang !== null && qLang.trim() !== '') {
+            state.langPref = normalizeLangPref(qLang);
+        } else if (docLangPrefRaw !== null && docLangPrefRaw.trim() !== '') {
+            // Authoritative server truth from hub_settings.json always wins over stale localStorage
+            state.langPref = normalizeLangPref(docLangPrefRaw);
+        } else if (savedLangPref) {
+            state.langPref = normalizeLangPref(savedLangPref);
+        } else {
+            state.langPref = state.ssrLang;
+        }
+        state.lang = resolveEffectiveLang(state.langPref);
 
         const savedRefresh = lsGet('hub_refresh_sec', '5');
         const parsedRefresh = parseInt(qRefresh !== null ? qRefresh : savedRefresh, 10);
@@ -354,7 +419,7 @@
     }
 
     function applyTheme(pref) {
-        const normalized = (pref === 'dark' || pref === 'light') ? pref : 'auto';
+        const normalized = normalizeThemePref(pref);
         state.theme = VALID_THEMES.includes(normalized) ? normalized : 'auto';
         lsSet('hub_theme', state.theme);
         const effective = resolveEffectiveTheme(state.theme);
@@ -391,15 +456,30 @@
             next = (sysEffective === 'dark') ? 'auto' : 'dark';
         }
         applyTheme(next);
+        persistPreferencePatch({ theme_mode: next === 'auto' ? 'system' : next });
     }
 
     function localizeDynamicDom() {
+        const isEn = (state.lang === 'en');
+        const setText = (sel, txt) => {
+            const el = typeof sel === 'string' ? document.querySelector(sel) : sel;
+            if (el) el.textContent = txt;
+        };
+        const setOpts = (selId, map) => {
+            const sel = document.getElementById(selId);
+            if (!sel) return;
+            Array.from(sel.options).forEach(opt => {
+                if (map[opt.value] !== undefined) opt.textContent = map[opt.value];
+            });
+        };
+
         const rotSel = document.getElementById('btn-rotation-toggle');
         if (rotSel) {
             const map = { gemini: 'rotGemini', ultra_only: 'rotUltra', pro_only: 'rotPro', opus_55: 'rotOpus', free_only: 'rotFree', off: 'rotOff' };
             Array.from(rotSel.options).forEach(opt => {
                 if (map[opt.value]) opt.textContent = t(map[opt.value]);
             });
+            rotSel.title = isEn ? 'Select auto-rotation mode' : '选择自动轮转模式';
         }
 
         const setThLabel = (sel, text) => {
@@ -421,7 +501,9 @@
             const inUse = row.querySelector('.btn-in-use');
             if (inUse) inUse.textContent = t('inUse');
             const sw = row.querySelector('.btn-switch');
-            if (sw && !sw.classList.contains('is-disabled')) sw.textContent = t('switchBtn');
+            if (sw) {
+                sw.textContent = sw.classList.contains('is-disabled') ? (isEn ? 'No Token' : '无Token') : t('switchBtn');
+            }
             const ul = row.querySelector('.btn-region-unlock');
             if (ul) ul.textContent = t('unlockBtn');
             const ub = row.querySelector('.btn-unblock');
@@ -430,31 +512,170 @@
             if (nc) nc.textContent = t('noClaude');
         });
 
-        const cfgThemeSel = document.getElementById('cfg-theme');
-        if (cfgThemeSel) {
-            const themeLabels = state.lang === 'en'
-                ? { auto: 'Follow System', dark: 'Dark', light: 'Light' }
-                : { auto: '跟随系统', dark: '暗色', light: '亮色' };
-            Array.from(cfgThemeSel.options).forEach(opt => {
-                if (themeLabels[opt.value]) opt.textContent = themeLabels[opt.value];
-            });
+        // Batch action bar
+        const batchBar = document.getElementById('batch-action-bar');
+        if (batchBar) {
+            const cntSpan = batchBar.querySelector('span');
+            const cntEl = document.getElementById('batch-selected-count');
+            const cntVal = cntEl ? cntEl.textContent : '0';
+            if (cntSpan) {
+                cntSpan.innerHTML = isEn
+                    ? ('Selected <b id="batch-selected-count">' + cntVal + '</b>')
+                    : ('已选 <b id="batch-selected-count">' + cntVal + '</b> 项');
+            }
+            const bBtns = batchBar.querySelectorAll('.batch-actions .btn-batch');
+            if (bBtns[0]) bBtns[0].textContent = t('batchRefresh');
+            if (bBtns[1]) bBtns[1].textContent = t('batchExport');
+            if (bBtns[2]) bBtns[2].textContent = t('batchDelete');
+            if (bBtns[3]) bBtns[3].textContent = t('batchCancel');
         }
+
+        // Pagination tag
+        const pageTag = document.querySelector('#pagination-bar .page-size-tag');
+        if (pageTag) pageTag.textContent = isEn ? '20 / page' : '20 / 页';
+
+        // Settings modal title, sections, labels, selects & buttons
+        setText('#settings-modal-title', isEn ? 'Preferences' : '控制台设置');
         document.querySelectorAll('.cfg-section-title[data-cfg-sec]').forEach(el => {
             const k = el.getAttribute('data-cfg-sec');
-            const secLabels = state.lang === 'en'
+            const secLabels = isEn
                 ? { rotation: 'ROTATION & QUOTA', behavior: 'AUTOMATION & DISPLAY', appearance: 'APPEARANCE' }
                 : { rotation: '轮换与配额', behavior: '运行偏好', appearance: '外观与语言' };
             if (secLabels[k]) el.textContent = secLabels[k];
         });
+        const labelMap = isEn ? {
+            'cfg-rot-mode': 'Rotation Mode',
+            'cfg-rot-strategy': 'Auto-Rotation Strategy',
+            'cfg-gemini-threshold': 'Gemini Threshold (%)',
+            'cfg-claude-threshold': 'Claude Threshold (%)',
+            'cfg-auto-refresh-sec': 'Auto Refresh Policy',
+            'cfg-hourly-warmup': 'Auto Random Prewarm',
+            'cfg-warmup-model': 'Warmup Target',
+            'cfg-warmup-stagger': 'Stagger Window (s)',
+            'cfg-background-usage': 'Background Quota Polling',
+            'cfg-default-sort': 'Default Sort',
+            'cfg-mask-default': 'Mask Account Identifiers',
+            'cfg-hide-exhausted': 'Hide Exhausted Accounts',
+            'cfg-fleet-sync': 'Multi-Device Sync (LAN/VLAN)',
+            'cfg-theme': 'Theme',
+            'cfg-language': 'Language'
+        } : {
+            'cfg-rot-mode': '自动轮换模式',
+            'cfg-rot-strategy': '选号策略',
+            'cfg-gemini-threshold': 'Gemini 切换阈值 (%)',
+            'cfg-claude-threshold': 'Claude 切换阈值 (%)',
+            'cfg-auto-refresh-sec': '自动保鲜刷新',
+            'cfg-hourly-warmup': '自动随机预热',
+            'cfg-warmup-model': '预热目标',
+            'cfg-warmup-stagger': '错峰窗口 (秒)',
+            'cfg-background-usage': '后台自动查额度',
+            'cfg-default-sort': '默认排序',
+            'cfg-mask-default': '默认打码脱敏',
+            'cfg-hide-exhausted': '隐藏枯竭账号',
+            'cfg-fleet-sync': '局域网多机防撞号',
+            'cfg-theme': '外观主题',
+            'cfg-language': '界面语言'
+        };
+        Object.keys(labelMap).forEach(forId => {
+            const lbl = document.querySelector('#settings-modal label[for="' + forId + '"]');
+            if (lbl) lbl.textContent = labelMap[forId];
+        });
+
+        setOpts('cfg-rot-mode', isEn
+            ? { gemini: 'All · Gemini', ultra_only: 'Ultra Only', pro_only: 'PRO Only', opus_55: 'Claude Only', free_only: 'FREE Only', off: 'Rotation Off' }
+            : { gemini: '全局轮转', ultra_only: '仅 Ultra', pro_only: 'PRO 轮转', opus_55: 'Claude 轮转', free_only: 'FREE 轮转', off: '关闭轮转' });
+        setOpts('cfg-rot-strategy', isEn
+            ? { 'highest-quota': 'Highest Quota First', 'round-robin': 'Round-Robin', 'least-used': 'Least-Used', sticky: 'Sticky Current' }
+            : { 'highest-quota': '最高可用配额优先', 'round-robin': '顺序轮询', 'least-used': '最少使用优先', sticky: '粘性保持当前' });
+        setOpts('cfg-auto-refresh-sec', isEn
+            ? { '0': 'Manual only', '1800': 'Every 30 min', '3600': 'Every 1 hour', '7200': 'Every 2 hours (Recommended)', '14400': 'Every 4 hours' }
+            : { '0': '仅手动刷新', '1800': '每 30 分钟', '3600': '每 1 小时', '7200': '每 2 小时 (推荐)', '14400': '每 4 小时' });
+        setOpts('cfg-warmup-model', isEn
+            ? { dual: 'Gemini + Claude', gemini_only: 'Gemini Only' }
+            : { dual: 'Gemini + Claude', gemini_only: '仅 Gemini' });
+        setOpts('cfg-warmup-stagger', isEn
+            ? { '60': '60s', '120': '120s', '180': '180s' }
+            : { '60': '60 秒', '120': '120 秒', '180': '180 秒' });
+        setOpts('cfg-default-sort', isEn
+            ? { default: 'Default Import Order', gemini_5h_desc: 'Gemini 5H Descending', gemini_w_desc: 'Gemini W Descending', claude_5h_desc: 'Claude 5H Descending' }
+            : { default: '默认导入顺序', gemini_5h_desc: 'Gemini 5H 降序', gemini_w_desc: 'Gemini W 降序', claude_5h_desc: 'Claude 5H 降序' });
+        setOpts('cfg-theme', isEn
+            ? { auto: 'Follow System', dark: 'Dark', light: 'Light' }
+            : { auto: '跟随系统', dark: '暗色', light: '亮色' });
+        setOpts('cfg-language', isEn
+            ? { system: 'Follow System', en: 'English', 'zh-CN': '简体中文' }
+            : { system: '跟随系统', en: 'English', 'zh-CN': '简体中文' });
+
+        const fleetSlotBtn = document.getElementById('cfg-fleet-slot-btn');
+        if (fleetSlotBtn) {
+            const slotVal = String(fleetSlotBtn.getAttribute('data-slot') || 'auto').toLowerCase();
+            fleetSlotBtn.textContent = (slotVal === 'auto') ? (isEn ? 'Auto' : '自动') : ('#' + slotVal);
+            fleetSlotBtn.title = isEn ? 'Device Slot (Auto / #1 / #2 / #3 / #4)' : '点击切换本机编号 (Auto / #1 / #2 / #3 / #4)';
+        }
+
+        setText('#btn-export-accounts', isEn ? 'Export Backup' : '导出备份');
+        setText('#btn-settings-cancel', isEn ? 'Cancel' : '取消');
+        setText('#btn-settings-save', isEn ? 'Save & Apply' : '保存应用');
+
+        // Import modal
+        setText('#import-modal-title', isEn ? 'Add / Import Account' : '账号导入与纳管');
+        const impTabs = document.querySelectorAll('#import-modal .modal-tab');
+        impTabs.forEach(tab => {
+            const dt = tab.getAttribute('data-tab');
+            if (dt === 'oauth') tab.textContent = isEn ? 'Google OAuth' : 'Google 授权';
+            else if (dt === 'sync') tab.textContent = isEn ? 'IDE Keychain' : 'IDE 钥匙串';
+            else if (dt === 'json') tab.textContent = isEn ? 'JSON Backup' : 'JSON 备份';
+        });
+        setText('#btn-oauth-isolated', isEn ? 'Isolated Browser OAuth (Recommended)' : '独立容器授权 (防串号推荐)');
+        setText('#btn-oauth-browser', isEn ? 'Default Browser OAuth' : '默认浏览器授权');
+        setText('#btn-copy-oauth-url', isEn ? 'Copy Link' : '复制链接');
+        const manualCodeIn = document.getElementById('oauth-manual-code');
+        if (manualCodeIn) manualCodeIn.placeholder = isEn ? 'Paste callback URL or code' : '粘贴回调 URL 或 Code';
+        setText('#btn-submit-oauth-code', isEn ? 'Import Code' : '解析入库');
+        setText('#btn-sync-active', isEn ? 'Sync Active Account from IDE Keychain' : '立即从 IDE 钥匙串吸纳当前账号');
+        const jsonArea = document.getElementById('import-text-input');
+        if (jsonArea) jsonArea.placeholder = isEn ? 'Paste JSON account array or backup object' : '粘贴 JSON 账号数组或备份对象';
+        setText('#btn-submit-json-import', isEn ? 'Parse & Merge Import' : '解析合并入库');
+
+        // Help modal
+        setText('#help-modal-title', isEn ? 'Keyboard Shortcuts' : '键盘快捷键');
+        const helpGrid = document.getElementById('help-modal-grid');
+        if (helpGrid) {
+            helpGrid.innerHTML = isEn ? (
+                '<div><kbd>J</kbd> / <kbd>↓</kbd> Next row</div>' +
+                '<div><kbd>K</kbd> / <kbd>↑</kbd> Previous row</div>' +
+                '<div><kbd>Enter</kbd> Switch selected account</div>' +
+                '<div><kbd>/</kbd> / <kbd>Ctrl+F</kbd> Search accounts</div>' +
+                '<div><kbd>R</kbd> / <kbd>Ctrl+R</kbd> Refresh quotas</div>' +
+                '<div><kbd>M</kbd> Toggle privacy mask</div>' +
+                '<div><kbd>S</kbd> / <kbd>Ctrl+,</kbd> Open settings</div>' +
+                '<div><kbd>?</kbd> / <kbd>F1</kbd> Show shortcuts</div>' +
+                '<div><kbd>Esc</kbd> Close modal or clear focus</div>'
+            ) : (
+                '<div><kbd>J</kbd> / <kbd>↓</kbd> 下一行</div>' +
+                '<div><kbd>K</kbd> / <kbd>↑</kbd> 上一行</div>' +
+                '<div><kbd>Enter</kbd> 切换选中账号</div>' +
+                '<div><kbd>/</kbd> / <kbd>Ctrl+F</kbd> 搜索账号</div>' +
+                '<div><kbd>R</kbd> / <kbd>Ctrl+R</kbd> 刷新配额</div>' +
+                '<div><kbd>M</kbd> 切换隐私打码</div>' +
+                '<div><kbd>S</kbd> / <kbd>Ctrl+,</kbd> 打开设置</div>' +
+                '<div><kbd>?</kbd> / <kbd>F1</kbd> 显示帮助</div>' +
+                '<div><kbd>Esc</kbd> 关闭弹窗或清空选择</div>'
+            );
+        }
+
+        // Confirm modal
+        setText('#confirm-modal-cancel', t('confirmCancel'));
+        setText('#confirm-modal-ok', t('confirmOk'));
 
         const sc = document.getElementById('footer-shortcuts');
         if (sc) {
-            sc.innerHTML = state.lang === 'en'
+            sc.innerHTML = isEn
                 ? '<kbd>J/K</kbd> Select <kbd>Enter</kbd> Switch <kbd>/</kbd> Search <kbd>?</kbd> Help'
                 : '<kbd>J/K</kbd> 选择 <kbd>Enter</kbd> 切换 <kbd>/</kbd> 搜索 <kbd>?</kbd> 帮助';
         }
         const fSum = document.getElementById('footer-tier-summary');
-        if (fSum && state.lang === 'en' && fSum.textContent.startsWith('共 ')) {
+        if (fSum && isEn && fSum.textContent.startsWith('共 ')) {
             fSum.textContent = fSum.textContent.replace(/^共\s+/, '');
         }
         const obRow = document.getElementById('onboarding-empty-row');
@@ -478,24 +699,32 @@
     }
 
     function applyLanguage(lang, persist) {
-        const docLangRaw = (document.documentElement.getAttribute('lang') || '').trim();
-        const fallbackLang = docLangRaw.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
-        state.lang = VALID_LANGS.includes(lang) ? lang : fallbackLang;
+        const pref = normalizeLangPref(lang);
+        state.langPref = pref;
+        state.lang = resolveEffectiveLang(pref);
         if (persist !== false) {
+            lsSet('hub_lang_pref', state.langPref);
             lsSet('hub_lang', state.lang);
         }
         document.documentElement.setAttribute('lang', state.lang);
+        document.documentElement.setAttribute('data-lang-pref', state.langPref);
 
         const addBtn = document.getElementById('btn-add-account');
         if (addBtn) {
             const sp = addBtn.querySelector('.btn-lbl');
             if (sp) sp.textContent = t('add');
             else if (addBtn.childNodes.length === 1 && addBtn.childNodes[0].nodeType === 3) addBtn.textContent = t('add');
+            addBtn.title = state.lang === 'en' ? 'Add or import accounts' : '添加或导入账号';
         }
         const refBtn = document.getElementById('btn-refresh-all');
         if (refBtn && !state.isRefreshing) {
             refBtn.title = state.lang === 'en' ? 'Refresh all pool quotas (R)' : '手动刷新全池配额 (快捷键: R)';
             refBtn.setAttribute('aria-label', t('refresh'));
+        }
+        const themeBtn = document.getElementById('btn-theme-toggle');
+        if (themeBtn) {
+            const titleKey = state.theme === 'dark' ? 'themeDark' : (state.theme === 'light' ? 'themeLight' : 'themeAuto');
+            themeBtn.title = t(titleKey);
         }
         const setBtn = document.getElementById('btn-settings');
         if (setBtn) {
@@ -535,7 +764,7 @@
         }
 
         const cfgLang = document.getElementById('cfg-language') || document.getElementById('cfg-lang');
-        if (cfgLang) cfgLang.value = state.lang;
+        if (cfgLang) cfgLang.value = state.langPref;
 
         localizeDynamicDom();
         applyMask();
@@ -794,6 +1023,7 @@
         state.isMasked = !state.isMasked;
         lsSet('hub_account_mask', state.isMasked ? '1' : '0');
         applyMask();
+        persistPreferencePatch({ account_mask: state.isMasked });
         showToast(state.isMasked ? t('maskOnToast') : t('maskOffToast'), 'info');
     }
 
@@ -2177,7 +2407,7 @@
 
                 if (state.currentSortMode !== 'default') {
                     state.currentSortMode = 'default';
-                    if (typeof updateSortBadges === 'function') updateSortBadges();
+                    updateSortHeaders();
                 }
 
                 cancelActivePointerDrag();
@@ -2376,9 +2606,9 @@
         const cfgTheme = document.getElementById('cfg-theme');
         if (cfgTheme) cfgTheme.value = state.theme;
         const cfgLang = document.getElementById('cfg-language') || document.getElementById('cfg-lang');
-        if (cfgLang) cfgLang.value = state.lang;
+        if (cfgLang) cfgLang.value = state.langPref;
 
-        fetch('/api/settings').then(r => r.ok ? r.json() : null).then(cfg => {
+        fetch('/api/settings', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(cfg => {
             if (!cfg) return;
             if (cfgRot && cfg.rotation_mode) cfgRot.value = cfg.rotation_mode;
             const cfgStrat = document.getElementById('cfg-rot-strategy');
@@ -2417,13 +2647,17 @@
             if (bgUsage) bgUsage.checked = Boolean(cfg.background_usage_polling);
             const autoRefSel = document.getElementById('cfg-auto-refresh-sec');
             if (autoRefSel && cfg.quota_stale_refresh_sec !== undefined) autoRefSel.value = String(cfg.quota_stale_refresh_sec);
+            if (cfgMask && cfg.account_mask !== undefined) cfgMask.checked = Boolean(cfg.account_mask);
+            if (cfgHide && cfg.hide_exhausted !== undefined) cfgHide.checked = Boolean(cfg.hide_exhausted);
+            if (cfgTheme && cfg.theme_mode !== undefined) cfgTheme.value = normalizeThemePref(cfg.theme_mode);
+            if (cfgLang && cfg.language !== undefined) cfgLang.value = normalizeLangPref(cfg.language);
             const fleetCb = document.getElementById('cfg-fleet-sync');
             if (fleetCb) fleetCb.checked = Boolean(cfg.fleet_sync_enabled);
             const fleetSlotBtn = document.getElementById('cfg-fleet-slot-btn');
             if (fleetSlotBtn) {
                 const slotVal = String(cfg.fleet_node_slot || 'auto').toLowerCase();
                 fleetSlotBtn.setAttribute('data-slot', slotVal);
-                fleetSlotBtn.textContent = (slotVal === 'auto') ? 'Auto' : ('#' + slotVal);
+                fleetSlotBtn.textContent = (slotVal === 'auto') ? (state.lang === 'en' ? 'Auto' : '自动') : ('#' + slotVal);
             }
             updateFleetSlotVisibility();
         }).catch(() => {});
@@ -2444,7 +2678,7 @@
         const cur = String(btn.getAttribute('data-slot') || 'auto').toLowerCase();
         const next = order[(order.indexOf(cur) + 1) % order.length];
         btn.setAttribute('data-slot', next);
-        btn.textContent = (next === 'auto') ? 'Auto' : ('#' + next);
+        btn.textContent = (next === 'auto') ? (state.lang === 'en' ? 'Auto' : '自动') : ('#' + next);
     }
 
     async function saveSettings() {
@@ -2470,10 +2704,12 @@
         const autoRefEl = document.getElementById('cfg-auto-refresh-sec');
         const autoRefreshSecVal = autoRefEl ? parseInt(autoRefEl.value, 10) : 7200;
         const refreshVal = parseInt(document.getElementById('cfg-refresh-sec') ? document.getElementById('cfg-refresh-sec').value : String(state.refreshSec), 10);
+        const maskEl = document.getElementById('cfg-mask-default');
+        const maskChecked = maskEl ? Boolean(maskEl.checked) : state.isMasked;
         const hideEx = document.getElementById('cfg-hide-exhausted') ? document.getElementById('cfg-hide-exhausted').checked : state.hideExhausted;
-        const themeVal = document.getElementById('cfg-theme') ? document.getElementById('cfg-theme').value : state.theme;
+        const themeVal = normalizeThemePref(document.getElementById('cfg-theme') ? document.getElementById('cfg-theme').value : state.theme);
         const langEl = document.getElementById('cfg-language') || document.getElementById('cfg-lang');
-        const langVal = langEl ? langEl.value : state.lang;
+        const langPref = normalizeLangPref(langEl ? langEl.value : state.langPref);
         const rotStrategy = document.getElementById('cfg-rot-strategy') ? document.getElementById('cfg-rot-strategy').value : 'highest-quota';
 
         state.defaultSort = defaultSort;
@@ -2481,13 +2717,15 @@
         state.refreshSec = Number.isFinite(refreshVal) && refreshVal >= 0 ? refreshVal : 5;
         lsSet('hub_refresh_sec', String(state.refreshSec));
         setupAutoRefreshTimer();
+        state.isMasked = maskChecked;
+        lsSet('hub_account_mask', maskChecked ? '1' : '0');
         state.hideExhausted = hideEx;
         lsSet('hub_hide_exhausted', hideEx ? '1' : '0');
         applyTheme(themeVal);
-        applyLanguage(langVal);
+        applyLanguage(langPref, true);
 
         try {
-            await fetch('/api/settings', {
+            const resp = await fetch('/api/settings', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -2502,21 +2740,22 @@
                     background_usage_polling: bgUsage,
                     fleet_sync_enabled: fleetSyncEnabled,
                     fleet_node_slot: fleetNodeSlot,
-                    account_mask: state.isMasked,
-                    theme_mode: themeVal,
-                    language: langVal,
+                    account_mask: maskChecked,
+                    theme_mode: themeVal === 'auto' ? 'system' : themeVal,
+                    language: langPref,
                     quota_stale_refresh_sec: Number.isFinite(autoRefreshSecVal) ? autoRefreshSecVal : 7200,
                     hide_exhausted: state.hideExhausted
                 })
             });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            let savedData = null;
+            try { savedData = await resp.json(); } catch (_) {}
+            const appliedRot = (savedData && savedData.rotation_mode) ? savedData.rotation_mode : rotMode;
             const rotBtn = document.getElementById('btn-rotation-toggle');
-            if (rotBtn && rotBtn.getAttribute('data-mode') !== rotMode) {
-                await fetch('/api/toggle-rotation', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ mode: rotMode })
-                });
-                fetchTableSafely();
+            if (rotBtn) {
+                rotBtn.setAttribute('data-mode', appliedRot);
+                if (rotBtn.tagName === 'SELECT') rotBtn.value = appliedRot;
+                rotBtn.className = 'hdr-select rot-' + appliedRot;
             }
             closeSettingsModal();
             showToast(t('settingsSaved'), 'success');
@@ -2906,6 +3145,14 @@
             if (row) openContextMenu(e, row);
         });
 
+        const searchIn = getSearchInput();
+        if (searchIn) {
+            searchIn.addEventListener('input', () => {
+                state.currentPage = 1;
+                filterTable();
+            });
+        }
+
         const wrap = getTableWrap();
         if (wrap) {
             wrap.addEventListener('scroll', closeContextMenu, { passive: true });
@@ -2925,10 +3172,7 @@
     function bootstrap() {
         initFromQueryAndStorage();
         applyTheme(state.theme);
-        const hasExplicitLang = Boolean(
-            lsGet('hub_lang', '') || new URLSearchParams(window.location.search || '').get('lang')
-        );
-        applyLanguage(state.lang, hasExplicitLang);
+        applyLanguage(state.langPref, true);
         bindDelegatedEvents();
         updateSortHeaders();
         filterTable();
@@ -2958,6 +3202,7 @@
         focusSearch: () => { const si = getSearchInput(); if (si) { si.focus(); si.select(); } },
         openSettings: openSettingsModal,
         toggleMask: toggleMask,
+        openHelp: openHelpModal,
         toggleHelp: () => {
             const el = document.getElementById('help-modal');
             if (el && el.classList.contains('show')) closeHelpModal();
@@ -3021,6 +3266,8 @@
     window.closeHelpModal = closeHelpModal;
     window.openConfirmModal = openConfirmModal;
     window.closeConfirmModal = closeConfirmModal;
+    window.resolveConfirmModal = closeConfirmModal;
+    window.cycleSort = cycleColumnSort;
     window.openNeoModal = openConfirmModal;
     window.closeNeoModal = closeConfirmModal;
     window.confirmNeoModal = () => closeConfirmModal(true);

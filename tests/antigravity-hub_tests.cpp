@@ -31,7 +31,7 @@
 #include "version.h"
 #else
 #ifndef ANTIGRAVITY_HUB_VERSION
-#define ANTIGRAVITY_HUB_VERSION "5.7.0"
+#define ANTIGRAVITY_HUB_VERSION "5.7.1"
 #endif
 #endif
 
@@ -123,12 +123,26 @@ private slots:
     // Instant 0ms Optimistic Switch UI & In-Place Diff Reload Invariants
     void optimisticSwitchInstantUiUpdate();
 
+    // v5.7.1 Real Mouse-Click ComboBox, Zero-ReferenceError Language Switch, Disk Cold-Start & Filter Reset Invariants
+    void v571FullSettingsAndInteractiveUiInvariants();
+
     void cleanupTestCase();
+
+private:
+    QByteArray m_savedBaseUrl;
+    QByteArray m_savedHubDir;
+    QTemporaryDir m_defaultIsolatedHubDir;
 };
 
 void AntigravityHubTests::initTestCase() {
     qDebug() << "Initializing Antigravity Hub Milestone 1 & 2 test suite...";
     QCoreApplication::setApplicationVersion(QStringLiteral(ANTIGRAVITY_HUB_VERSION));
+    m_savedBaseUrl = qgetenv("ANTIGRAVITY_HUB_BASE_URL");
+    m_savedHubDir = qgetenv("ANTIGRAVITY_HUB_DIR");
+    QVERIFY(m_defaultIsolatedHubDir.isValid());
+    // Hard isolation: unit tests must NEVER hit a live 127.0.0.1:18088 production daemon or ~/.antigravity_hub
+    qputenv("ANTIGRAVITY_HUB_BASE_URL", "http://127.0.0.1:1");
+    qputenv("ANTIGRAVITY_HUB_DIR", m_defaultIsolatedHubDir.path().toLocal8Bit());
 }
 
 // -----------------------------------------------------------------------------
@@ -1689,7 +1703,8 @@ void AntigravityHubTests::v250WindowGeometryLockInvariants() {
     const QJsonObject enObj = QJsonDocument::fromJson(enFile.readAll()).object();
     QCOMPARE(enObj.value(QStringLiteral("Add")).toString(), QStringLiteral("Add"));
 
-    // Locked-width vertical stretch test: width stays locked at 544 while height resizes cleanly
+    // Locked-width vertical stretch test: settle startup daemon probe first, then verify width stays locked at 544 while height resizes cleanly
+    QTest::qWait(60);
     win->resize(1280, 1040);
     QCoreApplication::processEvents();
     QCOMPARE(win->width(), 544);
@@ -3891,7 +3906,250 @@ void AntigravityHubTests::optimisticSwitchInstantUiUpdate() {
     QCOMPARE(model.data(model.index(1), AccountModel::IsActiveRole).toBool(), false);
 }
 
+void AntigravityHubTests::v571FullSettingsAndInteractiveUiInvariants() {
+    const QString prevHubDir = qEnvironmentVariable("ANTIGRAVITY_HUB_DIR");
+    const QString prevBaseUrl = qEnvironmentVariable("ANTIGRAVITY_HUB_BASE_URL");
+    auto restoreEnv = qScopeGuard([&]() {
+        if (prevHubDir.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_DIR");
+        else qputenv("ANTIGRAVITY_HUB_DIR", prevHubDir.toLocal8Bit());
+        if (prevBaseUrl.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_BASE_URL");
+        else qputenv("ANTIGRAVITY_HUB_BASE_URL", prevBaseUrl.toLocal8Bit());
+    });
+
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    QDir(tempDir.path()).mkpath("data");
+
+    // 1. Seed persisted hub_settings.json + auto_rotation_config.json + 16 accounts (tall 762px window)
+    {
+        QFile sf(tempDir.filePath("data/hub_settings.json"));
+        QVERIFY(sf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        sf.write("{\"language\":\"zh-CN\",\"theme_mode\":\"light\",\"account_mask\":true,\"quota_stale_refresh_sec\":3600,\"rotation_strategy\":\"round-robin\"}");
+        sf.close();
+    }
+    {
+        QFile rf(tempDir.filePath("auto_rotation_config.json"));
+        QVERIFY(rf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        rf.write("{\"mode\":\"ultra_only\",\"enabled\":true,\"policy\":\"ultra_only\"}");
+        rf.close();
+    }
+    {
+        QJsonObject accs;
+        for (int i = 1; i <= 16; ++i) {
+            const QString em = QStringLiteral("user%1@example.com").arg(i);
+            accs[em] = QJsonObject{
+                {"email", em}, {"tier", "PRO"}, {"has_5h", true},
+                {"gemini", QJsonObject{{"quota_5h", 0.9}, {"quota_weekly", 0.9}}},
+                {"claude", QJsonObject{{"quota_5h", 0.9}, {"quota_weekly", 0.9}}}
+            };
+        }
+        QFile af(tempDir.filePath("data/accounts_hub.json"));
+        QVERIFY(af.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        af.write(QJsonDocument(QJsonObject{{"active_email", "user1@example.com"}, {"accounts", accs}}).toJson());
+        af.close();
+    }
+
+    qputenv("ANTIGRAVITY_HUB_DIR", tempDir.path().toLocal8Bit());
+    qputenv("ANTIGRAVITY_HUB_BASE_URL", "http://127.0.0.1:1");
+
+    // 2. Verify BackendController synchronously hydrates persisted settings from disk BEFORE QML loads
+    BackendController backend;
+    QCOMPARE(backend.language(), QStringLiteral("zh-CN"));
+    QCOMPARE(backend.themeMode(), QStringLiteral("light"));
+    QCOMPARE(backend.isMasked(), true);
+    QCOMPARE(backend.rotationMode(), QStringLiteral("ultra_only"));
+
+    // 3. Install message trap to catch ANY QML ReferenceError / TypeError during live clicks
+    static QStringList qmlErrors;
+    qmlErrors.clear();
+    QtMessageHandler prevHandler = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext &ctx, const QString &msg) {
+        if (msg.contains(QStringLiteral("ReferenceError")) || msg.contains(QStringLiteral("TypeError"))) {
+            qmlErrors.append(msg);
+        }
+        if (type == QtFatalMsg) {
+            fprintf(stderr, "FATAL: %s\n", qPrintable(msg));
+            abort();
+        }
+        Q_UNUSED(ctx);
+    });
+    auto restoreMsgHandler = qScopeGuard([&]() { qInstallMessageHandler(prevHandler); });
+
+    QQmlEngine engine;
+    engine.addImageProvider(QStringLiteral("icons"), new IconProvider());
+    Theme theme(tempDir.path());
+    Translator translator(tempDir.filePath("missing_omarchy_lang"), ":/i18n");
+    QCoreApplication::installTranslator(&translator);
+    auto removeTr = qScopeGuard([&]() { QCoreApplication::removeTranslator(&translator); });
+
+    // Apply disk-loaded preferences before loading QML (mirrors main.cpp)
+    translator.setLanguage(backend.language());
+    theme.setThemeMode(backend.themeMode());
+
+    AccountModel accountModel;
+    accountModel.setIsMasked(backend.isMasked());
+    backend.setAccountModel(&accountModel);
+    AccountFilterProxyModel proxyModel;
+    proxyModel.setSourceModel(&accountModel);
+
+    QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
+    QObject::connect(&backend, &BackendController::themeModeChanged, [&backend, &theme]() {
+        theme.setThemeMode(backend.themeMode());
+    });
+    QObject::connect(&backend, &BackendController::languageChanged, [&translator](const QString &l) {
+        translator.setLanguage(l);
+    });
+
+    QQmlContext *ctx = engine.rootContext();
+    ctx->setContextProperty(QStringLiteral("theme"), &theme);
+    ctx->setContextProperty(QStringLiteral("translator"), &translator);
+    ctx->setContextProperty(QStringLiteral("backend"), &backend);
+    ctx->setContextProperty(QStringLiteral("backendController"), &backend);
+    ctx->setContextProperty(QStringLiteral("accountModel"), &accountModel);
+    ctx->setContextProperty(QStringLiteral("proxyModel"), &proxyModel);
+    ctx->setContextProperty(QStringLiteral("accountFilterProxyModel"), &proxyModel);
+
+    QQmlComponent comp(&engine, QUrl(QStringLiteral("qrc:/Main.qml")));
+    QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+    QScopedPointer<QObject> rootObj(comp.create());
+    QVERIFY(rootObj != nullptr);
+    auto *win = qobject_cast<QQuickWindow *>(rootObj.data());
+    QVERIFY(win != nullptr);
+    win->setProperty("cliHeightLocked", true);
+    win->setHeight(762);
+    win->show();
+    QTest::qWait(120);
+
+    QCOMPARE(translator.language(), QStringLiteral("zh-CN"));
+    QCOMPARE(theme.mode(), QStringLiteral("light"));
+
+    auto *dlg = rootObj->findChild<QObject *>(QStringLiteral("settingsDialog"));
+    QVERIFY(dlg != nullptr);
+    QVERIFY(QMetaObject::invokeMethod(dlg, "open"));
+    QTest::qWait(150);
+
+    auto *langCombo = dlg->findChild<QQuickItem *>(QStringLiteral("languageCombo"));
+    auto *rotCombo = dlg->findChild<QQuickItem *>(QStringLiteral("rotationModeCombo"));
+    auto *stratCombo = dlg->findChild<QQuickItem *>(QStringLiteral("strategyCombo"));
+    auto *autoRefCombo = dlg->findChild<QQuickItem *>(QStringLiteral("autoRefreshCombo"));
+    auto *themeCombo = dlg->findChild<QQuickItem *>(QStringLiteral("themeModeCombo"));
+    QVERIFY(langCombo && rotCombo && stratCombo && autoRefCombo && themeCombo);
+
+    // Loaded selections must reflect persisted disk state
+    QCOMPARE(langCombo->property("currentIndex").toInt(), 2); // zh-CN
+    QCOMPARE(themeCombo->property("currentIndex").toInt(), 2); // light
+    QCOMPARE(rotCombo->property("currentIndex").toInt(), 1); // ultra_only
+    QCOMPARE(stratCombo->property("currentIndex").toInt(), 1); // round-robin
+    QCOMPARE(autoRefCombo->property("currentIndex").toInt(), 2); // 3600
+
+    // Helper: real mouse click on ComboBox -> click row index -> verify single activated(int) & popup closes cleanly
+    auto realClickComboRow = [&](QQuickItem *cb, int rowIdx) {
+        QSignalSpy actSpy(cb, SIGNAL(activated(int)));
+        const QPointF center = cb->mapToScene(QPointF(cb->width() / 2.0, cb->height() / 2.0));
+        QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, center.toPoint());
+        QObject *popup = cb->property("popup").value<QObject *>();
+        QVERIFY(popup != nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(popup->property("visible").toBool(), true, 1000);
+        auto *content = popup->property("contentItem").value<QQuickItem *>();
+        QVERIFY(content != nullptr);
+        QTest::qWait(50);
+        const QPointF rowPt = content->mapToScene(QPointF(content->width() / 2.0, 28.0 * rowIdx + 14.0));
+        QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, rowPt.toPoint());
+        QTRY_COMPARE_WITH_TIMEOUT(popup->property("visible").toBool(), false, 1500);
+        QTest::qWait(40);
+        QCOMPARE(actSpy.count(), 1);
+        QCOMPARE(cb->property("currentIndex").toInt(), rowIdx);
+    };
+
+    // 4. Real mouse-click test across ALL 5 ComboBoxes (must fire activated ONCE & close popup cleanly!)
+    realClickComboRow(langCombo, 1); // English
+    QTRY_COMPARE_WITH_TIMEOUT(translator.language(), QStringLiteral("en"), 1000);
+    QCOMPARE(dlg->property("selectedLang").toString(), QStringLiteral("en"));
+
+    realClickComboRow(langCombo, 2); // 简体中文
+    QTRY_COMPARE_WITH_TIMEOUT(translator.language(), QStringLiteral("zh-CN"), 1000);
+    QCOMPARE(dlg->property("selectedLang").toString(), QStringLiteral("zh-CN"));
+
+    realClickComboRow(rotCombo, 2); // pro_only
+    QCOMPARE(dlg->property("selectedRotMode").toString(), QStringLiteral("pro_only"));
+
+    realClickComboRow(stratCombo, 2); // least-used
+    QCOMPARE(dlg->property("selectedStrategy").toString(), QStringLiteral("least-used"));
+
+    realClickComboRow(autoRefCombo, 0); // manual only (0)
+    QCOMPARE(dlg->property("selectedAutoRefresh").toInt(), 0);
+
+    realClickComboRow(themeCombo, 1); // dark
+    QCOMPARE(dlg->property("selectedThemeMode").toString(), QStringLiteral("dark"));
+    QCOMPARE(theme.mode(), QStringLiteral("dark"));
+
+    // 5. Escape while a ComboBox popup is open must close ONLY the popup, NOT SettingsDialog
+    {
+        const QPointF center = langCombo->mapToScene(QPointF(langCombo->width() / 2.0, langCombo->height() / 2.0));
+        QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, center.toPoint());
+        QObject *popup = langCombo->property("popup").value<QObject *>();
+        QTRY_COMPARE_WITH_TIMEOUT(popup->property("visible").toBool(), true, 1000);
+        QTest::keyClick(win, Qt::Key_Escape);
+        QTRY_COMPARE_WITH_TIMEOUT(popup->property("visible").toBool(), false, 1500);
+        QCOMPARE(dlg->property("visible").toBool(), true);
+    }
+
+    // 6. Real mouse click on Save & Apply button must emit settingsSaved ONCE and close dialog
+    QQuickItem *saveBtn = nullptr;
+    for (auto *item : dlg->findChildren<QQuickItem *>()) {
+        if (item->inherits("QQuickAbstractButton") &&
+            (item->property("text").toString() == QStringLiteral("保存应用") ||
+             item->property("text").toString() == QStringLiteral("Save & Apply"))) {
+            saveBtn = item;
+            break;
+        }
+    }
+    QVERIFY2(saveBtn != nullptr, "Save & Apply button not found");
+    QSignalSpy savedSpy(dlg, SIGNAL(settingsSaved(QVariant)));
+    const QPointF sbPos = saveBtn->mapToScene(QPointF(saveBtn->width() / 2.0, saveBtn->height() / 2.0));
+    QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, sbPos.toPoint());
+    QTRY_COMPARE_WITH_TIMEOUT(savedSpy.count(), 1, 1000);
+    QTRY_COMPARE_WITH_TIMEOUT(dlg->property("visible").toBool(), false, 1500);
+    const QVariantMap savedPayload = savedSpy.takeFirst().at(0).toMap();
+    QCOMPARE(savedPayload.value(QStringLiteral("language")).toString(), QStringLiteral("zh-CN"));
+    QCOMPARE(savedPayload.value(QStringLiteral("mode")).toString(), QStringLiteral("pro_only"));
+    QCOMPARE(savedPayload.value(QStringLiteral("theme_mode")).toString(), QStringLiteral("dark"));
+    QCOMPARE(savedPayload.value(QStringLiteral("quota_stale_refresh_sec")).toInt(), 0);
+    QCOMPARE(backend.rotationMode(), QStringLiteral("pro_only"));
+
+    // 7. Reset Filters button on empty filter state must actually reset proxyModel filters
+    proxyModel.setFilterText(QStringLiteral("nonexistent_user_xyz"));
+    proxyModel.setStatusTab(QStringLiteral("blocked"));
+    proxyModel.setTierFilter(QStringLiteral("FREE"));
+    QCOMPARE(proxyModel.filteredCount(), 0);
+    QTest::qWait(80);
+
+    auto *filterEmpty = rootObj->findChild<QQuickItem *>(QStringLiteral("filterEmptyState"));
+    QVERIFY(filterEmpty != nullptr);
+    QCOMPARE(filterEmpty->isVisible(), true);
+    QQuickItem *resetArea = nullptr;
+    for (auto *child : filterEmpty->findChildren<QQuickItem *>()) {
+        if (child->inherits("QQuickMouseArea")) {
+            resetArea = child;
+            break;
+        }
+    }
+    QVERIFY2(resetArea != nullptr, "Reset Filters MouseArea not found");
+    const QPointF resetPt = resetArea->mapToScene(QPointF(resetArea->width() / 2.0, resetArea->height() / 2.0));
+    QTest::mouseClick(win, Qt::LeftButton, Qt::NoModifier, resetPt.toPoint());
+    QTRY_COMPARE_WITH_TIMEOUT(proxyModel.filteredCount(), 16, 1000);
+    QCOMPARE(proxyModel.filterText(), QString());
+    QCOMPARE(proxyModel.statusTab(), QStringLiteral("all"));
+    QCOMPARE(proxyModel.tierFilter(), QString());
+
+    // 8. ZERO QML ReferenceError / TypeError allowed across the entire interactive flow!
+    QVERIFY2(qmlErrors.isEmpty(), qPrintable(QStringLiteral("Unexpected QML runtime errors: %1").arg(qmlErrors.join(QStringLiteral("; ")))));
+}
+
 void AntigravityHubTests::cleanupTestCase() {
+    if (m_savedBaseUrl.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_BASE_URL");
+    else qputenv("ANTIGRAVITY_HUB_BASE_URL", m_savedBaseUrl);
+    if (m_savedHubDir.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_DIR");
+    else qputenv("ANTIGRAVITY_HUB_DIR", m_savedHubDir);
     qDebug() << "Antigravity Hub Milestone 1 & 2 test suite execution completed.";
 }
 

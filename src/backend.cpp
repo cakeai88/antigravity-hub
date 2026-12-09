@@ -727,36 +727,131 @@ void BackendController::setAccountTier(const QString &email, const QString &tier
     });
 }
 
+static QString normalizeThemeModePref(const QString &raw)
+{
+    const QString t = raw.trimmed().toLower();
+    if (t == QStringLiteral("dark")) return QStringLiteral("dark");
+    if (t == QStringLiteral("light")) return QStringLiteral("light");
+    return QStringLiteral("system");
+}
+
+static QString normalizeLanguagePref(const QString &raw)
+{
+    const QString s = raw.trimmed();
+    if (s == QStringLiteral("zh-CN") || s == QStringLiteral("en") || s == QStringLiteral("system")) {
+        return s;
+    }
+    const QString low = s.toLower();
+    if (low.startsWith(QStringLiteral("zh"))) return QStringLiteral("zh-CN");
+    if (low.startsWith(QStringLiteral("en"))) return QStringLiteral("en");
+    return QStringLiteral("system");
+}
+
+void BackendController::applySettingsObject(const QJsonObject &obj, bool emitSignals)
+{
+    m_settings = obj;
+    if (m_settings.contains(QStringLiteral("account_mask"))) {
+        const bool maskedVal = m_settings.value(QStringLiteral("account_mask")).toBool();
+        if (emitSignals) {
+            setMasked(maskedVal);
+        } else {
+            m_isMasked = maskedVal;
+        }
+    }
+    if (m_settings.contains(QStringLiteral("theme_mode"))) {
+        const QString th = normalizeThemeModePref(m_settings.value(QStringLiteral("theme_mode")).toString());
+        if (emitSignals) {
+            setThemeMode(th);
+        } else {
+            m_themeMode = th;
+        }
+    }
+    if (m_settings.contains(QStringLiteral("language"))) {
+        const QString lang = normalizeLanguagePref(m_settings.value(QStringLiteral("language")).toString());
+        const bool langChanged = (m_language != lang);
+        m_language = lang;
+        if (emitSignals && langChanged) {
+            emit languageChanged(m_language);
+        }
+    }
+    if (m_settings.contains(QStringLiteral("rotation_mode")) || m_settings.contains(QStringLiteral("mode"))) {
+        const QString rawRot = m_settings.contains(QStringLiteral("rotation_mode"))
+            ? m_settings.value(QStringLiteral("rotation_mode")).toString()
+            : m_settings.value(QStringLiteral("mode")).toString();
+        const QString normRot = normalizeRotationMode(rawRot);
+        if (m_rotationMode != normRot) {
+            m_rotationMode = normRot;
+            if (emitSignals) {
+                emit rotationModeChanged();
+            }
+        }
+    }
+    if (emitSignals) {
+        emit settingsChanged();
+    }
+}
+
 void BackendController::saveSettings(const QJsonObject &settings)
 {
+    // Optimistically reflect rotation_mode / language / theme / mask locally before HTTP round-trip
+    QJsonObject merged = m_settings;
+    for (auto it = settings.begin(); it != settings.end(); ++it) {
+        merged.insert(it.key(), it.value());
+    }
+    if (settings.contains(QStringLiteral("mode"))) {
+        merged.insert(QStringLiteral("rotation_mode"),
+                      normalizeRotationMode(settings.value(QStringLiteral("mode")).toString()));
+    }
+    applySettingsObject(merged, true);
+
     // 契约: POST /api/settings, JSON 载荷
     QByteArray body = QJsonDocument(settings).toJson(QJsonDocument::Compact);
     executePost(QStringLiteral("/api/settings"), body, QStringLiteral("application/json; charset=utf-8"),
-                tr("Save Settings"), [this, settings](const QByteArray &respBody, int) {
+                tr("Save Settings"), [this, merged](const QByteArray &respBody, int) {
         QJsonParseError parseErr;
         QJsonDocument doc = QJsonDocument::fromJson(respBody, &parseErr);
         if (parseErr.error == QJsonParseError::NoError && doc.isObject()) {
-            m_settings = doc.object();
+            QJsonObject respObj = doc.object();
+            if (!respObj.contains(QStringLiteral("rotation_mode")) && merged.contains(QStringLiteral("rotation_mode"))) {
+                respObj.insert(QStringLiteral("rotation_mode"), merged.value(QStringLiteral("rotation_mode")));
+            }
+            applySettingsObject(respObj, true);
         } else {
-            m_settings = settings;
+            applySettingsObject(merged, true);
         }
-
-        if (m_settings.contains(QStringLiteral("rotation_mode"))) {
-            m_rotationMode = normalizeRotationMode(m_settings.value(QStringLiteral("rotation_mode")).toString());
-            emit rotationModeChanged();
-        }
-        if (m_settings.contains(QStringLiteral("theme_mode"))) {
-            setThemeMode(m_settings.value(QStringLiteral("theme_mode")).toString());
-        }
-        if (m_settings.contains(QStringLiteral("account_mask"))) {
-            setMasked(m_settings.value(QStringLiteral("account_mask")).toBool());
-        }
-        if (m_settings.contains(QStringLiteral("language"))) {
-            emit languageChanged(m_settings.value(QStringLiteral("language")).toString());
-        }
-        emit settingsChanged();
         emit notificationRequested(tr("Settings Saved"),
                                   tr("Hub preferences updated successfully"), false);
+    });
+}
+
+void BackendController::persistPreferencePatch(const QJsonObject &patch)
+{
+    if (patch.isEmpty()) return;
+
+    QJsonObject merged = m_settings;
+    for (auto it = patch.begin(); it != patch.end(); ++it) {
+        merged.insert(it.key(), it.value());
+    }
+    applySettingsObject(merged, true);
+
+    QNetworkRequest request = createRequest(QStringLiteral("/api/settings"));
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json; charset=utf-8"));
+    QNetworkReply *reply = m_nam->post(request, QJsonDocument(patch).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray respBody = reply->readAll();
+        if (reply->error() == QNetworkReply::NoError && statusCode >= 200 && statusCode < 300) {
+            QJsonParseError parseErr;
+            const QJsonDocument doc = QJsonDocument::fromJson(respBody, &parseErr);
+            if (parseErr.error == QJsonParseError::NoError && doc.isObject()) {
+                QJsonObject respObj = doc.object();
+                if (!respObj.contains(QStringLiteral("rotation_mode")) && m_settings.contains(QStringLiteral("rotation_mode"))) {
+                    respObj.insert(QStringLiteral("rotation_mode"), m_settings.value(QStringLiteral("rotation_mode")));
+                }
+                applySettingsObject(respObj, true);
+            }
+        }
+        reply->deleteLater();
     });
 }
 
@@ -1145,6 +1240,44 @@ void BackendController::loadInitialState()
             }
         }
     }
+
+    // Synchronously hydrate persisted settings & rotation mode from disk before QML loads
+    // (eliminates cold-start language/theme/mask flash and daemon-startup race conditions).
+    QString settingsFile = m_hubDir + QStringLiteral("/data/hub_settings.json");
+    if (!QFile::exists(settingsFile)) {
+        settingsFile = m_hubDir + QStringLiteral("/hub_settings.json");
+    }
+    QJsonObject diskSettings;
+    QFile sf(settingsFile);
+    if (sf.open(QIODevice::ReadOnly)) {
+        QJsonParseError err;
+        const QJsonDocument sDoc = QJsonDocument::fromJson(sf.readAll(), &err);
+        sf.close();
+        if (err.error == QJsonParseError::NoError && sDoc.isObject()) {
+            diskSettings = sDoc.object();
+        }
+    }
+
+    QString rotFile = m_hubDir + QStringLiteral("/auto_rotation_config.json");
+    if (!QFile::exists(rotFile)) {
+        rotFile = m_hubDir + QStringLiteral("/data/auto_rotation_config.json");
+    }
+    QFile rf(rotFile);
+    if (rf.open(QIODevice::ReadOnly)) {
+        QJsonParseError err;
+        const QJsonDocument rDoc = QJsonDocument::fromJson(rf.readAll(), &err);
+        rf.close();
+        if (err.error == QJsonParseError::NoError && rDoc.isObject()) {
+            const QString modeVal = rDoc.object().value(QStringLiteral("mode")).toString();
+            if (!modeVal.isEmpty()) {
+                diskSettings.insert(QStringLiteral("rotation_mode"), normalizeRotationMode(modeVal));
+            }
+        }
+    }
+
+    if (!diskSettings.isEmpty()) {
+        applySettingsObject(diskSettings, false);
+    }
 }
 
 void BackendController::fetchSettings()
@@ -1154,21 +1287,7 @@ void BackendController::fetchSettings()
         QJsonParseError parseErr;
         QJsonDocument doc = QJsonDocument::fromJson(body, &parseErr);
         if (parseErr.error == QJsonParseError::NoError && doc.isObject()) {
-            m_settings = doc.object();
-            if (m_settings.contains(QStringLiteral("account_mask"))) {
-                setMasked(m_settings.value(QStringLiteral("account_mask")).toBool());
-            }
-            if (m_settings.contains(QStringLiteral("theme_mode"))) {
-                setThemeMode(m_settings.value(QStringLiteral("theme_mode")).toString());
-            }
-            if (m_settings.contains(QStringLiteral("language"))) {
-                emit languageChanged(m_settings.value(QStringLiteral("language")).toString());
-            }
-            if (m_settings.contains(QStringLiteral("rotation_mode"))) {
-                m_rotationMode = normalizeRotationMode(m_settings.value(QStringLiteral("rotation_mode")).toString());
-                emit rotationModeChanged();
-            }
-            emit settingsChanged();
+            applySettingsObject(doc.object(), true);
         }
     });
 }

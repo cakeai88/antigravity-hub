@@ -34,6 +34,7 @@ class BackendController : public QObject
     Q_PROPERTY(bool busy READ isBusy NOTIFY busyChanged)
     Q_PROPERTY(bool masked READ isMasked WRITE setMasked NOTIFY maskedChanged)
     Q_PROPERTY(QString themeMode READ themeMode WRITE setThemeMode NOTIFY themeModeChanged)
+    Q_PROPERTY(QString language READ language NOTIFY languageChanged)
     Q_PROPERTY(QString activeEmail READ activeEmail NOTIFY activeEmailChanged)
     Q_PROPERTY(QString switchingEmail READ switchingEmail NOTIFY switchingEmailChanged)
     Q_PROPERTY(QString rotationMode READ rotationMode NOTIFY rotationModeChanged)
@@ -56,6 +57,7 @@ public:
     bool isBusy() const { return m_busyCount > 0; }
     bool isMasked() const { return m_isMasked; }
     QString themeMode() const { return m_themeMode; }
+    QString language() const { return m_language; }
     QString activeEmail() const { return m_activeEmail; }
     QString switchingEmail() const { return m_switchingEmail; }
     QString rotationMode() const { return m_rotationMode; }
@@ -89,6 +91,7 @@ public:
     Q_INVOKABLE void openRegionChange(const QString &email, const QString &customUrl = QString());
     Q_INVOKABLE void setAccountTier(const QString &email, const QString &tierOverride);
     Q_INVOKABLE void saveSettings(const QJsonObject &settings);
+    Q_INVOKABLE void persistPreferencePatch(const QJsonObject &patch);
     Q_INVOKABLE void unlockManualOverride();
     Q_INVOKABLE void copyToClipboard(const QString &text);
     Q_INVOKABLE void reorderAccounts(const QStringList &orderedEmails);
@@ -147,6 +150,7 @@ private:
     void runLegacyRefreshPost(const QString &singleEmail = QString());
     void checkManualLockState();
     void loadInitialState();
+    void applySettingsObject(const QJsonObject &obj, bool emitSignals = true);
     void fetchSettings();
     void fetchRotationStatus();
 
@@ -172,6 +176,7 @@ private:
     int m_busyCount = 0;
     bool m_isMasked = false;
     QString m_themeMode = QStringLiteral("system");
+    QString m_language = QStringLiteral("system");
     QString m_activeEmail;
     QString m_switchingEmail;
     quint64 m_switchSeq = 0;

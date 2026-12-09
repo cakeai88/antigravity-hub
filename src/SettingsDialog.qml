@@ -30,6 +30,7 @@ Dialog {
     property string initialLang: "system"
     property bool initialMasked: false
     property bool savedApplied: false
+    property bool _syncingCombos: false
 
     // Source-of-truth combo values so QQmlEngine::retranslate() model rebuilds
     // NEVER reset languageCombo or any other ComboBox back to index 0.
@@ -40,6 +41,15 @@ Dialog {
     property int selectedAutoRefresh: 7200
     property string selectedFleetSlot: "auto"
 
+    function normalizeLanguagePref(rawLang) {
+        var s = String(rawLang || "system").trim();
+        if (s === "zh-CN" || s === "en" || s === "system") return s;
+        var low = s.toLowerCase();
+        if (low.indexOf("zh") === 0) return "zh-CN";
+        if (low.indexOf("en") === 0) return "en";
+        return "system";
+    }
+
     function cycleFleetSlot() {
         var order = ["auto", "1", "2", "3", "4"];
         var idx = order.indexOf(selectedFleetSlot);
@@ -48,13 +58,19 @@ Dialog {
 
     function syncComboToValue(combo, targetVal, fallbackIdx) {
         if (!combo || !combo.model) return;
-        for (var i = 0; i < combo.model.length; ++i) {
-            if (combo.model[i].value === targetVal) {
-                combo.currentIndex = i;
-                return;
+        var prevSync = _syncingCombos;
+        _syncingCombos = true;
+        try {
+            for (var i = 0; i < combo.model.length; ++i) {
+                if (combo.model[i].value === targetVal) {
+                    combo.currentIndex = i;
+                    return;
+                }
             }
+            combo.currentIndex = (fallbackIdx !== undefined) ? fallbackIdx : 0;
+        } finally {
+            _syncingCombos = prevSync;
         }
-        combo.currentIndex = (fallbackIdx !== undefined) ? fallbackIdx : 0;
     }
 
     function restoreAllComboSelections() {
@@ -243,12 +259,6 @@ Dialog {
                     color: root.accentCol
                 }
             }
-
-            onClicked: {
-                ctrl.currentIndex = index;
-                ctrl.activated(index);
-                ctrl.popup.close();
-            }
         }
 
         popup: Popup {
@@ -431,9 +441,11 @@ Dialog {
         notificationSwitch.checked = (s.notifications_enabled !== undefined) ? s.notifications_enabled : true;
 
         // 5. Language (prefer persisted backend setting over transient Cancel override)
-        var curLang = (s.language && s.language !== "") ? s.language :
+        var rawLang = (s.language && s.language !== "") ? s.language :
+                      ((backend && backend.language && backend.language !== "") ? backend.language :
                       ((translator && translator.overrideLanguage && translator.overrideLanguage !== "") ?
-                       translator.overrideLanguage : "system");
+                       translator.overrideLanguage : "system"));
+        var curLang = normalizeLanguagePref(rawLang);
         initialLang = curLang;
         selectedLang = curLang;
 
@@ -502,13 +514,10 @@ Dialog {
             translator.setLanguage(chosenLang);
         }
 
-        // 3. Immediately apply Mask, Rotation Mode & Persist
+        // 3. Immediately apply Mask, Theme & Persist atomically via single POST /api/settings
         if (backend) {
             backend.setMasked(isMasked);
             backend.setThemeMode(chosenTheme);
-            if (typeof backend.setRotationMode === "function") {
-                backend.setRotationMode(chosenRotMode);
-            }
             backend.saveSettings(payload);
         }
 
@@ -598,7 +607,7 @@ Dialog {
 
                         Text {
                             id: settingsVerText
-                            text: qsTr("v%1").arg(Qt.application.version || "5.7.0")
+                            text: qsTr("v%1").arg(Qt.application.version || "5.7.1")
                             font.family: root.monoFontFamily
                             font.pixelSize: 10
                             renderType: Text.NativeRendering
@@ -1244,7 +1253,13 @@ Dialog {
                                         if (tIdx >= 0 && tIdx < model.length) {
                                             var val = model[tIdx].value;
                                             root.selectedLang = val;
-                                            if (translator) translator.setLanguage(val);
+                                            // Defer live retranslate past ComboBox popup close so QQmlEngine::retranslate()
+                                            // never destroys the active popup delegate mid-click.
+                                            Qt.callLater(function() {
+                                                if (translator && root.selectedLang === val) {
+                                                    translator.setLanguage(val);
+                                                }
+                                            });
                                         }
                                     }
                                 }

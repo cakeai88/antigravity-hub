@@ -307,6 +307,7 @@ Item {
 
     signal selectionChanged(int count)
     signal addAccountRequested()
+    signal resetFiltersRequested()
 
     function selectAllVisible() {
         if (!proxyModel) return;
@@ -2746,10 +2747,11 @@ Item {
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: {
                                         if (proxyModel) {
-                                            if (typeof proxyModel.setFilterText === "function") proxyModel.setFilterText("");
-                                            if (typeof proxyModel.setStatusTab === "function") proxyModel.setStatusTab("all");
-                                            if (typeof proxyModel.setTierFilter === "function") proxyModel.setTierFilter("ALL");
+                                            proxyModel.filterText = "";
+                                            proxyModel.statusTab = "all";
+                                            proxyModel.tierFilter = "";
                                         }
+                                        accountListView.resetFiltersRequested();
                                     }
                                 }
                             }

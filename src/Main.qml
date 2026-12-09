@@ -185,7 +185,13 @@ ApplicationWindow {
         enabled: !appWindow.isInputFocused && !appWindow.isModalOpen
         context: Qt.ApplicationShortcut
         onActivated: {
-            if (backend) backend.masked = !backend.masked;
+            if (backend) {
+                var nextMask = !backend.masked;
+                backend.setMasked(nextMask);
+                if (typeof backend.persistPreferencePatch === "function") {
+                    backend.persistPreferencePatch({ "account_mask": nextMask });
+                }
+            }
         }
     }
 
@@ -275,8 +281,13 @@ ApplicationWindow {
         onActivated: {
             if (helpOverlay && helpOverlay.visible && typeof helpOverlay.close === "function") {
                 helpOverlay.close();
-            } else if (settingsDialog && settingsDialog.visible && typeof settingsDialog.close === "function") {
-                settingsDialog.close();
+            } else if (settingsDialog && settingsDialog.visible) {
+                if (typeof settingsDialog.closeOpenComboPopup === "function" && settingsDialog.closeOpenComboPopup()) {
+                    return;
+                }
+                if (typeof settingsDialog.close === "function") {
+                    settingsDialog.close();
+                }
             } else if (headerBar && headerBar.isModalOpen && typeof headerBar.closeModals === "function") {
                 headerBar.closeModals();
             } else if (filterBar && filterBar.isModalOpen && typeof filterBar.closeModals === "function") {
@@ -816,6 +827,16 @@ ApplicationWindow {
                 onAddAccountRequested: {
                     if (headerBar && typeof headerBar.openAddAccountDialog === "function") {
                         headerBar.openAddAccountDialog();
+                    }
+                }
+                onResetFiltersRequested: {
+                    if (filterBar && typeof filterBar.clearSearch === "function") {
+                        filterBar.clearSearch();
+                    }
+                    if (proxyModel) {
+                        proxyModel.filterText = "";
+                        proxyModel.statusTab = "all";
+                        proxyModel.tierFilter = "";
                     }
                 }
             }
