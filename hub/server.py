@@ -1408,8 +1408,6 @@ class HubEngine:
         """
         from core.ls_discovery import find_live_daemon_entries
         daemon_dir = os.path.expanduser("~/.gemini/antigravity/daemon")
-        if not os.path.isdir(daemon_dir):
-            return False
 
         own_data = (data is None)
         if own_data:
@@ -1883,8 +1881,6 @@ class HubEngine:
         """快速查询当前存活 language_server 的已认证邮箱，失败返回空串"""
         from core.ls_discovery import find_live_daemon_entries
         daemon_dir = os.path.expanduser("~/.gemini/antigravity/daemon")
-        if not os.path.isdir(daemon_dir):
-            return ""
         for d_info in find_live_daemon_entries(daemon_dir):
             try:
                 pid = d_info.get("pid")

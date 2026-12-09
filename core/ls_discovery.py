@@ -90,7 +90,7 @@ def find_live_daemon_entries(daemon_dir: Optional[str] = None) -> List[Dict[str,
     2. Within the same tier, newest mtime first.
     """
     target_dir = daemon_dir if daemon_dir is not None else os.path.expanduser(DEFAULT_DAEMON_DIR)
-    if not target_dir or not os.path.isdir(target_dir):
+    if not target_dir:
         return []
 
     daemon_files = sorted(

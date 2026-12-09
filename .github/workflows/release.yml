@@ -108,6 +108,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential \
             libgl1-mesa-dev \
+            libegl1 \
+            libfontconfig1 \
+            libxcb-cursor0 \
             libxkbcommon-dev \
             libdbus-1-dev \
             libvulkan-dev \
@@ -121,7 +124,6 @@ jobs:
           host: "linux"
           target: "desktop"
           arch: "linux_gcc_64"
-          modules: "qtsvg"
 
       - name: Ensure qmake6 shim in Qt bin directory
         run: |
