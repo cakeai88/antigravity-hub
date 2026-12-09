@@ -271,6 +271,36 @@ class TestRecoveryPrecision(unittest.TestCase):
         mock_batch.assert_called_once()
         self.assertEqual(mock_batch.call_args.kwargs.get("preloaded_sessions"), [])
 
+    def test_concise_english_relay_prompt_and_bilingual_dedup_markers(self):
+        """验证精简英文接力提示词及对新旧中英文防重标记的双向兼容"""
+        from core.switcher import DEFAULT_RELAY_PROMPT
+
+        self.assertEqual(DEFAULT_RELAY_PROMPT, "[Quota Ready] Resume interrupted tasks and subagents.")
+        self.assertEqual(
+            self.mgr.build_teamwork_resume_prompt({}),
+            "[Quota Ready] Resume interrupted tasks and subagents.",
+        )
+        self.assertEqual(
+            self.mgr.build_teamwork_resume_prompt({"last_user_prompt": "Fix build", "subagents": ["research"]}),
+            "[Quota Ready] Resume interrupted tasks and subagents (research): Fix build",
+        )
+
+        # New English marker deduplicates
+        p_en = _write_transcript(
+            self.brain_dir,
+            "dedup-en-11112222333344445555",
+            [{"type": "USER_INPUT", "content": DEFAULT_RELAY_PROMPT}],
+        )
+        self.assertTrue(self.mgr.is_session_waiting_for_recovery(p_en))
+
+        # Legacy Chinese marker still deduplicates
+        p_zh = _write_transcript(
+            self.brain_dir,
+            "dedup-zh-11112222333344445555",
+            [{"type": "USER_INPUT", "content": "【配额已就绪】请恢复一切中断的任务和子代理"}],
+        )
+        self.assertTrue(self.mgr.is_session_waiting_for_recovery(p_zh))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

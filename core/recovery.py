@@ -30,6 +30,7 @@ logger = logging.getLogger("SessionRecovery")
 
 DEFAULT_BRAIN_DIR = os.path.expanduser("~/.gemini/antigravity/brain")
 DEFAULT_SNAPSHOT_PATH = os.path.expanduser("~/.antigravity_hub/data/pre_switch_snapshot.json")
+RECOVERY_PROMPT_MARKERS = ("[Quota Ready]", "【配额已就绪】", "配额已就绪")
 
 # 探测官方原生二进制路径
 CANDIDATE_LS_PATHS = [
@@ -490,7 +491,7 @@ class AntigravitySessionRecoveryManager:
                     continue
                 if ttype in ("USER_INPUT", "SYSTEM_MESSAGE"):
                     content = str(d.get("content", ""))
-                    if "【配额已就绪】" in content or "配额已就绪" in content:
+                    if any(marker in content for marker in RECOVERY_PROMPT_MARKERS):
                         return True
                     return False
                 elif ttype == "PLANNER_RESPONSE":
@@ -714,34 +715,24 @@ class AntigravitySessionRecoveryManager:
         return sessions
 
     def build_teamwork_resume_prompt(self, session_info: Optional[Dict[str, Any]] = None, base_prompt: str = "") -> str:
-        """构建精简有力的系统接力提示词：恢复一切中断的任务和子代理"""
+        """Build a concise English post-switch relay prompt to resume interrupted tasks and subagents."""
         if base_prompt:
             return base_prompt
 
         last_req = (session_info.get("last_user_prompt", "").strip() if session_info else "")
         subagents = (session_info.get("subagents", []) if session_info else [])
-        subs_hint = f"（重点协同子代理: {'、'.join(subagents)}）" if subagents else ""
+        subs_hint = f" ({', '.join(subagents)})" if subagents else ""
 
         if last_req:
             clean_req = last_req if len(last_req) <= 120 else f"{last_req[:117]}..."
-            return (
-                f"<USER_REQUEST>\n"
-                f"【配额已就绪】请恢复一切中断的任务和子代理{subs_hint}，继续推进断点工作:\n"
-                f"「{clean_req}」\n"
-                f"</USER_REQUEST>"
-            )
-        else:
-            return (
-                f"<USER_REQUEST>\n"
-                f"【配额已就绪】请恢复一切中断的任务和子代理{subs_hint}，继续全速推进直至完成。\n"
-                f"</USER_REQUEST>"
-            )
+            return f"[Quota Ready] Resume interrupted tasks and subagents{subs_hint}: {clean_req}"
+        return f"[Quota Ready] Resume interrupted tasks and subagents{subs_hint}."
 
     def deliver_resume_message_to_session(
         self,
         session_id: str,
         prompt: str,
-        title: str = "恢复一切中断的任务和子代理"
+        title: str = "Resume interrupted tasks"
     ) -> bool:
         """
         【官方原生 IPC 消息投递与唤醒】

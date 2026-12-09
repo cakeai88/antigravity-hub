@@ -155,7 +155,7 @@ ANTIGRAVITY_TOOLS_ACCOUNTS_DIR = os.path.join(ANTIGRAVITY_TOOLS_DIR, "accounts")
 OAUTH_CREDS_PATH = os.path.expanduser("~/.gemini/oauth_creds.json")
 GOOGLE_ACCOUNTS_PATH = os.path.expanduser("~/.gemini/google_accounts.json")
 
-DEFAULT_RELAY_PROMPT = "【配额已就绪】请恢复一切中断的任务和子代理，继续全速推进直至完成。"
+DEFAULT_RELAY_PROMPT = "[Quota Ready] Resume interrupted tasks and subagents."
 
 
 def _safe_i64(val: Any, default: int = 0) -> int:
