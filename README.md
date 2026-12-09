@@ -1,126 +1,125 @@
-<p align="center">
-  <img src="docs/assets/antigravity-hub-logo.svg" alt="Antigravity Hub" width="88" height="88" />
-</p>
-
-<h1 align="center">Antigravity Hub</h1>
-
-<p align="center">
-  <strong>Zero-proxy multi-account manager, dual-window quota monitor, and local keychain switcher for Google Antigravity on macOS and Linux.</strong>
-</p>
-
-<p align="center">
-  <a href="https://github.com/dunova/antigravity-hub/actions/workflows/ci.yml"><img src="https://github.com/dunova/antigravity-hub/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://github.com/dunova/antigravity-hub/releases/latest"><img src="https://img.shields.io/github/v/release/dunova/antigravity-hub?style=flat-square&color=1B4D3E" alt="Latest Release" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4A5550?style=flat-square" alt="MIT License" /></a>
-</p>
-
-<p align="center">
-  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
-</p>
+<div align="center">
+  <img src="docs/assets/antigravity-hub-logo.svg" alt="Antigravity Hub" width="84" height="84" />
+  <h1 align="center">Antigravity Hub</h1>
+  <p>
+    <strong>Never hit a quota wall in Google Antigravity again.</strong><br />
+    Live 5H and Weekly quotas, instant zero-proxy keychain switching, and collision-free LAN sync.
+  </p>
+  <p>
+    <a href="https://github.com/dunova/antigravity-hub/actions/workflows/ci.yml"><img src="https://github.com/dunova/antigravity-hub/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="https://github.com/dunova/antigravity-hub/releases/latest"><img src="https://img.shields.io/github/v/release/dunova/antigravity-hub?style=flat-square&color=1B4D3E" alt="Latest Release v5.7.0" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4A5550?style=flat-square" alt="MIT License" /></a>
+  </p>
+  <p>
+    <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> &nbsp;|&nbsp; <a href="#install">Install</a> · <a href="#why-antigravity-hub">Features</a> · <a href="#how-it-works">How It Works</a> · <a href="#security">Security</a>
+  </p>
+</div>
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.png" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.png" />
-    <img src="docs/assets/hero-dark.png" alt="Antigravity Hub Dark and Light Mode Preview" width="100%" />
-  </picture>
+  <img src="docs/assets/demo.gif" alt="Antigravity Hub interactive demo: live quotas, instant keychain switch, privacy mask, theme switch, and LAN sync" width="100%" /><br />
+  <sub>Live 5H and Weekly quotas, one-click keychain switch, privacy mask (<code>M</code>), light/dark theme (<code>T</code>), and LAN sync.</sub>
 </p>
 
-## Download & Install
+## Why Antigravity Hub
 
-### macOS (Apple Silicon & Intel)
+<table>
+  <tr>
+    <td width="50%" valign="top"><strong>Dual-Window Quota Radar</strong><br />Track Gemini and Claude <code>5H</code> and <code>Weekly</code> quotas side by side with live countdowns and automatic <code>0% Capped</code> detection.</td>
+    <td width="50%" valign="top"><strong>Instant Keychain Switching</strong><br />Swap active accounts directly in your OS keychain with zero local proxy, zero traffic interception, and zero manual re-login.</td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><strong>Automatic Background Rotation</strong><br />Stay in flow. When a quota hits your threshold or triggers a 429, Antigravity Hub rotates cleanly to your freshest standby account.</td>
+    <td width="50%" valign="top"><strong>Collision-Free LAN Sync</strong><br />Opt-in local network sync keeps multiple machines off the same account using one-way SHA-256 hashes and zero cloud traffic.</td>
+  </tr>
+</table>
 
-Download the self-contained `.dmg` from [GitHub Releases](https://github.com/dunova/antigravity-hub/releases/latest):
+## Install
 
-- **Apple Silicon (`arm64`)**: [`Antigravity-Hub-v5.7.0-macos-arm64.dmg`](https://github.com/dunova/antigravity-hub/releases/download/v5.7.0/Antigravity-Hub-v5.7.0-macos-arm64.dmg)
-- **Intel (`x86_64`)**: [`Antigravity-Hub-v5.7.0-macos-x86_64.dmg`](https://github.com/dunova/antigravity-hub/releases/download/v5.7.0/Antigravity-Hub-v5.7.0-macos-x86_64.dmg)
+### macOS
 
-Drag **Antigravity Hub.app** to **Applications** and launch. Everything is bundled inside the app (zero Xcode, Homebrew, or Python setup required).
+Download from [GitHub Releases](https://github.com/dunova/antigravity-hub/releases/latest), drag **Antigravity Hub.app** to **Applications**, and launch (self-contained, no Homebrew or Python setup required):
 
-> **macOS Sequoia first launch**: If Gatekeeper blocks an unsigned build, open **System Settings > Privacy & Security > Open Anyway**, or run:
-> ```bash
-> xattr -dr com.apple.quarantine "/Applications/Antigravity Hub.app"
-> ```
+- **Apple Silicon**: [`Antigravity-Hub-v5.7.0-macos-arm64.dmg`](https://github.com/dunova/antigravity-hub/releases/download/v5.7.0/Antigravity-Hub-v5.7.0-macos-arm64.dmg)
+- **Intel**: [`Antigravity-Hub-v5.7.0-macos-x86_64.dmg`](https://github.com/dunova/antigravity-hub/releases/download/v5.7.0/Antigravity-Hub-v5.7.0-macos-x86_64.dmg)
 
-### Linux (`x86_64` AppImage & Arch `PKGBUILD`)
+<details>
+<summary>First launch on macOS Sequoia / Gatekeeper note</summary>
 
-**Universal installer** (tag-pinned, verifies `SHA256SUMS.txt`, sets up desktop entry, icons, and optional `systemd --user` daemon):
+For ad-hoc signed builds, open **System Settings > Privacy & Security > Open Anyway**, or run:
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/Antigravity Hub.app"
+```
+
+See the [macOS Guide](docs/macos-guide.md) for login daemon setup and Homebrew Cask.
+
+</details>
+
+### Linux
+
+Run the tag-pinned installer (verifies `SHA256SUMS.txt` and sets up desktop entry, icons, and optional `systemd --user` service):
 
 ```bash
 curl -fsSL https://github.com/dunova/antigravity-hub/releases/download/v5.7.0/install.sh | bash
 ```
 
-**Portable AppImage**: Download [`Antigravity-Hub-v5.7.0-linux-x86_64.AppImage`](https://github.com/dunova/antigravity-hub/releases/download/v5.7.0/Antigravity-Hub-v5.7.0-linux-x86_64.AppImage) directly from Releases.
+Or download the portable AppImage directly: [`Antigravity-Hub-v5.7.0-linux-x86_64.AppImage`](https://github.com/dunova/antigravity-hub/releases/download/v5.7.0/Antigravity-Hub-v5.7.0-linux-x86_64.AppImage).
 
-**Arch Linux / Omarchy (`PKGBUILD`)**:
+<details>
+<summary>Arch Linux package &amp; building from source</summary>
 
 ```bash
-git clone https://github.com/dunova/antigravity-hub.git
-cd antigravity-hub
+git clone https://github.com/dunova/antigravity-hub.git && cd antigravity-hub
 ./bin/install --pkg
 systemctl --user enable --now antigravity-hub.service
 ```
 
-## Highlights
+See the [Linux Guide](docs/linux-guide.md) for non-root source builds and desktop integration.
 
-- **Dual-Window `5H` + `Weekly` Telemetry**: Tracks Gemini and Claude `5H` sliding windows and `Weekly` caps side by side with tabular countdowns, automatic `0% Capped` short-circuiting, and non-blocking singleflight refresh.
-- **Zero-Proxy Local Keychain Switching**: Swaps active credentials directly in Linux Secret Service or macOS Keychain with no proxy server, no relay, and no IDE traffic interception.
-- **Zero-Config LAN / VLAN Multi-Device Sync**: Opt-in local-network coordination keeps multiple machines from rotating onto the same account using one-way SHA-256 fingerprints with zero public internet traffic.
-- **Privacy Mask & Vim Keyboard Control**: Press `M` to mask every account identifier as `******` for screen sharing, navigate the `544px` native UI (Qt6 QML on Linux, Swift `WKWebView` on macOS) with `J`/`K`/`Enter`/`/`/`?`, and keep auto-rotation running headless in the background.
+</details>
 
-## Gallery
-
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/assets/preview-masked.png" alt="Privacy Mask Mode" width="100%" />
-      <br />
-      <sub><b>Privacy Mask (<code>M</code>)</b>: full <code>******</code> identifier masking</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/assets/preview-settings.png" alt="Preferences Dialog" width="100%" />
-      <br />
-      <sub><b>Preferences</b>: rotation policy, thresholds, warmup, multi-device sync, theme</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/assets/preview-add-account.png" alt="Account Onboarding Dialog" width="100%" />
-      <br />
-      <sub><b>Account Onboarding</b>: active keychain ingest, isolated OAuth, JSON import</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/assets/preview-help.png" alt="Keyboard Shortcuts Overlay" width="100%" />
-      <br />
-      <sub><b>Shortcuts Overlay (<code>?</code>)</b>: full keyboard-driven control</sub>
-    </td>
-  </tr>
-</table>
+## Inside the App
 
 <p align="center">
-  <img src="docs/assets/showcase-platforms.png" alt="Linux Qt6 and macOS WKWebView Side-by-Side" width="100%" />
-  <br />
-  <sub><b>Cross-Platform Parity</b>: Linux Qt6 QML (left) and macOS Swift <code>WKWebView</code> (right)</sub>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/feature-strip-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/feature-strip-light.png" />
+    <img src="docs/assets/feature-strip-dark.png" alt="Antigravity Hub preferences, account onboarding, and privacy mask panels" width="100%" />
+  </picture><br />
+  <sub>Preferences &amp; LAN sync, one-click account onboarding, and instant <code>******</code> privacy mask (<code>M</code>).</sub>
 </p>
+
+## How It Works
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg" />
+    <img src="docs/assets/architecture-dark.svg" alt="Antigravity Hub zero-proxy local architecture" width="100%" />
+  </picture>
+</p>
+
+### Security
+
+- **Zero Proxy, Zero Interception**: Your IDE connects directly to official Google endpoints. Antigravity Hub never proxies, logs, or inspects your model traffic.
+- **100% Local & Zero Telemetry**: Credentials and quota caches remain strictly in your OS keychain and `~/.antigravity_hub/`, with no cloud sync, analytics, or crash reporting.
+- **Private LAN Coordination**: Optional multi-device sync exchanges only one-way SHA-256 hashes on your local network or VPN, with local controls bound strictly to `127.0.0.1:18088`. See [SECURITY.md](SECURITY.md).
 
 ## Keyboard Shortcuts
 
+<details>
+<summary>View full keyboard reference (press <code>?</code> anytime inside the app)</summary>
+
 | Key | Action | Key | Action |
 | :--- | :--- | :--- | :--- |
-| `J` / `K` or `↓` / `↑` | Move row selection | `R` / `Ctrl+R` / `F5` | Refresh all quotas |
-| `Enter` | Switch to selected account | `M` (`Cmd+D` on macOS) | Toggle privacy mask (`******`) |
+| `J` / `K` or `↓` / `↑` | Move row selection | `R` / `Ctrl+R` / `Cmd+R` | Refresh all quotas |
+| `Enter` | Switch to selected account | `M` / `Cmd+D` | Toggle privacy mask (`******`) |
 | `PgUp` / `PgDn` | Change page (20 per page) | `T` | Cycle theme (Auto / Dark / Light) |
-| `/` / `Ctrl+F` | Focus search input | `S` (`Cmd+,` on macOS) | Open Preferences |
+| `/` / `Ctrl+F` / `Cmd+F` | Focus search input | `S` / `Cmd+,` | Open Preferences |
 | `Esc` | Dismiss modal or clear search | `?` / `F1` | Toggle shortcuts overlay |
 
-## Security & Privacy
-
-- **100% Local Storage**: Credentials, tokens, and quota caches remain strictly in `~/.antigravity_hub/` and your OS keychain.
-- **Zero Proxy & Zero Telemetry**: Traffic flows directly from your host to official Google endpoints with no analytics, crash reporters, or relay servers.
-- **Hardened Localhost API**: Bound exclusively to `127.0.0.1:18088` with strict IPv6-safe `Host` and same-origin CSRF checks, CSP-hardened OAuth callbacks with single-use 32-byte `state`, and token-redacted `/api/status` and `/api/health`.
-- **Responsible Disclosure**: See [SECURITY.md](SECURITY.md) to report security vulnerabilities.
+</details>
 
 ## Documentation
 
-- [macOS Guide](docs/macos-guide.md) · [Linux Guide](docs/linux-guide.md) · [Configuration & Local API](docs/configuration.md) · [Architecture](docs/architecture.md)
-- [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [MIT License](LICENSE)
+[macOS Guide](docs/macos-guide.md) · [Linux Guide](docs/linux-guide.md) · [Configuration & Local API](docs/configuration.md) · [Architecture](docs/architecture.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT License](LICENSE)

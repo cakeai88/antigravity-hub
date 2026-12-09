@@ -1,0 +1,216 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 340" width="1160" height="340" role="img" aria-label="Antigravity Hub 零中转本地安全架构">
+  <defs>
+    <pattern id="grid-zl" width="28" height="28" patternUnits="userSpaceOnUse">
+      <path d="M 28 0 L 0 0 0 28" fill="none" stroke="#1B4D3E" stroke-opacity="0.045" stroke-width="1"/>
+    </pattern>
+    <filter id="card-shadow-zl" x="-6%" y="-6%" width="112%" height="118%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="4"/>
+      <feOffset dx="0" dy="3" result="offsetblur"/>
+      <feFlood flood-color="#0F261D" flood-opacity="0.06"/>
+      <feComposite in2="offsetblur" operator="in"/>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="hub-shadow-zl" x="-6%" y="-6%" width="112%" height="118%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="6"/>
+      <feOffset dx="0" dy="4" result="offsetblur"/>
+      <feFlood flood-color="#1B4D3E" flood-opacity="0.11"/>
+      <feComposite in2="offsetblur" operator="in"/>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <linearGradient id="hub-top-bar-zl" gradientUnits="userSpaceOnUse" x1="436" y1="29" x2="748" y2="29">
+      <stop offset="0%" stop-color="#1B4D3E" stop-opacity="0.35"/>
+      <stop offset="50%" stop-color="#1B4D3E" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#1B4D3E" stop-opacity="0.35"/>
+    </linearGradient>
+    <marker id="arrow-green-zl" viewBox="0 0 10 10" refX="7.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 L 2.8 5 Z" fill="#1B4D3E"/>
+    </marker>
+    <marker id="arrow-muted-zl" viewBox="0 0 10 10" refX="7.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 L 2.8 5 Z" fill="#467362"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="1160" height="340" rx="14" fill="#F6F5F0"/>
+  <rect width="1160" height="340" rx="14" fill="url(#grid-zl)"/>
+  <rect x="0.75" y="0.75" width="1158.5" height="338.5" rx="13.25" fill="none" stroke="#CFDAD4" stroke-width="1.5"/>
+
+  <!-- ZONE 1: 局域网 / Tailscale 多设备协同（可选） -->
+  <g>
+    <rect x="28" y="28" width="292" height="284" rx="10" fill="#FFFFFF" stroke="#B9CBC2" stroke-width="1.2" stroke-dasharray="5 4" filter="url(#card-shadow-zl)"/>
+    <!-- Network icon + Eyebrow -->
+    <g transform="translate(46, 44)" stroke="#1B4D3E" fill="none">
+      <circle cx="7" cy="2.6" r="1.7" fill="#1B4D3E" stroke="none"/>
+      <circle cx="2.6" cy="11" r="1.7" fill="#1B4D3E" stroke="none"/>
+      <circle cx="11.4" cy="11" r="1.7" fill="#1B4D3E" stroke="none"/>
+      <path d="M6.1 4.1L3.5 9.4M7.9 4.1L10.5 9.4M4.3 11H9.7" stroke-width="1.2" stroke-opacity="0.7"/>
+    </g>
+    <text x="67" y="55" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#1B4D3E">局域网 / Tailscale 协同（可选）</text>
+
+    <!-- Peer 1 (当前活跃) -->
+    <g transform="translate(44, 74)">
+      <rect width="260" height="48" rx="6" fill="#F1F7F4" stroke="#1B4D3E" stroke-opacity="0.65" stroke-width="1.2"/>
+      <rect x="0.5" y="7" width="3" height="34" rx="1.5" fill="#1B4D3E"/>
+      <rect x="13" y="12" width="24" height="24" rx="5" fill="#1B4D3E"/>
+      <text x="25" y="28.5" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12" font-weight="700" fill="#FFFFFF">1</text>
+      <text x="48" y="22" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="13" font-weight="600" fill="#0F1B16">主力工作站</text>
+      <text x="48" y="38" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="10.5" fill="#4E6359">alex.dev</text>
+      <rect x="186" y="14" width="62" height="20" rx="4" fill="#1B4D3E"/>
+      <text x="217" y="27.8" text-anchor="middle" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="10" font-weight="600" fill="#FFFFFF">当前活跃</text>
+    </g>
+
+    <!-- Peer 2 (互斥避让) -->
+    <g transform="translate(44, 132)">
+      <rect width="260" height="48" rx="6" fill="#FAFBF9" stroke="#D5DFD9" stroke-width="1"/>
+      <rect x="13" y="12" width="24" height="24" rx="5" fill="#E8F0EC" stroke="#99B5A8" stroke-width="1"/>
+      <text x="25" y="28.5" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12" font-weight="700" fill="#1B4D3E">2</text>
+      <text x="48" y="22" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="13" font-weight="600" fill="#1A2923">便携笔记本</text>
+      <text x="48" y="38" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="10.5" fill="#5A6F65">elena.ops</text>
+      <rect x="186" y="14" width="62" height="20" rx="4" fill="#EFF3F1" stroke="#CBD7D1" stroke-width="1"/>
+      <text x="217" y="27.8" text-anchor="middle" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="10" font-weight="600" fill="#4E6359">互斥避让</text>
+    </g>
+
+    <!-- Peer 3 (互斥避让) -->
+    <g transform="translate(44, 190)">
+      <rect width="260" height="48" rx="6" fill="#FAFBF9" stroke="#D5DFD9" stroke-width="1"/>
+      <rect x="13" y="12" width="24" height="24" rx="5" fill="#E8F0EC" stroke="#99B5A8" stroke-width="1"/>
+      <text x="25" y="28.5" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12" font-weight="700" fill="#1B4D3E">3</text>
+      <text x="48" y="22" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="13" font-weight="600" fill="#1A2923">备用算力机</text>
+      <text x="48" y="38" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="10.5" fill="#5A6F65">marcus.ai</text>
+      <rect x="186" y="14" width="62" height="20" rx="4" fill="#EFF3F1" stroke="#CBD7D1" stroke-width="1"/>
+      <text x="217" y="27.8" text-anchor="middle" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="10" font-weight="600" fill="#4E6359">互斥避让</text>
+    </g>
+
+    <!-- LAN Guarantee Footer -->
+    <g transform="translate(44, 252)">
+      <rect width="260" height="44" rx="6" fill="#F4F8F6" stroke="#D1DDD7" stroke-width="1"/>
+      <rect x="11" y="11" width="22" height="22" rx="4" fill="#E4EFE9" stroke="#B6CEC2" stroke-width="1"/>
+      <g transform="translate(15, 15)" stroke="#1B4D3E" fill="none" stroke-width="1.35" stroke-linecap="round">
+        <path d="M5 1.8L3.8 12.2M10.2 1.8L9 12.2M2 5H12.2M1.8 9H12"/>
+      </g>
+      <text x="43" y="20" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="11.5" font-weight="600" fill="#143329">仅传单向 SHA-256 指纹</text>
+      <text x="43" y="35.5" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="10.5" fill="#52675D">零公网发包 · 零凭据出机</text>
+    </g>
+  </g>
+
+  <!-- CONNECTOR 1: LAN Peer <-> Hub -->
+  <g>
+    <circle cx="320" cy="170" r="3.5" fill="#FFFFFF" stroke="#467362" stroke-width="1.5"/>
+    <circle cx="416" cy="170" r="3.5" fill="#FFFFFF" stroke="#1B4D3E" stroke-width="1.6"/>
+    <line x1="330" y1="170" x2="406" y2="170" stroke="#467362" stroke-width="1.6" stroke-dasharray="4 3.5" marker-start="url(#arrow-muted-zl)" marker-end="url(#arrow-muted-zl)"/>
+    <text x="368" y="153" text-anchor="middle" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="11" font-weight="600" fill="#325547">局域网直连</text>
+    <text x="368" y="191" text-anchor="middle" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="9.5" fill="#5A6F65">SHA-256</text>
+  </g>
+
+  <!-- ZONE 2: Local Antigravity Hub Engine (Hero Centerpiece) -->
+  <g>
+    <rect x="416" y="28" width="352" height="284" rx="10" fill="#FFFFFF" stroke="#1B4D3E" stroke-width="1.8" filter="url(#hub-shadow-zl)"/>
+    <!-- Subtle top accent sheen -->
+    <line x1="436" y1="28.9" x2="748" y2="28.9" stroke="url(#hub-top-bar-zl)" stroke-width="2.2" stroke-linecap="round"/>
+
+    <!-- Header: Brand Logo + Title + Localhost Pill -->
+    <g transform="translate(434, 46)">
+      <rect width="36" height="36" rx="8" fill="#0F1E19" stroke="#244438" stroke-width="1.2"/>
+      <g transform="translate(6, 6.5)">
+        <path d="M12 2.1L21.7 20.9H17.8L12 9.3L6.2 20.9H2.3L12 2.1Z" fill="#EFF5F2"/>
+        <path d="M12 14.6L14.7 17.5L12 20.4L9.3 17.5L12 14.6Z" fill="#8BCBB1"/>
+      </g>
+    </g>
+    <text x="482" y="62" font-family="'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif" font-size="16" font-weight="700" fill="#0F1B16" letter-spacing="-0.2">Antigravity Hub</text>
+    <text x="482" y="79" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="11" font-weight="600" fill="#1B4D3E">100% 本地守护中枢</text>
+
+    <!-- Localhost badge -->
+    <g transform="translate(656, 52)">
+      <rect width="94" height="24" rx="12" fill="#ECF4F0" stroke="#B6CEC2" stroke-width="1"/>
+      <circle cx="13" cy="12" r="3" fill="#1B4D3E"/>
+      <text x="23" y="15.8" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="10.5" font-weight="600" fill="#1B4D3E">127.0.0.1</text>
+    </g>
+
+    <!-- Header Divider -->
+    <line x1="434" y1="98" x2="750" y2="98" stroke="#DCE5E0" stroke-width="1"/>
+
+    <!-- Module 1: Quota Watchdog -->
+    <g transform="translate(434, 114)">
+      <rect width="316" height="54" rx="6" fill="#F5F9F7" stroke="#D3DFD9" stroke-width="1"/>
+      <rect x="12" y="12" width="30" height="30" rx="6" fill="#E6F1EC" stroke="#B7D0C4" stroke-width="1"/>
+      <path d="M17.5 27.5H21L23.2 21.5L26.2 32.5L28.8 25.2L30.5 27.5H36.5" fill="none" stroke="#1B4D3E" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="54" y="24.5" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="13" font-weight="600" fill="#0F1B16">5H + 周配额双窗看门狗</text>
+      <text x="54" y="42" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="11" fill="#52675D">Gemini 与 Claude 实时倒计时遥测</text>
+    </g>
+
+    <!-- Module 2: Atomic OS Keychain Swap -->
+    <g transform="translate(434, 178)">
+      <rect width="316" height="54" rx="6" fill="#FBF8F1" stroke="#E5D7B8" stroke-width="1"/>
+      <rect x="12" y="12" width="30" height="30" rx="6" fill="#F6EBD0" stroke="#DFC384" stroke-width="1"/>
+      <circle cx="23.5" cy="27" r="3.4" fill="none" stroke="#B4760C" stroke-width="1.7"/>
+      <path d="M27 27H34.5M32 27V29.8M34.5 27V29.3" fill="none" stroke="#B4760C" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="54" y="24.5" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="13" font-weight="600" fill="#0F1B16">系统钥匙串原子热切号</text>
+      <text x="54" y="42" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="11" fill="#5E5644">直写原生系统钥匙串，无需手工登录</text>
+    </g>
+
+    <!-- Module 3: Zero Proxy -->
+    <g transform="translate(434, 242)">
+      <rect width="316" height="54" rx="6" fill="#F5F9F7" stroke="#D3DFD9" stroke-width="1"/>
+      <rect x="12" y="12" width="30" height="30" rx="6" fill="#E6F1EC" stroke="#B7D0C4" stroke-width="1"/>
+      <path d="M27 18.8L33.5 21.3V26.2C33.5 30.2 30.7 33.1 27 34.4C23.3 33.1 20.5 30.2 20.5 26.2V21.3L27 18.8Z" fill="none" stroke="#1B4D3E" stroke-width="1.65" stroke-linejoin="round"/>
+      <path d="M24.2 26.8L26.1 28.7L30 24.8" fill="none" stroke="#1B4D3E" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="54" y="24.5" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="13" font-weight="600" fill="#0F1B16">零反代 · 零中转 · 零截流</text>
+      <text x="54" y="42" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="11" fill="#52675D">IDE 仍直连 Google 官方推理接口</text>
+    </g>
+  </g>
+
+  <!-- CONNECTOR 2: Hub -> Official Google Endpoints -->
+  <g>
+    <circle cx="768" cy="170" r="4" fill="#1B4D3E"/>
+    <circle cx="868" cy="170" r="3.5" fill="#FFFFFF" stroke="#1B4D3E" stroke-width="1.6"/>
+    <line x1="774" y1="170" x2="860" y2="170" stroke="#1B4D3E" stroke-width="2.2" marker-end="url(#arrow-green-zl)"/>
+    <text x="818" y="152" text-anchor="middle" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="11" font-weight="700" fill="#1B4D3E">本机直连</text>
+    <text x="818" y="191" text-anchor="middle" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="10" fill="#52675D">HTTPS · 无中转</text>
+  </g>
+
+  <!-- ZONE 3: 官方直连端点 -->
+  <g>
+    <rect x="868" y="28" width="264" height="284" rx="10" fill="#FFFFFF" stroke="#C2D2CA" stroke-width="1.3" filter="url(#card-shadow-zl)"/>
+    <!-- Cloud icon + Eyebrow -->
+    <g transform="translate(954, 43)" fill="none" stroke="#1B4D3E" stroke-width="1.3" stroke-linejoin="round">
+      <path d="M4.2 11.4H11C12.3 11.4 13.4 10.3 13.4 9C13.4 7.7 12.5 6.7 11.3 6.5C10.9 4.5 9.1 3 7 3C4.8 3 3.1 4.6 2.8 6.8C1.7 7.2 1 8.1 1 9.3C1 10.5 2 11.4 3.2 11.4H4.2Z"/>
+    </g>
+    <text x="974" y="55" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#1B4D3E">官方直连端点</text>
+
+    <!-- Title Block -->
+    <text x="1000" y="96" text-anchor="middle" font-family="'Inter', -apple-system, BlinkMacSystemFont, system-ui, sans-serif" font-size="18" font-weight="700" fill="#0F1B16" letter-spacing="-0.2">Google Cloud Code</text>
+    <text x="1000" y="118" text-anchor="middle" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="12.5" fill="#4E6359">配额查询与 OAuth 鉴权</text>
+
+    <!-- Protocol Row 1 -->
+    <g transform="translate(886, 140)">
+      <rect width="228" height="44" rx="6" fill="#F6F9F7" stroke="#D5DFD9" stroke-width="1"/>
+      <circle cx="16" cy="22" r="3.5" fill="#1B4D3E"/>
+      <text x="29" y="19.5" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="12" font-weight="600" fill="#0F1B16">本机 TLS 1.3 直连</text>
+      <text x="29" y="35" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="10.5" fill="#52675D">无代理、无第三方服务器</text>
+    </g>
+
+    <!-- Protocol Row 2 -->
+    <g transform="translate(886, 194)">
+      <rect width="228" height="44" rx="6" fill="#F6F9F7" stroke="#D5DFD9" stroke-width="1"/>
+      <circle cx="16" cy="22" r="3.5" fill="#1B4D3E"/>
+      <text x="29" y="19.5" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="12" font-weight="600" fill="#0F1B16">官方 OAuth 令牌刷新</text>
+      <text x="29" y="35" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="10.5" fill="#52675D">仅本机发起安全凭据续期</text>
+    </g>
+
+    <!-- Bottom Security Seal -->
+    <g transform="translate(886, 252)">
+      <rect width="228" height="44" rx="6" fill="#E8F3ED" stroke="#B0CCBE" stroke-width="1.1"/>
+      <g transform="translate(37, 15)" fill="none" stroke="#1B4D3E" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2.5" y="6.2" width="9" height="6.3" rx="1.5"/>
+        <path d="M4.5 6.2V4.3C4.5 2.9 5.6 1.8 7 1.8C8.4 1.8 9.5 2.9 9.5 4.3V6.2"/>
+      </g>
+      <text x="58" y="26.5" font-family="'PingFang SC', 'Noto Sans CJK SC', 'Inter', system-ui, sans-serif" font-size="12" font-weight="700" fill="#154033">令牌与凭据永不出本机</text>
+    </g>
+  </g>
+</svg>
