@@ -35,6 +35,7 @@ class BackendController : public QObject
     Q_PROPERTY(bool masked READ isMasked WRITE setMasked NOTIFY maskedChanged)
     Q_PROPERTY(QString themeMode READ themeMode WRITE setThemeMode NOTIFY themeModeChanged)
     Q_PROPERTY(QString activeEmail READ activeEmail NOTIFY activeEmailChanged)
+    Q_PROPERTY(QString switchingEmail READ switchingEmail NOTIFY switchingEmailChanged)
     Q_PROPERTY(QString rotationMode READ rotationMode NOTIFY rotationModeChanged)
     Q_PROPERTY(bool isDaemonActive READ isDaemonActive NOTIFY daemonActiveChanged)
     Q_PROPERTY(bool isManualLocked READ isManualLocked NOTIFY manualLockedChanged)
@@ -56,6 +57,7 @@ public:
     bool isMasked() const { return m_isMasked; }
     QString themeMode() const { return m_themeMode; }
     QString activeEmail() const { return m_activeEmail; }
+    QString switchingEmail() const { return m_switchingEmail; }
     QString rotationMode() const { return m_rotationMode; }
     bool isDaemonActive() const { return m_isDaemonActive; }
     bool isManualLocked() const { return m_isManualLocked; }
@@ -113,6 +115,7 @@ signals:
     void themeModeChanged();
     void languageChanged(const QString &lang);
     void activeEmailChanged();
+    void switchingEmailChanged();
     void rotationModeChanged();
     void daemonActiveChanged();
     void manualLockedChanged();
@@ -170,6 +173,8 @@ private:
     bool m_isMasked = false;
     QString m_themeMode = QStringLiteral("system");
     QString m_activeEmail;
+    QString m_switchingEmail;
+    quint64 m_switchSeq = 0;
     QString m_rotationMode = QStringLiteral("gemini");
     bool m_isDaemonActive = true;
     bool m_isManualLocked = false;

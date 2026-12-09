@@ -231,16 +231,69 @@ void BackendController::switchAccount(const QString &email)
     QString trimmed = email.trimmed();
     if (trimmed.isEmpty()) return;
 
-    // 契约格式: application/x-www-form-urlencoded, 参数名 email
-    QByteArray body = "email=" + QUrl::toPercentEncoding(trimmed);
-    executePost(QStringLiteral("/api/switch"), body, QStringLiteral("application/x-www-form-urlencoded"),
-                tr("Switch Account"), [this, trimmed](const QByteArray &, int) {
+    const QString prevEmail = m_activeEmail;
+    const quint64 seq = ++m_switchSeq;
+
+    // 0ms 瞬时乐观更新 UI：点击立即切换当前行高亮与「在用」状态，不等待后端与 Antigravity 重载
+    if (m_activeEmail.compare(trimmed, Qt::CaseInsensitive) != 0) {
         m_activeEmail = trimmed;
         emit activeEmailChanged();
-        const QString disp = m_isMasked ? AccountModel::computeMaskedUsername(trimmed) : trimmed;
-        emit notificationRequested(tr("Account Switched"),
-                                  tr("Switched to %1").arg(disp), false);
-        checkManualLockState();
+    }
+    if (m_switchingEmail != trimmed) {
+        m_switchingEmail = trimmed;
+        emit switchingEmailChanged();
+    }
+    if (m_accountModel) {
+        m_accountModel->applyOptimisticActiveEmail(trimmed);
+    }
+
+    // 契约格式: application/x-www-form-urlencoded + Accept: application/json（免除服务端冗余 SSR 渲染）
+    QByteArray body = "email=" + QUrl::toPercentEncoding(trimmed);
+    QNetworkRequest request = createRequest(QStringLiteral("/api/switch"));
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
+    request.setRawHeader("Accept", "application/json");
+
+    QNetworkReply *reply = m_nam->post(request, body);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, trimmed, prevEmail, seq]() {
+        const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray respBody = reply->readAll();
+        Q_UNUSED(respBody);
+
+        const bool isLatest = (seq == m_switchSeq);
+        if (isLatest && !m_switchingEmail.isEmpty()) {
+            m_switchingEmail.clear();
+            emit switchingEmailChanged();
+        }
+
+        if (reply->error() == QNetworkReply::NoError && statusCode >= 200 && statusCode < 300) {
+            if (isLatest) {
+                const QString disp = m_isMasked ? AccountModel::computeMaskedUsername(trimmed) : trimmed;
+                emit notificationRequested(tr("Account Switched"),
+                                          tr("Switched to %1").arg(disp), false);
+                emit operationCompleted(tr("Switch Account"), true, QStringLiteral("Success"));
+                checkManualLockState();
+            }
+        } else if (isLatest) {
+            // 仅当为最新一次切号且服务端明确失败时回滚 UI
+            if (m_activeEmail != prevEmail) {
+                m_activeEmail = prevEmail;
+                emit activeEmailChanged();
+            }
+            if (m_accountModel) {
+                m_accountModel->rollbackOptimisticActiveEmail(prevEmail);
+            }
+            QString errStr = reply->errorString();
+            if (reply->error() == QNetworkReply::ConnectionRefusedError) {
+                if (m_isDaemonActive) {
+                    m_isDaemonActive = false;
+                    emit daemonActiveChanged();
+                }
+                errStr = tr("Cannot connect to hub daemon (127.0.0.1:18088). Is antigravity-hub.service running?");
+            }
+            emit notificationRequested(tr("%1 Failed").arg(tr("Switch Account")), errStr, true);
+            emit operationCompleted(tr("Switch Account"), false, errStr);
+        }
+        reply->deleteLater();
     });
 }
 

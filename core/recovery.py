@@ -172,7 +172,7 @@ class AntigravitySessionRecoveryManager:
         except Exception:
             return 0.0
 
-    def query_live_cascade_trajectories(self, timeout_sec: float = 10.0) -> Dict[str, Any]:
+    def query_live_cascade_trajectories(self, timeout_sec: float = 2.5) -> Dict[str, Any]:
         """
         【权威运行时真源查询】直连运行中的 Antigravity language_server，调用原生 RPC
         GetAllCascadeTrajectories 获取全部会话当前真实运行状态：
@@ -454,6 +454,25 @@ class AntigravitySessionRecoveryManager:
 
         return active_subs
 
+    @staticmethod
+    def _read_tail_lines(file_path: str, max_bytes: int = 262144) -> List[str]:
+        """仅读取 transcript 尾部 max_bytes 字节（默认 256KB），避免切号时全量读取数百 MB 历史日志"""
+        try:
+            fsize = os.path.getsize(file_path)
+            with open(file_path, "rb") as f:
+                if fsize > max_bytes:
+                    f.seek(fsize - max_bytes)
+                    raw = f.read()
+                    nl = raw.find(b"\n")
+                    if nl != -1:
+                        raw = raw[nl + 1:]
+                else:
+                    raw = f.read()
+            text = raw.decode("utf-8", errors="ignore")
+            return [l.strip() for l in text.splitlines() if l.strip()]
+        except Exception:
+            return []
+
     def is_session_waiting_for_recovery(self, transcript_path: str) -> bool:
         """
         检查会话尾部是否已经堆叠了一条尚未得到模型响应的【配额已就绪】提示词。
@@ -463,8 +482,7 @@ class AntigravitySessionRecoveryManager:
         if not os.path.isfile(transcript_path):
             return False
         try:
-            with open(transcript_path, "r", encoding="utf-8") as f:
-                lines = [l.strip() for l in f if l.strip()]
+            lines = self._read_tail_lines(transcript_path, max_bytes=65536)
             for l in reversed(lines[-25:]):
                 d = json.loads(l)
                 ttype = d.get("type", "")
@@ -532,9 +550,34 @@ class AntigravitySessionRecoveryManager:
         fallback_cap = min(max_idle_seconds, 300)
         running_cap = max(max_idle_seconds, 2700)
 
-        for session_id in os.listdir(self.brain_dir):
+        # 🚀 O(活跃会话) 极速剪枝：LS 在线态仅检查内存态 RUNNING / 近期 ERROR 候选，彻底消灭 2000+ 目录 650MB 历史日志全扫
+        if has_live_ls:
+            candidate_ids: List[str] = []
+            for cid, traj in live_trajectories.items():
+                if not isinstance(traj, dict):
+                    continue
+                tmeta = traj.get("trajectoryMetadata") or {}
+                if tmeta.get("parentConversationId") or int(tmeta.get("nestingDepth") or 0) > 0 or (tmeta.get("subagentSpec") is not None):
+                    continue
+                ls_status = str(traj.get("status", ""))
+                term_reason = str(traj.get("latestExecutorTerminationReason", ""))
+                is_run = (ls_status == "CASCADE_RUN_STATUS_RUNNING") or (cid in running_roots)
+                if is_run:
+                    candidate_ids.append(cid)
+                    continue
+                if ls_status == "CASCADE_RUN_STATUS_IDLE" and term_reason == "EXECUTOR_TERMINATION_REASON_ERROR":
+                    ls_mtime = self._parse_iso_timestamp(traj.get("lastModifiedTime", ""))
+                    if ls_mtime <= 0.0 or (now - ls_mtime) <= (error_grace_seconds + 60):
+                        candidate_ids.append(cid)
+        else:
+            candidate_ids = [
+                sid for sid in os.listdir(self.brain_dir)
+                if not sid.startswith(".") and sid != "tempmediaStorage"
+            ]
+
+        for session_id in candidate_ids:
             sess_path = os.path.join(self.brain_dir, session_id)
-            if not os.path.isdir(sess_path) or session_id.startswith(".") or session_id == "tempmediaStorage":
+            if not os.path.isdir(sess_path):
                 continue
 
             transcript_path = os.path.join(sess_path, ".system_generated", "logs", "transcript.jsonl")
@@ -546,10 +589,18 @@ class AntigravitySessionRecoveryManager:
 
             try:
                 root_mtime = os.path.getmtime(transcript_path)
-                eff_mtime = self.get_effective_session_mtime(sess_path, root_mtime)
+                if not has_live_ls:
+                    # 离线回退先按 mtime 快速剪枝，避免打开数千个陈旧历史会话文件
+                    sub_dir_fb = os.path.join(sess_path, ".system_generated", "subagents")
+                    if (now - root_mtime) > fallback_cap and not os.path.isdir(sub_dir_fb):
+                        continue
+                    eff_mtime = self.get_effective_session_mtime(sess_path, root_mtime)
+                    if (now - eff_mtime) > fallback_cap:
+                        continue
+                else:
+                    eff_mtime = self.get_effective_session_mtime(sess_path, root_mtime)
 
-                with open(transcript_path, "r", encoding="utf-8") as f:
-                    lines = [l.strip() for l in f if l.strip()]
+                lines = self._read_tail_lines(transcript_path, max_bytes=262144)
                 if len(lines) < 3:
                     continue
 
@@ -586,8 +637,6 @@ class AntigravitySessionRecoveryManager:
                         # CASCADE_RUN_STATUS_IDLE + NO_TOOL_CALL / USER_CANCELED / 过期 ERROR -> 坚决跳过
                         continue
                 else:
-                    if (now - eff_mtime) > fallback_cap:
-                        continue
                     if not self.is_root_user_session(session_id):
                         continue
                     active_subs_fb = self.get_active_subagents_for_session(
@@ -658,8 +707,6 @@ class AntigravitySessionRecoveryManager:
             tmp_path = f"{self.snapshot_path}.tmp.{os.getpid()}"
             with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(payload, f, indent=2, ensure_ascii=False)
-                f.flush()
-                os.fsync(f.fileno())
             os.replace(tmp_path, self.snapshot_path)
             logger.info(f"📸 [轮换前快照] 精准锁定 {len(sessions)} 个真正活跃的主会话 -> {self.snapshot_path}")
         except Exception as e:

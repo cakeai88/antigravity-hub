@@ -295,7 +295,17 @@ void AccountModel::loadFromDisk() {
     }
 
     const QJsonObject root = doc.object();
-    const QString activeEmail = root.value(QStringLiteral("active_email")).toString();
+    QString activeEmail = root.value(QStringLiteral("active_email")).toString();
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (!m_optimisticActiveEmail.isEmpty()) {
+        if (activeEmail.compare(m_optimisticActiveEmail, Qt::CaseInsensitive) == 0 || nowMs >= m_optimisticUntilMs) {
+            m_optimisticActiveEmail.clear();
+            m_optimisticUntilMs = 0;
+        } else {
+            // 磁盘写入尚未到达前防止旧的 watcher 事件触发 UI 回弹闪回
+            activeEmail = m_optimisticActiveEmail;
+        }
+    }
     const QJsonObject accountsObj = root.value(QStringLiteral("accounts")).toObject();
 
     const qint64 nowEpoch = QDateTime::currentSecsSinceEpoch();
@@ -685,21 +695,121 @@ void AccountModel::loadFromDisk() {
     // 同时注入局域网多机防撞号宿主机角标 (仅多机在线时非空)
     for (auto &itItem : newItems) {
         itItem.maskedDisplayName = itItem.username.isEmpty() ? QString() : QStringLiteral("******");
-        itItem.fleetNodes = m_fleetEmailNodes.value(itItem.email.trimmed().toLower());
+        QStringList nodes = m_fleetEmailNodes.value(itItem.email.trimmed().toLower());
+        if (!m_optimisticActiveEmail.isEmpty() && !m_selfFleetNode.isEmpty()) {
+            const bool isOptTarget = (itItem.email.compare(m_optimisticActiveEmail, Qt::CaseInsensitive) == 0);
+            if (isOptTarget && !nodes.contains(m_selfFleetNode)) {
+                nodes.append(m_selfFleetNode);
+            } else if (!isOptTarget) {
+                nodes.removeAll(m_selfFleetNode);
+            }
+        }
+        itItem.fleetNodes = nodes;
     }
 
-    beginResetModel();
-    m_accounts = std::move(newItems);
-    m_activeEmail = activeEmail;
+    const bool activeChanged = (m_activeEmail.compare(activeEmail, Qt::CaseInsensitive) != 0);
     const bool syncTsChanged = (m_lastPoolSyncTs != maxPoolTs);
-    m_lastPoolSyncTs = maxPoolTs;
-    endResetModel();
+    bool sameShape = (newItems.size() == m_accounts.size() && !m_accounts.isEmpty());
+    if (sameShape) {
+        for (int i = 0; i < newItems.size(); ++i) {
+            if (newItems[i].email.compare(m_accounts[i].email, Qt::CaseInsensitive) != 0) {
+                sameShape = false;
+                break;
+            }
+        }
+    }
 
-    emit activeEmailChanged(m_activeEmail);
+    if (sameShape) {
+        // 就地增量更新：彻底避免 beginResetModel 销毁重建 QML delegate 引发的滚动跳动与视觉闪烁
+        m_accounts = std::move(newItems);
+        m_activeEmail = activeEmail;
+        m_lastPoolSyncTs = maxPoolTs;
+        emit dataChanged(index(0), index(m_accounts.size() - 1));
+    } else {
+        beginResetModel();
+        m_accounts = std::move(newItems);
+        m_activeEmail = activeEmail;
+        m_lastPoolSyncTs = maxPoolTs;
+        endResetModel();
+    }
+
+    if (activeChanged || !sameShape) {
+        emit activeEmailChanged(m_activeEmail);
+    }
     if (syncTsChanged) {
         emit lastPoolSyncTsChanged();
     }
-    emit countChanged();
+    if (!sameShape) {
+        emit countChanged();
+    }
+}
+
+void AccountModel::applyOptimisticActiveEmail(const QString &email) {
+    const QString trimmed = email.trimmed();
+    if (trimmed.isEmpty()) return;
+
+    m_optimisticActiveEmail = trimmed;
+    m_optimisticUntilMs = QDateTime::currentMSecsSinceEpoch() + 5000;
+
+    const bool activeChanged = (m_activeEmail.compare(trimmed, Qt::CaseInsensitive) != 0);
+    m_activeEmail = trimmed;
+
+    for (int i = 0; i < m_accounts.size(); ++i) {
+        auto &acc = m_accounts[i];
+        const bool nextActive = (acc.email.compare(trimmed, Qt::CaseInsensitive) == 0);
+        const QString nextStatus = nextActive
+            ? QStringLiteral("ACTIVE")
+            : (acc.gemini38QuotaW < 0.01
+                ? QStringLiteral("EXHAUSTED")
+                : (acc.isBlocked ? QStringLiteral("BLOCKED") : QStringLiteral("STANDBY")));
+
+        QStringList nextNodes = acc.fleetNodes;
+        if (!m_selfFleetNode.isEmpty()) {
+            if (nextActive && !nextNodes.contains(m_selfFleetNode)) {
+                nextNodes.append(m_selfFleetNode);
+            } else if (!nextActive) {
+                nextNodes.removeAll(m_selfFleetNode);
+            }
+        }
+
+        const bool rowDirty = (acc.isActive != nextActive) || (acc.status != nextStatus) || (acc.fleetNodes != nextNodes);
+        if (rowDirty) {
+            acc.isActive = nextActive;
+            acc.status = nextStatus;
+            acc.fleetNodes = nextNodes;
+            const QModelIndex idx = index(i);
+            emit dataChanged(idx, idx, {IsActiveRole, StatusRole, FleetNodesRole});
+        }
+    }
+
+    if (activeChanged) {
+        emit activeEmailChanged(m_activeEmail);
+    }
+}
+
+void AccountModel::rollbackOptimisticActiveEmail(const QString &prevEmail) {
+    m_optimisticActiveEmail.clear();
+    m_optimisticUntilMs = 0;
+
+    const QString trimmed = prevEmail.trimmed();
+    m_activeEmail = trimmed;
+    for (int i = 0; i < m_accounts.size(); ++i) {
+        auto &acc = m_accounts[i];
+        const bool nextActive = (!trimmed.isEmpty() && acc.email.compare(trimmed, Qt::CaseInsensitive) == 0);
+        const QString nextStatus = nextActive
+            ? QStringLiteral("ACTIVE")
+            : (acc.gemini38QuotaW < 0.01
+                ? QStringLiteral("EXHAUSTED")
+                : (acc.isBlocked ? QStringLiteral("BLOCKED") : QStringLiteral("STANDBY")));
+        if (acc.isActive != nextActive || acc.status != nextStatus) {
+            acc.isActive = nextActive;
+            acc.status = nextStatus;
+            const QModelIndex idx = index(i);
+            emit dataChanged(idx, idx, {IsActiveRole, StatusRole});
+        }
+    }
+    emit activeEmailChanged(m_activeEmail);
+    reload();
 }
 
 void AccountModel::loadManualLockState() {

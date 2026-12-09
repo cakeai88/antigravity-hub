@@ -345,15 +345,24 @@ def launch_browser_for_auth(url: str, isolated: bool = True, profile_name: str =
 _HUB_WRITE_LOCK = threading.RLock()
 
 
-def atomic_write_json(file_path: str, data: Any, indent: int = 2) -> bool:
+def atomic_write_json(file_path: str, data: Any, indent: int = 2, fsync: bool = True, skip_if_unchanged: bool = False) -> bool:
     with _HUB_WRITE_LOCK:
         try:
+            serialized = json.dumps(data, indent=indent, ensure_ascii=False)
+            if skip_if_unchanged and os.path.isfile(file_path):
+                try:
+                    with open(file_path, "r", encoding="utf-8") as rf:
+                        if rf.read() == serialized:
+                            return True
+                except Exception:
+                    pass
             os.makedirs(os.path.dirname(file_path), exist_ok=True)
             tmp_path = f"{file_path}.tmp.{os.getpid()}.{time.time()}"
             with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=indent, ensure_ascii=False)
-                f.flush()
-                os.fsync(f.fileno())
+                f.write(serialized)
+                if fsync:
+                    f.flush()
+                    os.fsync(f.fileno())
             try:
                 os.replace(tmp_path, file_path)
             except OSError:
@@ -363,7 +372,7 @@ def atomic_write_json(file_path: str, data: Any, indent: int = 2) -> bool:
                 except Exception as ex:
                     logger.warning(f"原子替换失败回退写入: {ex}")
                     with open(file_path, "w", encoding="utf-8") as f:
-                        json.dump(data, f, indent=indent, ensure_ascii=False)
+                        f.write(serialized)
                     try:
                         if os.path.exists(tmp_path):
                             os.remove(tmp_path)
@@ -538,7 +547,7 @@ def set_manual_override_lock(account_email: str, duration_sec: int = 7200, reaso
         "duration_sec": duration_sec,
         "reason": reason
     }
-    atomic_write_json(MANUAL_OVERRIDE_LOCK_PATH, payload)
+    atomic_write_json(MANUAL_OVERRIDE_LOCK_PATH, payload, fsync=False)
     return payload
 
 
@@ -855,6 +864,17 @@ class HubEngine:
         self._triage_local = threading.local()
         self._last_429_rotate_ts: float = 0.0
         self._initial_quota_sync_done = threading.Event()
+        self._switch_state_lock = threading.Lock()
+        self._switch_generation: int = 0
+        self._switch_pending: Optional[Tuple[int, str, str]] = None
+        self._switch_worker_running: bool = False
+        self._switch_status: Dict[str, Any] = {
+            "state": "idle",
+            "email": "",
+            "generation": 0,
+            "updated_at": 0.0,
+            "error": "",
+        }
         self._ensure_storage()
 
     def _get_token_lock(self, key: str) -> threading.Lock:
@@ -1283,7 +1303,7 @@ class HubEngine:
             local_backup_file = os.path.join(BASE_DATA_DIR, "accounts_hub.json")
             try:
                 os.makedirs(os.path.dirname(local_backup_file), exist_ok=True)
-                atomic_write_json(local_backup_file, data)
+                atomic_write_json(local_backup_file, data, fsync=False)
             except Exception as e:
                 logger.warning(f"写入本地 APFS 镜像备份失败: {e}")
 
@@ -1353,7 +1373,8 @@ class HubEngine:
                 "validation_url": acc.get("validation_url") if acc.get("validation_blocked") else None,
                 "validation_blocked_reason": acc.get("validation_blocked_reason") if acc.get("validation_blocked") else None,
             }
-            atomic_write_json(detail_path, detail_doc)
+            if detail_doc != existing_detail:
+                atomic_write_json(detail_path, detail_doc, fsync=False)
 
             idx_accounts.append({
                 "id": acc_id,
@@ -1395,10 +1416,10 @@ class HubEngine:
             "current_account_id": current_account_id or (idx_accounts[0]["id"] if idx_accounts else ""),
             "current_target_ide": "antigravity",
         }
-        atomic_write_json(tools_idx_path, idx_doc)
+        atomic_write_json(tools_idx_path, idx_doc, fsync=False)
 
         pool_cfg_path = os.path.join(os.path.dirname(HUB_DIR), "antigravity_account_pool.json")
-        atomic_write_json(pool_cfg_path, pool_entries)
+        atomic_write_json(pool_cfg_path, pool_entries, fsync=False)
 
     def sync_from_local_language_server(self, data: Optional[Dict[str, Any]] = None) -> bool:
         """
@@ -4393,15 +4414,166 @@ class HubEngine:
             clear_manual_override_lock()
         return {"ok": True, "rotated": True, "from": cur_email, "to": next_email}
 
-    def switch_account(self, target_email: str) -> Tuple[bool, str]:
-        # 物理中枢无缝接入：与额度用尽自动轮换 100% 共享完全一致的底层物理切换与脱壳接力唤醒
-        # 注意：不设置人工锁定，看门狗依旧正常监控额度，额度用完后自动切换不受阻碍
+    def _is_switch_superseded(self, gen: int) -> bool:
+        with self._switch_state_lock:
+            return gen != self._switch_generation
+
+    def _enqueue_physical_switch(self, gen: int, target_email: str, prev_active: str) -> None:
+        """单通道串行 + 最新优先合并队列：连续快点多个账号仅执行最后一次物理切号，绝不击穿 Electron MAX_RESTARTS"""
+        should_spawn = False
+        with self._switch_state_lock:
+            self._switch_pending = (gen, target_email, prev_active)
+            self._switch_status = {
+                "state": "switching",
+                "email": target_email,
+                "generation": gen,
+                "updated_at": time.time(),
+                "error": "",
+            }
+            if not self._switch_worker_running:
+                self._switch_worker_running = True
+                should_spawn = True
+
+        if should_spawn:
+            threading.Thread(
+                target=self._drain_physical_switch_queue,
+                daemon=True,
+                name="hub-physical-switch",
+            ).start()
+
+    def _drain_physical_switch_queue(self) -> None:
+        while True:
+            with self._switch_state_lock:
+                job = self._switch_pending
+                self._switch_pending = None
+                if job is None:
+                    self._switch_worker_running = False
+                    return
+            gen, target_email, prev_active = job
+            if self._is_switch_superseded(gen):
+                continue
+            self._execute_physical_switch_job(gen, target_email, prev_active)
+
+    def _execute_physical_switch_job(self, gen: int, target_email: str, prev_active: str) -> None:
+        t0 = time.perf_counter()
         try:
             from core.switcher import AntigravityPhysicalManager, DEFAULT_RELAY_PROMPT
             mgr = AntigravityPhysicalManager()
+            success = mgr.perform_real_switch(
+                target_email,
+                restart_app=True,
+                relay_prompt=DEFAULT_RELAY_PROMPT,
+                force=True,
+                inject_recovery=True,
+                cancel_check=lambda: self._is_switch_superseded(gen),
+            )
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            if self._is_switch_superseded(gen):
+                logger.info(f"⏭️ [物理切号合并] 账号 {target_email} 已被更新切换覆盖，优雅让位 ({elapsed_ms:.0f}ms)")
+                return
+            if success:
+                with self._switch_state_lock:
+                    self._switch_status = {
+                        "state": "ready",
+                        "email": target_email,
+                        "generation": gen,
+                        "updated_at": time.time(),
+                        "error": "",
+                    }
+                if get_hub_settings().get("background_usage_polling", False):
+                    def _async_post_refresh(old_em, new_em):
+                        try:
+                            d = self.load_accounts()
+                            accs = d.get("accounts", {})
+                            if old_em and old_em in accs and old_em != new_em:
+                                try:
+                                    self.refresh_single_account_quota(old_em, accs[old_em])
+                                except Exception:
+                                    pass
+                            if new_em in accs:
+                                try:
+                                    self.refresh_single_account_quota(new_em, accs[new_em])
+                                except Exception:
+                                    pass
+                            self.save_accounts(d)
+                        except Exception as ex:
+                            logger.warning(f"异步配额刷新异常: {ex}")
+                    threading.Thread(target=_async_post_refresh, args=(prev_active, target_email), daemon=True).start()
+                logger.info(f"🚀 [物理切换生效] 目标账号 {target_email} 已完成凭据注入与热重载 ({elapsed_ms:.0f}ms)")
+            else:
+                logger.error(f"❌ 后台物理切换执行失败: {target_email} ({elapsed_ms:.0f}ms)")
+                with self._switch_state_lock:
+                    self._switch_status = {
+                        "state": "error",
+                        "email": target_email,
+                        "generation": gen,
+                        "updated_at": time.time(),
+                        "error": "物理切换执行失败",
+                    }
+                # 仅在未被新切号覆盖且存在有效旧账号时平滑回滚 active_email
+                if prev_active and prev_active != target_email and not self._is_switch_superseded(gen):
+                    try:
+                        d_rb = self.load_accounts()
+                        if prev_active in (d_rb.get("accounts") or {}):
+                            d_rb["active_email"] = prev_active
+                            self.save_accounts(d_rb)
+                    except Exception:
+                        pass
+        except Exception as e:
+            logger.error(f"后台物理切换异常 ({target_email}): {e}")
+            if not self._is_switch_superseded(gen):
+                with self._switch_state_lock:
+                    self._switch_status = {
+                        "state": "error",
+                        "email": target_email,
+                        "generation": gen,
+                        "updated_at": time.time(),
+                        "error": str(e),
+                    }
+
+    def switch_account(self, target_email: str, async_physical: bool = False) -> Tuple[bool, str]:
+        # 物理中枢无缝接入：与额度用尽自动轮换共享一致的底层物理切换与脱壳接力唤醒
+        # async_physical=True (UI /api/switch 快路径): 先在 <15ms 内原子落盘状态+防回弹锚点+保护锁并立刻返回，
+        # 随后由单通道最新优先合并工作线程完成密钥环注入与 language_server 平滑热重载。
+        try:
+            if async_physical:
+                data = self.load_accounts()
+                accs_map = data.get("accounts", {})
+                target_acc = accs_map.get(target_email)
+                if not isinstance(target_acc, dict):
+                    return False, f"未在 Hub 账号池中找到目标账号: {target_email}"
+                tok_sub = target_acc.get("token") if isinstance(target_acc.get("token"), dict) else {}
+                rt = target_acc.get("refresh_token") or tok_sub.get("refresh_token") or ""
+                at = target_acc.get("access_token") or tok_sub.get("access_token") or ""
+                if not rt and not at:
+                    return False, f"目标账号 {target_email} 缺少有效凭据"
+
+                prev_active = str(data.get("active_email") or "").strip()
+                now_epoch = int(time.time())
+                target_acc["last_used_time"] = now_epoch
+                data["active_email"] = target_email
+                data["last_updated"] = now_epoch
+                data["last_switch_ts"] = now_epoch
+                if prev_active and prev_active != target_email:
+                    data["last_switch_from"] = prev_active
+                data["last_switch_to"] = target_email
+
+                with self._switch_state_lock:
+                    self._switch_generation += 1
+                    my_gen = self._switch_generation
+
+                self.save_accounts(data)
+                set_manual_override_lock(target_email, duration_sec=900, reason="用户手动切换")
+                self._enqueue_physical_switch(my_gen, target_email, prev_active)
+                logger.info(f"⚡ [瞬时切号受理] UI/账本已切换至 {target_email} (gen={my_gen})，后台正在平滑激活 Antigravity")
+                return True, f"已切换至 {target_email}，Antigravity 正在后台平滑生效！"
+
+            from core.switcher import AntigravityPhysicalManager, DEFAULT_RELAY_PROMPT
+            mgr = AntigravityPhysicalManager()
+            data_before = self.load_accounts()
+            old_active = data_before.get("active_email", "")
             success = mgr.perform_real_switch(target_email, restart_app=True, relay_prompt=DEFAULT_RELAY_PROMPT, force=True, inject_recovery=True)
             if success:
-                # 异步执行原账号与目标账号的真实配额并发刷新，绝不阻塞当前 HTTP 响应
                 def _async_post_refresh(old_em, new_em):
                     try:
                         d = self.load_accounts()
@@ -4420,20 +4592,9 @@ class HubEngine:
                     except Exception as ex:
                         logger.warning(f"异步配额刷新异常: {ex}")
 
-                data = self.load_accounts()
-                old_active = data.get("active_email", "")
-                now_epoch = int(time.time())
-                accs_map = data.get("accounts", {})
-                if target_email in accs_map and isinstance(accs_map[target_email], dict):
-                    accs_map[target_email]["last_used_time"] = now_epoch
-                data["active_email"] = target_email
-                data["last_updated"] = now_epoch
-                self.save_accounts(data)
-
                 if get_hub_settings().get("background_usage_polling", False):
                     threading.Thread(target=_async_post_refresh, args=(old_active, target_email), daemon=True).start()
 
-                # 用户手动点击切换账号：建立 15 分钟人工保护锁，绝不永久关闭全局自动轮换模式！
                 set_manual_override_lock(target_email, duration_sec=900, reason="用户手动切换")
                 logger.info(f"🛡️ [人工切换保护] 已建立 15 分钟临时保护锁，保持自动轮换监控 (账号 {target_email} 额度用尽时将自动瀑布切走)！")
                 logger.info(f"🚀 [物理切换成功] 目标账号 {target_email} 凭据已注入，Antigravity 正在平滑重载！")
@@ -6000,22 +6161,40 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             email = params.get("email", [""])[0]
             ok, msg = (True, "")
             if email:
-                ok, msg = ENGINE.switch_account(email)
+                ok, msg = ENGINE.switch_account(email, async_physical=True)
                 logger.info(f"切换结果: {email} -> {ok}, {msg}")
                 if ok:
                     try:
                         from core.fleet_sync import get_fleet_sync_guard
                         fg = get_fleet_sync_guard()
                         if fg.is_running:
-                            fg.finish_claim(email)
+                            fg.finish_claim(email, async_broadcast=True)
                     except Exception:
                         pass
-            # 返回最新渲染的表格行与顶栏 OOB 状态；若切换失败返回 500 阻止前端误报成功
-            html = render_table_rows(include_oob=True, lang=req_lang)
-            self.send_response(200 if ok else 500)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(html.encode("utf-8"))
+            accept_hdr = (self.headers.get("Accept") or "").lower()
+            qs_fmt = (params.get("format", [""])[0] or "").lower()
+            if "application/json" in accept_hdr or qs_fmt == "json":
+                payload = json.dumps(
+                    {
+                        "ok": bool(ok),
+                        "email": email,
+                        "active_email": email if ok else "",
+                        "async": True,
+                        "message": msg,
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                self.send_response(200 if ok else 500)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(payload)
+            else:
+                # 兼容 HTMX / 旧浏览器调用：返回最新渲染的表格行与顶栏 OOB 状态
+                html = render_table_rows(include_oob=True, lang=req_lang)
+                self.send_response(200 if ok else 500)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(html.encode("utf-8"))
 
         elif parsed.path == "/api/unlock":
             clear_manual_override_lock()

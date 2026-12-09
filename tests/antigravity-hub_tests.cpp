@@ -120,6 +120,9 @@ private slots:
     // v5.7.0 Empty Onboarding Card Separation & Embedded App Window Icon Invariants
     void v570EmptyStateAndEmbeddedWindowIconInvariants();
 
+    // Instant 0ms Optimistic Switch UI & In-Place Diff Reload Invariants
+    void optimisticSwitchInstantUiUpdate();
+
     void cleanupTestCase();
 };
 
@@ -3812,6 +3815,80 @@ void AntigravityHubTests::v570EmptyStateAndEmbeddedWindowIconInvariants() {
              "Main.qml must connect AccountListView.onAddAccountRequested");
     QVERIFY2(mainContent.contains(QStringLiteral("headerBar.openAddAccountDialog()")),
              "Main.qml must delegate onAddAccountRequested to headerBar.openAddAccountDialog()");
+}
+
+void AntigravityHubTests::optimisticSwitchInstantUiUpdate() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    qputenv("ANTIGRAVITY_HUB_DIR", tempDir.path().toLocal8Bit());
+    QDir(tempDir.path()).mkpath("data");
+
+    const qint64 nowTs = QDateTime::currentSecsSinceEpoch();
+    const QString h5Iso = QDateTime::fromSecsSinceEpoch(nowTs + 2 * 3600, QTimeZone::utc()).toString(Qt::ISODate);
+    const QString wIso = QDateTime::fromSecsSinceEpoch(nowTs + 5 * 86400, QTimeZone::utc()).toString(Qt::ISODate);
+    const QString accountsPath = tempDir.filePath("data/accounts_hub.json");
+    {
+        QFile f(accountsPath);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text));
+        const QByteArray payload = QStringLiteral(
+            "{\"active_email\":\"alpha@example.com\","
+            "\"account_order\":[\"alpha@example.com\",\"beta@example.com\"],"
+            "\"accounts\":{"
+            "\"alpha@example.com\":{\"id\":\"1\",\"email\":\"alpha@example.com\",\"name\":\"alpha\",\"tier\":\"PRO\",\"has_5h\":true,\"has_neon\":true,\"last_refreshed_ts\":%1,"
+            "\"gemini\":{\"quota_5h\":0.8,\"quota_weekly\":0.9,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"},"
+            "\"claude\":{\"quota_5h\":1.0,\"quota_weekly\":1.0,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"}},"
+            "\"beta@example.com\":{\"id\":\"2\",\"email\":\"beta@example.com\",\"name\":\"beta\",\"tier\":\"PRO\",\"has_5h\":true,\"has_neon\":true,\"last_refreshed_ts\":%1,"
+            "\"gemini\":{\"quota_5h\":0.95,\"quota_weekly\":0.95,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"},"
+            "\"claude\":{\"quota_5h\":1.0,\"quota_weekly\":1.0,\"reset_time_5h\":\"%2\",\"reset_time_weekly\":\"%3\"}}"
+            "}}"
+        ).arg(nowTs).arg(h5Iso, wIso).toUtf8();
+        f.write(payload);
+        f.close();
+    }
+    const QString fleetPath = tempDir.filePath("data/fleet_sync_state.json");
+    {
+        QFile ff(fleetPath);
+        QVERIFY(ff.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text));
+        ff.write("{\"enabled\":true,\"self_node\":\"3\",\"online_count\":2,\"email_nodes\":{\"alpha@example.com\":[\"3\"]}}");
+        ff.close();
+    }
+
+    AccountModel model;
+    BackendController backend;
+    backend.setAccountModel(&model);
+    QCOMPARE(model.totalAccounts(), 2);
+    QCOMPARE(model.activeEmail(), QStringLiteral("alpha@example.com"));
+    QCOMPARE(model.data(model.index(0), AccountModel::IsActiveRole).toBool(), true);
+    QCOMPARE(model.data(model.index(1), AccountModel::IsActiveRole).toBool(), false);
+
+    QSignalSpy resetSpy(&model, &QAbstractItemModel::modelReset);
+    QSignalSpy dataSpy(&model, &QAbstractItemModel::dataChanged);
+    QSignalSpy busySpy(&backend, &BackendController::busyChanged);
+
+    // 1. Clicking switchAccount updates active row and self fleet badge synchronously (0ms) without modelReset or busy lock
+    backend.switchAccount(QStringLiteral("beta@example.com"));
+    QCOMPARE(backend.activeEmail(), QStringLiteral("beta@example.com"));
+    QCOMPARE(backend.switchingEmail(), QStringLiteral("beta@example.com"));
+    QCOMPARE(model.activeEmail(), QStringLiteral("beta@example.com"));
+    QCOMPARE(model.data(model.index(0), AccountModel::IsActiveRole).toBool(), false);
+    QCOMPARE(model.data(model.index(1), AccountModel::IsActiveRole).toBool(), true);
+    QCOMPARE(model.data(model.index(0), AccountModel::FleetNodesRole).toStringList(), QStringList());
+    QCOMPARE(model.data(model.index(1), AccountModel::FleetNodesRole).toStringList(), QStringList{QStringLiteral("3")});
+    QCOMPARE(resetSpy.count(), 0);
+    QVERIFY(dataSpy.count() >= 2);
+    QCOMPARE(busySpy.count(), 0);
+
+    // 2. Stale disk reload while optimistic window is active must NOT flicker back to alpha
+    model.reload();
+    QCOMPARE(model.activeEmail(), QStringLiteral("beta@example.com"));
+    QCOMPARE(model.data(model.index(1), AccountModel::IsActiveRole).toBool(), true);
+    QCOMPARE(resetSpy.count(), 0);
+
+    // 3. Explicit rollback restores alpha cleanly
+    model.rollbackOptimisticActiveEmail(QStringLiteral("alpha@example.com"));
+    QCOMPARE(model.activeEmail(), QStringLiteral("alpha@example.com"));
+    QCOMPARE(model.data(model.index(0), AccountModel::IsActiveRole).toBool(), true);
+    QCOMPARE(model.data(model.index(1), AccountModel::IsActiveRole).toBool(), false);
 }
 
 void AntigravityHubTests::cleanupTestCase() {

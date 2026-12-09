@@ -189,6 +189,10 @@ public:
     Q_INVOKABLE void reorderAccounts(const QStringList &orderedEmails);
     Q_INVOKABLE QStringList accountsOrder() const;
 
+    // ★ 瞬时乐观切号接口: 点击 0ms 就地刷新活跃行与本机角标，无 modelReset 抖动，失败自动回滚
+    Q_INVOKABLE void applyOptimisticActiveEmail(const QString &email);
+    Q_INVOKABLE void rollbackOptimisticActiveEmail(const QString &prevEmail);
+
     static QString maskPrefix(const QString &raw, int leadChars = 1);
     static QString computeMaskedName(const QString &rawName);
     static QString computeMaskedUsername(const QString &rawUname);
@@ -219,6 +223,8 @@ private:
 
     QList<AccountItem> m_accounts;
     QString m_activeEmail;
+    QString m_optimisticActiveEmail;
+    qint64 m_optimisticUntilMs = 0;
     bool m_isMasked = false;
     qint64 m_lastPoolSyncTs = 0;
 

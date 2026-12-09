@@ -341,7 +341,7 @@ class FleetSyncGuard:
         self.push_heartbeat_to_peers(timeout_sec=0.5)
         self._send_udp_announce()
 
-    def finish_claim(self, new_active_email: Optional[str] = None) -> None:
+    def finish_claim(self, new_active_email: Optional[str] = None, async_broadcast: bool = True) -> None:
         with self._lock:
             if new_active_email is not None:
                 em = str(new_active_email or "").strip().lower()
@@ -352,8 +352,17 @@ class FleetSyncGuard:
             self._claiming_ts = 0.0
         if self._enabled:
             self.persist_fleet_state()
-            self.push_heartbeat_to_peers(timeout_sec=0.5)
-            self._send_udp_announce()
+            if async_broadcast:
+                def _bg_notify() -> None:
+                    try:
+                        self.push_heartbeat_to_peers(timeout_sec=0.5)
+                        self._send_udp_announce()
+                    except Exception:
+                        pass
+                threading.Thread(target=_bg_notify, daemon=True, name="fleet-finish-claim").start()
+            else:
+                self.push_heartbeat_to_peers(timeout_sec=0.5)
+                self._send_udp_announce()
 
     def get_self_payload(self, now_ts: Optional[float] = None) -> Dict[str, Any]:
         """Build wire-safe payload containing ONLY SHA-256 email fingerprints (never plaintext emails)."""

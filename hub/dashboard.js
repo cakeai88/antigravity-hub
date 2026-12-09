@@ -1641,29 +1641,110 @@
         }
     }
 
+    function applyOptimisticActiveRow(targetEmail) {
+        const normTarget = String(targetEmail || '').trim().toLowerCase();
+        if (!normTarget) return '';
+        const rows = getRows();
+        let prevActiveEmail = '';
+        let prevRow = null;
+        let targetRow = null;
+
+        for (const row of rows) {
+            const em = String(row.getAttribute('data-email') || '').trim();
+            if (row.classList.contains('is-active') || row.getAttribute('data-is-active') === '1') {
+                prevActiveEmail = em;
+                prevRow = row;
+            }
+            if (em.toLowerCase() === normTarget) {
+                targetRow = row;
+            }
+        }
+        if (!targetRow || (prevRow && prevRow === targetRow)) {
+            return prevActiveEmail;
+        }
+
+        // 0ms 瞬时翻转新旧行的活跃高亮、按钮与本机多机角标
+        if (prevRow) {
+            prevRow.classList.remove('is-active');
+            prevRow.setAttribute('data-is-active', '0');
+            const prevActCell = prevRow.querySelector('.act-cell');
+            if (prevActCell && prevActCell.querySelector('.btn-in-use')) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'btn-act btn-switch';
+                btn.textContent = t('switchBtn');
+                btn.title = state.lang === 'en' ? 'Switch to this account' : '切换为此账号';
+                btn.setAttribute('onclick', 'doSwitch(this)');
+                prevActCell.innerHTML = '';
+                prevActCell.appendChild(btn);
+            }
+        }
+
+        targetRow.classList.add('is-active');
+        targetRow.setAttribute('data-is-active', '1');
+        const targetActCell = targetRow.querySelector('.act-cell');
+        if (targetActCell) {
+            const span = document.createElement('span');
+            span.className = 'btn-act btn-in-use';
+            span.textContent = t('inUse');
+            span.title = state.lang === 'en' ? 'Currently active in Antigravity' : '当前主程序正在使用此账号';
+            targetActCell.innerHTML = '';
+            targetActCell.appendChild(span);
+        }
+
+        // 同步迁移本机局域网多机角标 (.fleet-badge.is-self)
+        if (prevRow) {
+            const selfBadge = prevRow.querySelector('.fleet-badge.is-self');
+            if (selfBadge) {
+                const prevWrap = selfBadge.parentElement;
+                let targetWrap = targetRow.querySelector('.fleet-badges');
+                if (!targetWrap) {
+                    const acctName = targetRow.querySelector('.acct-name');
+                    if (acctName && acctName.parentElement) {
+                        targetWrap = document.createElement('span');
+                        targetWrap.className = 'fleet-badges';
+                        acctName.insertAdjacentElement('afterend', targetWrap);
+                    }
+                }
+                if (targetWrap) {
+                    targetWrap.appendChild(selfBadge);
+                }
+                if (prevWrap && prevWrap.children.length === 0) {
+                    prevWrap.remove();
+                }
+            }
+        }
+
+        return prevActiveEmail;
+    }
+
     async function doSwitchAccount(emailOrBtn) {
         const email = typeof emailOrBtn === 'string'
             ? emailOrBtn
             : (emailOrBtn && emailOrBtn.closest('tr') ? emailOrBtn.closest('tr').getAttribute('data-email') : '');
         if (!email) return;
 
-        showToast(t('switching'), 'info');
-        const loadingBar = document.getElementById('loading-bar');
-        if (loadingBar) loadingBar.style.display = 'block';
+        const seq = (state.switchSeq = (state.switchSeq || 0) + 1);
+        const prevEmail = applyOptimisticActiveRow(email);
+
         try {
             const resp = await fetch('/api/switch', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                    'Accept': 'application/json'
+                },
                 body: 'email=' + encodeURIComponent(email)
             });
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
-            const html = await resp.text();
-            applyTbodyAndOOB(html);
-            showToast(t('switchDone'), 'success');
+            if (seq === state.switchSeq) {
+                showToast(t('switchDone'), 'success');
+            }
         } catch (err) {
-            showToast('Switch failed: ' + err.message, 'error');
-        } finally {
-            if (loadingBar) loadingBar.style.display = 'none';
+            if (seq === state.switchSeq) {
+                if (prevEmail) applyOptimisticActiveRow(prevEmail);
+                showToast('Switch failed: ' + err.message, 'error');
+            }
         }
     }
 
