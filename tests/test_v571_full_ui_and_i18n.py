@@ -213,8 +213,8 @@ class TestV571LiveSettingsPersistenceAndConcurrency(unittest.TestCase):
         if not obscura_bin:
             self.skipTest("obscura headless browser not installed on this runner")
 
-        # Seed English on server
-        self._post_json("/api/settings", {"language": "en", "theme_mode": "dark", "account_mask": False, "mode": "gemini"})
+        # Seed English on server (safe default manual-only mode: off)
+        self._post_json("/api/settings", {"language": "en", "theme_mode": "dark", "account_mask": False, "mode": "off"})
 
         storage_dir = os.path.join(self.tmp.name, "obscura_storage")
         os.makedirs(storage_dir, exist_ok=True)
@@ -319,6 +319,102 @@ class TestV571LiveSettingsPersistenceAndConcurrency(unittest.TestCase):
         self.assertTrue(d2["reloadedMaskActive"])
         self.assertEqual(d2["reloadedCfgLangVal"], "zh-CN")
         self.assertEqual(d2["reloadedLsLang"], "zh-CN")
+
+    def test_safe_manual_only_defaults_and_tos_risk_gate_obscura(self):
+        """Fresh install defaults to manual-only OFF, and enabling automation requires explicit ToS risk acknowledgment."""
+        # 1. Verify fresh default settings are all OFF
+        fresh_cfg = server.get_hub_settings()
+        fresh_rot = server.get_auto_rotation_config()
+        self.assertEqual(fresh_rot["mode"], "off")
+        self.assertFalse(fresh_rot["enabled"])
+        self.assertFalse(fresh_cfg["hourly_warmup"])
+        self.assertEqual(fresh_cfg["quota_stale_refresh_sec"], 0)
+        self.assertFalse(fresh_cfg["auto_verify_expired"])
+        self.assertFalse(fresh_cfg["background_usage_polling"])
+        self.assertFalse(fresh_cfg["tos_risk_acknowledged"])
+
+        obscura_bin = shutil.which("obscura")
+        if not obscura_bin:
+            self.skipTest("obscura headless browser not installed on this runner")
+
+        # 2. Verify real-browser ToS warning banner, unacknowledged save block, acknowledged save pass,
+        #    and HeaderBar Off -> Active confirmation modal!
+        js_gate = r"""
+        (function() {
+            const out = {};
+            window.openSettingsModal();
+            const safeRow = document.getElementById('cfg-tos-safe-row');
+            const warnBox = document.getElementById('cfg-tos-warn-box');
+            const ackCb = document.getElementById('cfg-tos-ack');
+            const rotSel = document.getElementById('cfg-rot-mode');
+            const warmupCb = document.getElementById('cfg-hourly-warmup');
+
+            out.defaultSafeVisible = !safeRow.hidden;
+            out.defaultWarnHidden = warnBox.hidden;
+            out.defaultRotMode = rotSel.value;
+            out.defaultWarmupChecked = warmupCb.checked;
+
+            // Turn ON Auto Random Prewarm -> warning banner must appear immediately
+            warmupCb.checked = true;
+            warmupCb.dispatchEvent(new Event('change', { bubbles: true }));
+            out.warnVisibleAfterPrewarm = !warnBox.hidden;
+            out.safeHiddenAfterPrewarm = safeRow.hidden;
+            out.warnTextHasTos = (document.getElementById('cfg-tos-body')?.textContent || '').includes('Terms of Service')
+                || (document.getElementById('cfg-tos-body')?.textContent || '').includes('服务条款');
+
+            // Attempt saveSettings() WITHOUT checking ack -> must be blocked and modal stays open
+            ackCb.checked = false;
+            window.saveSettings();
+            out.blockedStillOpen = document.getElementById('settings-modal').classList.contains('show');
+
+            // Header rotation dropdown Off -> gemini must revert select to 'off' and open warning confirm modal
+            window.closeSettingsModal();
+            const hdrRot = document.getElementById('btn-rotation-toggle');
+            hdrRot.value = 'gemini';
+            window.onRotationModeChange(hdrRot);
+            const confModal = document.getElementById('confirm-modal');
+            const confBox = confModal.querySelector('.modal-confirm');
+            out.hdrRevertedToOff = hdrRot.value === 'off';
+            out.hdrConfirmVisible = confModal.classList.contains('show');
+            out.hdrConfirmWarningClass = confBox.classList.contains('is-warning');
+            window.resolveConfirmModal(false);
+            out.hdrStillOffAfterCancel = hdrRot.getAttribute('data-mode') === 'off';
+
+            // Now open Settings, check ToS ack box, enable prewarm, and save -> must proceed
+            window.openSettingsModal();
+            warmupCb.checked = true;
+            warmupCb.dispatchEvent(new Event('change', { bubbles: true }));
+            ackCb.checked = true;
+            ackCb.dispatchEvent(new Event('change', { bubbles: true }));
+            window.saveSettings();
+            out.ackSaveStarted = true;
+            return JSON.stringify(out);
+        })()
+        """
+        r = subprocess.run(
+            [
+                obscura_bin, "fetch", "--allow-private-network", "--wait", "1",
+                f"http://127.0.0.1:{self.port}/", "--eval", js_gate,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=25,
+            check=True,
+        )
+        d = json.loads(r.stdout.strip())
+        self.assertTrue(d["defaultSafeVisible"])
+        self.assertTrue(d["defaultWarnHidden"])
+        self.assertEqual(d["defaultRotMode"], "off")
+        self.assertFalse(d["defaultWarmupChecked"])
+        self.assertTrue(d["warnVisibleAfterPrewarm"])
+        self.assertTrue(d["safeHiddenAfterPrewarm"])
+        self.assertTrue(d["warnTextHasTos"])
+        self.assertTrue(d["blockedStillOpen"])
+        self.assertTrue(d["hdrRevertedToOff"])
+        self.assertTrue(d["hdrConfirmVisible"])
+        self.assertTrue(d["hdrConfirmWarningClass"])
+        self.assertTrue(d["hdrStillOffAfterCancel"])
+        self.assertTrue(d["ackSaveStarted"])
 
 
 if __name__ == "__main__":

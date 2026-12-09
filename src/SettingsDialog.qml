@@ -16,7 +16,7 @@ Dialog {
     parent: Overlay.overlay
     anchors.centerIn: parent
     width: Math.min(468, (Overlay.overlay ? Overlay.overlay.width : 560) - 32)
-    height: Math.min(implicitHeight, (Overlay.overlay ? Overlay.overlay.height : 762) - 40)
+    height: Math.min(implicitHeight, (Overlay.overlay ? Overlay.overlay.height : 762) - 24)
     padding: 0
     topPadding: 0
     bottomPadding: 0
@@ -25,21 +25,27 @@ Dialog {
 
     signal settingsSaved(var settings)
     signal addAccountRequested()
+    signal riskAckRequiredToast(string title, string message)
 
     property string initialThemeMode: "system"
     property string initialLang: "system"
     property bool initialMasked: false
     property bool savedApplied: false
     property bool _syncingCombos: false
+    property bool tosRiskAcknowledged: false
+    property bool riskAckHighlighted: false
 
     // Source-of-truth combo values so QQmlEngine::retranslate() model rebuilds
     // NEVER reset languageCombo or any other ComboBox back to index 0.
-    property string selectedRotMode: "gemini"
+    property string selectedRotMode: "off"
     property string selectedStrategy: "highest-quota"
     property string selectedThemeMode: "system"
     property string selectedLang: "system"
-    property int selectedAutoRefresh: 7200
+    property int selectedAutoRefresh: 0
     property string selectedFleetSlot: "auto"
+
+    readonly property bool hasRiskyAutomation: (selectedRotMode !== "off") || Boolean(prewarmSwitch && prewarmSwitch.checked) || (selectedAutoRefresh > 0)
+    readonly property bool requiresRiskAck: hasRiskyAutomation && !(tosRiskAckCheck && tosRiskAckCheck.checked)
 
     function normalizeLanguagePref(rawLang) {
         var s = String(rawLang || "system").trim();
@@ -74,11 +80,11 @@ Dialog {
     }
 
     function restoreAllComboSelections() {
-        syncComboToValue(rotationModeCombo, selectedRotMode, 0);
+        syncComboToValue(rotationModeCombo, selectedRotMode, 5);
         syncComboToValue(strategyCombo, selectedStrategy, 0);
         syncComboToValue(themeModeCombo, selectedThemeMode, 0);
         syncComboToValue(languageCombo, selectedLang, 0);
-        syncComboToValue(autoRefreshCombo, selectedAutoRefresh, 3);
+        syncComboToValue(autoRefreshCombo, selectedAutoRefresh, 0);
     }
 
     readonly property bool isLight: Boolean(theme && theme.mode === "light")
@@ -101,7 +107,7 @@ Dialog {
     readonly property color text3Col: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : (isLight ? "#5A625D" : "#98B2A6")
 
     function normalizeRotationMode(rawMode) {
-        var m = (rawMode || "gemini").toLowerCase();
+        var m = (rawMode || "off").toLowerCase();
         if (m === "paid_pro" || m === "paid_pro_only" || m === "all_pro" || m === "all_pro_only" || m === "pro") {
             return "pro_only";
         }
@@ -425,8 +431,8 @@ Dialog {
     function loadCurrentSettings() {
         var s = (backend && backend.settings) ? backend.settings : {};
 
-        // 1. Auto-Rotation Mode (6 canonical modes)
-        var rawMode = s.rotation_mode || (backend ? backend.rotationMode : "gemini");
+        // 1. Auto-Rotation Mode (6 canonical modes, safe default "off")
+        var rawMode = s.rotation_mode || (backend ? backend.rotationMode : "off");
         selectedRotMode = normalizeRotationMode(rawMode);
 
         // 2. Rotation Strategy (never fall back to backend.rotationMode)
@@ -436,8 +442,8 @@ Dialog {
         geminiSlider.value = (s.gemini_threshold !== undefined) ? Number(s.gemini_threshold) : 0.00;
         claudeSlider.value = (s.claude_threshold !== undefined) ? Number(s.claude_threshold) : 0.00;
 
-        // 4. Switches
-        prewarmSwitch.checked = (s.hourly_warmup !== undefined) ? s.hourly_warmup : true;
+        // 4. Switches (safe manual-only defaults: prewarm OFF)
+        prewarmSwitch.checked = (s.hourly_warmup !== undefined) ? Boolean(s.hourly_warmup) : false;
         notificationSwitch.checked = (s.notifications_enabled !== undefined) ? s.notifications_enabled : true;
 
         // 5. Language (prefer persisted backend setting over transient Cancel override)
@@ -461,13 +467,18 @@ Dialog {
         initialMasked = (backend ? Boolean(backend.masked) : Boolean(s.account_mask || false));
         maskSwitch.checked = initialMasked;
 
-        // 8. Auto Refresh Policy (quota_stale_refresh_sec)
-        selectedAutoRefresh = (s.quota_stale_refresh_sec !== undefined) ? Number(s.quota_stale_refresh_sec) : 7200;
+        // 8. Auto Refresh Policy (quota_stale_refresh_sec, safe default 0 = Manual only)
+        selectedAutoRefresh = (s.quota_stale_refresh_sec !== undefined) ? Number(s.quota_stale_refresh_sec) : 0;
 
         // 9. Multi-Device Sync (LAN/VLAN only, default OFF)
         fleetSyncSwitch.checked = Boolean(s.fleet_sync_enabled || false);
         var rawSlot = String(s.fleet_node_slot || "auto").toLowerCase();
         selectedFleetSlot = (rawSlot === "1" || rawSlot === "2" || rawSlot === "3" || rawSlot === "4") ? rawSlot : "auto";
+
+        // 10. ToS Risk Acknowledgment (only true if previously acknowledged while opting into automation)
+        tosRiskAcknowledged = Boolean(s.tos_risk_acknowledged || false);
+        tosRiskAckCheck.checked = tosRiskAcknowledged;
+        riskAckHighlighted = false;
 
         // Sync all 5 ComboBoxes from canonical state properties
         restoreAllComboSelections();
@@ -475,8 +486,19 @@ Dialog {
 
     function saveAndApply() {
         closeOpenComboPopup();
+        if (root.requiresRiskAck) {
+            riskAckHighlighted = true;
+            if (formScrollView && formScrollView.ScrollBar && formScrollView.ScrollBar.vertical) {
+                formScrollView.ScrollBar.vertical.position = 0;
+            }
+            riskAckRequiredToast(
+                qsTr("ToS Risk Acknowledgment Required"),
+                qsTr("Please check the Terms of Service risk notice above before saving.")
+            );
+            return;
+        }
         savedApplied = true;
-        var chosenRotMode = selectedRotMode || "gemini";
+        var chosenRotMode = selectedRotMode || "off";
         var chosenStrat = selectedStrategy || "highest-quota";
         var chosenTheme = selectedThemeMode || "system";
         var chosenLang = selectedLang || "system";
@@ -488,6 +510,8 @@ Dialog {
         var chosenAutoRefresh = selectedAutoRefresh;
         var isFleetSync = fleetSyncSwitch.checked;
         var chosenFleetSlot = selectedFleetSlot || "auto";
+        var ackedRisk = Boolean(root.hasRiskyAutomation && tosRiskAckCheck.checked);
+        tosRiskAcknowledged = ackedRisk;
 
         var payload = {
             "mode": chosenRotMode,
@@ -501,7 +525,8 @@ Dialog {
             "language": chosenLang,
             "quota_stale_refresh_sec": chosenAutoRefresh,
             "fleet_sync_enabled": isFleetSync,
-            "fleet_node_slot": chosenFleetSlot
+            "fleet_node_slot": chosenFleetSlot,
+            "tos_risk_acknowledged": ackedRisk
         };
 
         // 1. Immediately apply Theme Mode live
@@ -607,7 +632,7 @@ Dialog {
 
                         Text {
                             id: settingsVerText
-                            text: qsTr("v%1").arg(Qt.application.version || "5.7.1")
+                            text: qsTr("v%1").arg(Qt.application.version || "5.7.2")
                             font.family: root.monoFontFamily
                             font.pixelSize: 10
                             renderType: Text.NativeRendering
@@ -656,9 +681,10 @@ Dialog {
         // Form Body
         ScrollView {
             id: formScrollView
+            objectName: "formScrollView"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.preferredHeight: Math.min(596, formLayout.implicitHeight)
+            Layout.preferredHeight: Math.min(660, formLayout.implicitHeight)
             contentWidth: availableWidth
             clip: true
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -686,9 +712,201 @@ Dialog {
                     anchors.right: parent.right
                     anchors.leftMargin: 16
                     anchors.rightMargin: 16
-                    spacing: 10
+                    spacing: 7
 
-                    Item { Layout.preferredHeight: 2 }
+                    Item { Layout.preferredHeight: 1 }
+
+                    // ========================================================
+                    // SAFE MANUAL MODE / PROMINENT TOS RISK WARNING BANNER
+                    // ========================================================
+                    Rectangle {
+                        id: safeManualBanner
+                        objectName: "safeManualBanner"
+                        visible: !root.hasRiskyAutomation
+                        Layout.fillWidth: true
+                        implicitHeight: safeBannerRow.implicitHeight + 12
+                        radius: 0
+                        color: root.cardCol
+                        border.color: root.borderCol
+                        border.width: 1
+
+                        Rectangle {
+                            width: 3
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            color: root.accentCol
+                        }
+
+                        RowLayout {
+                            id: safeBannerRow
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            anchors.topMargin: 6
+                            anchors.bottomMargin: 6
+                            spacing: 7
+
+                            Rectangle {
+                                width: 5
+                                height: 5
+                                radius: 0
+                                color: root.accentCol
+                                Layout.alignment: Qt.AlignVCenter
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: qsTr("Safe Manual Mode (Default): Auto-rotation, 1-token prewarm, and scheduled cloud refresh are OFF.")
+                                font.family: root.uiFontFamily
+                                font.pixelSize: 10
+                                renderType: Text.NativeRendering
+                                wrapMode: Text.WordWrap
+                                lineHeight: 1.3
+                                color: root.text3Col
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        id: tosRiskWarningBanner
+                        objectName: "tosRiskWarningBanner"
+                        visible: root.hasRiskyAutomation
+                        Layout.fillWidth: true
+                        implicitHeight: tosWarnCol.implicitHeight + 14
+                        radius: 0
+                        color: root.isLight ? "#FFF6E8" : "#281B11"
+                        border.color: root.riskAckHighlighted ?
+                                      (root.isLight ? "#B91C1C" : "#F87171") :
+                                      (root.isLight ? "#D97706" : "#C87A2B")
+                        border.width: root.riskAckHighlighted ? 2 : 1
+
+                        Rectangle {
+                            width: 3
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            color: root.isLight ? "#B45309" : "#F0A143"
+                        }
+
+                        ColumnLayout {
+                            id: tosWarnCol
+                            anchors.fill: parent
+                            anchors.leftMargin: 11
+                            anchors.rightMargin: 10
+                            anchors.topMargin: 7
+                            anchors.bottomMargin: 7
+                            spacing: 4
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 7
+
+                                Rectangle {
+                                    width: 15
+                                    height: 15
+                                    radius: 0
+                                    color: root.isLight ? "#B45309" : "#D9822B"
+                                    Layout.alignment: Qt.AlignVCenter
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "!"
+                                        font.family: root.monoFontFamily
+                                        font.pixelSize: 10
+                                        font.weight: Font.Bold
+                                        renderType: Text.NativeRendering
+                                        color: root.isLight ? "#FFFFFF" : "#120B05"
+                                    }
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: qsTr("TERMS OF SERVICE & ACCOUNT RISK WARNING")
+                                    font.family: root.uiFontFamily
+                                    font.pixelSize: 11
+                                    font.weight: Font.Bold
+                                    renderType: Text.NativeRendering
+                                    color: root.isLight ? "#9A4808" : "#F6C277"
+                                }
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: qsTr("Auto-rotation, external 1-token prewarm, and scheduled cloud OAuth refresh may violate the Google Antigravity Additional Terms of Service (quota circumvention or OAuth use outside the official runtime) and can cause Antigravity access restriction or suspension. All such features are disabled by default; enabling them means you accept full responsibility and all associated risks.")
+                                font.family: root.uiFontFamily
+                                font.pixelSize: 10
+                                renderType: Text.NativeRendering
+                                wrapMode: Text.WordWrap
+                                lineHeight: 1.28
+                                color: root.isLight ? "#6B3410" : "#F2D8B8"
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                height: 1
+                                color: root.isLight ? "#38B45309" : "#44F0A143"
+                            }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 7
+
+                                CheckBox {
+                                    id: tosRiskAckCheck
+                                    objectName: "tosRiskAckCheck"
+                                    implicitWidth: 16
+                                    implicitHeight: 16
+                                    padding: 0
+                                    spacing: 0
+                                    checked: false
+                                    Layout.alignment: Qt.AlignVCenter
+                                    onCheckedChanged: {
+                                        if (checked) root.riskAckHighlighted = false;
+                                    }
+                                    indicator: Rectangle {
+                                        implicitWidth: 14
+                                        implicitHeight: 14
+                                        x: 1
+                                        y: 1
+                                        radius: 0
+                                        color: tosRiskAckCheck.checked ? (root.isLight ? "#B45309" : "#D9822B") : "transparent"
+                                        border.width: 1
+                                        border.color: root.isLight ? "#B45309" : "#F0A143"
+
+                                        Text {
+                                            anchors.centerIn: parent
+                                            visible: tosRiskAckCheck.checked
+                                            text: "✓"
+                                            font.family: root.monoFontFamily
+                                            font.pixelSize: 10
+                                            font.weight: Font.Bold
+                                            renderType: Text.NativeRendering
+                                            color: root.isLight ? "#FFFFFF" : "#120B05"
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: qsTr("I understand these features may violate Google Antigravity ToS and assume full responsibility.")
+                                    font.family: root.uiFontFamily
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                    renderType: Text.NativeRendering
+                                    wrapMode: Text.WordWrap
+                                    lineHeight: 1.3
+                                    color: root.isLight ? "#4D240A" : "#FFE8C8"
+
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: tosRiskAckCheck.toggle()
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     // ========================================================
                     // SECTION 1: ROTATION & QUOTA
@@ -700,7 +918,7 @@ Dialog {
 
                     Rectangle {
                         Layout.fillWidth: true
-                        implicitHeight: rotationCardCol.implicitHeight + 20
+                        implicitHeight: rotationCardCol.implicitHeight + 14
                         radius: 0
                         color: root.cardCol
                         border.color: root.borderCol
@@ -711,9 +929,9 @@ Dialog {
                             anchors.fill: parent
                             anchors.leftMargin: 12
                             anchors.rightMargin: 12
-                            anchors.topMargin: 10
-                            anchors.bottomMargin: 10
-                            spacing: 10
+                            anchors.topMargin: 7
+                            anchors.bottomMargin: 7
+                            spacing: 7
 
                             // 1a. Mode & Strategy (2-Column Grid)
                             RowLayout {
@@ -746,7 +964,7 @@ Dialog {
                                             { text: qsTr("FREE Only"), value: "free_only" },
                                             { text: qsTr("Rotation Off"), value: "off" }
                                         ]
-                                        onModelChanged: root.syncComboToValue(rotationModeCombo, root.selectedRotMode, 0)
+                                        onModelChanged: root.syncComboToValue(rotationModeCombo, root.selectedRotMode, 5)
                                         onActivated: function(idx) {
                                             var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
                                             if (tIdx >= 0 && tIdx < model.length) {
@@ -923,13 +1141,13 @@ Dialog {
                                     Layout.fillWidth: true
                                     Layout.preferredWidth: 1
                                     model: [
-                                        { text: qsTr("Manual only"), value: 0 },
+                                        { text: qsTr("Manual only (Recommended)"), value: 0 },
                                         { text: qsTr("Every 30 min"), value: 1800 },
                                         { text: qsTr("Every 1 hour"), value: 3600 },
-                                        { text: qsTr("Every 2 hours (Recommended)"), value: 7200 },
+                                        { text: qsTr("Every 2 hours"), value: 7200 },
                                         { text: qsTr("Every 4 hours"), value: 14400 }
                                     ]
-                                    onModelChanged: root.syncComboToValue(autoRefreshCombo, root.selectedAutoRefresh, 3)
+                                    onModelChanged: root.syncComboToValue(autoRefreshCombo, root.selectedAutoRefresh, 0)
                                     onActivated: function(idx) {
                                         var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
                                         if (tIdx >= 0 && tIdx < model.length) {
@@ -951,7 +1169,7 @@ Dialog {
 
                     Rectangle {
                         Layout.fillWidth: true
-                        implicitHeight: switchGroupCol.implicitHeight + 18
+                        implicitHeight: switchGroupCol.implicitHeight + 14
                         radius: 0
                         color: root.cardCol
                         border.color: root.borderCol
@@ -962,9 +1180,9 @@ Dialog {
                             anchors.fill: parent
                             anchors.leftMargin: 12
                             anchors.rightMargin: 12
-                            anchors.topMargin: 9
-                            anchors.bottomMargin: 9
-                            spacing: 9
+                            anchors.topMargin: 7
+                            anchors.bottomMargin: 7
+                            spacing: 6
 
                             // 2a. Auto Random Prewarm
                             RowLayout {
@@ -996,7 +1214,7 @@ Dialog {
                                 OmarchySwitch {
                                     id: prewarmSwitch
                                     objectName: "prewarmSwitch"
-                                    checked: true
+                                    checked: false
                                 }
                             }
 
@@ -1171,7 +1389,7 @@ Dialog {
 
                     Rectangle {
                         Layout.fillWidth: true
-                        implicitHeight: appearanceRow.implicitHeight + 20
+                        implicitHeight: appearanceRow.implicitHeight + 14
                         radius: 0
                         color: root.cardCol
                         border.color: root.borderCol
@@ -1182,8 +1400,8 @@ Dialog {
                             anchors.fill: parent
                             anchors.leftMargin: 12
                             anchors.rightMargin: 12
-                            anchors.topMargin: 10
-                            anchors.bottomMargin: 10
+                            anchors.topMargin: 7
+                            anchors.bottomMargin: 7
                             spacing: 10
 
                             ColumnLayout {
@@ -1363,7 +1581,7 @@ Dialog {
                         radius: 0
                         border.width: parent.visualFocus ? 1 : 0
                         border.color: root.focusColor
-                        opacity: parent.pressed ? 0.86 : (parent.hovered ? 0.94 : 1.0)
+                        opacity: root.requiresRiskAck ? 0.58 : (parent.pressed ? 0.86 : (parent.hovered ? 0.94 : 1.0))
                     }
                     contentItem: Text {
                         text: parent.text

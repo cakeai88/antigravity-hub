@@ -809,6 +809,7 @@ class TestRotatorPrecision(unittest.TestCase):
 
         # 3. 429 被动切号：不发送任何 usage checking，按马上到期优先选中 exp_soon_80
         _write_json(accounts_path, {"active_email": "cur@test.com", "accounts": accounts})
+        _write_json(os.path.join(self.data_dir, "auto_rotation_config.json"), {"mode": "gemini", "enabled": True})
         eng = HubEngine()
         with patch.object(eng, "load_accounts", return_value={"active_email": "cur@test.com", "accounts": accounts}), \
              patch.object(eng, "save_accounts") as mock_save, \
@@ -876,6 +877,7 @@ class TestRotatorPrecision(unittest.TestCase):
             },
         }
         _write_json(accounts_path, {"active_email": "cur@test.com", "accounts": accounts})
+        _write_json(os.path.join(self.data_dir, "auto_rotation_config.json"), {"mode": "gemini", "enabled": True})
         eng = HubEngine()
         with patch.object(eng, "load_accounts", return_value={"active_email": "cur@test.com", "accounts": accounts}), \
              patch.object(eng, "save_accounts"), \

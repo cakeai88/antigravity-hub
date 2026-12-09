@@ -42,14 +42,22 @@ class V550QuotaRefreshTests(unittest.TestCase):
         self.assertIn(".q-reset-stale", css)
         self.assertIn(".q-reset-optimistic", css)
 
-    def test_default_settings_include_7200s_auto_refresh_and_auto_verify_expired(self):
+    def test_default_settings_safe_manual_only_and_clamp_guard(self):
         with tempfile.TemporaryDirectory() as td:
             settings_path = pathlib.Path(td) / "hub_settings.json"
-            with patch.object(server, "HUB_SETTINGS_PATH", str(settings_path)):
+            rot_path = pathlib.Path(td) / "auto_rotation_config.json"
+            with patch.object(server, "HUB_SETTINGS_PATH", str(settings_path)), \
+                 patch.object(server, "AUTO_ROTATION_CONFIG_PATH", str(rot_path)):
                 cfg = server.get_hub_settings()
-                self.assertEqual(cfg.get("quota_stale_refresh_sec"), 7200)
-                self.assertIs(cfg.get("auto_verify_expired"), True)
+                rot_cfg = server.get_auto_rotation_config()
+                # Public default: all automation & background cloud polling OFF (manual switch only)
+                self.assertEqual(rot_cfg.get("mode"), "off")
+                self.assertIs(rot_cfg.get("enabled"), False)
+                self.assertEqual(cfg.get("quota_stale_refresh_sec"), 0)
+                self.assertIs(cfg.get("hourly_warmup"), False)
+                self.assertIs(cfg.get("auto_verify_expired"), False)
                 self.assertIs(cfg.get("background_usage_polling"), False)
+                self.assertIs(cfg.get("tos_risk_acknowledged"), False)
                 # 防风控硬底线: 旧 auto_refresh_sec=5 绝不驱动云端刷新, 极小正值强制钳制 >= 1800s
                 settings_path.write_text(json.dumps({"auto_refresh_sec": 5, "quota_stale_refresh_sec": 5}), encoding="utf-8")
                 clamped = server.get_hub_settings()

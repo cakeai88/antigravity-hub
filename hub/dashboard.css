@@ -2530,3 +2530,181 @@ kbd,
     color: #92400E;
     border-color: #D97706;
 }
+
+/* Safe Manual Mode & Prominent ToS Risk Warning Banner (Settings + Header Confirm) */
+.cfg-tos-banner {
+    margin-bottom: 10px;
+}
+
+.cfg-tos-safe-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    background: var(--ag-bg-elevated);
+    border: 1px solid var(--ag-border-subtle);
+    border-left: 3px solid var(--ag-accent);
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--ag-text-2);
+}
+
+.cfg-safe-dot {
+    width: 6px;
+    height: 6px;
+    background: var(--ag-accent);
+    flex-shrink: 0;
+}
+
+.cfg-tos-warn-box {
+    padding: 10px 12px;
+    background: #281B11;
+    border: 1px solid #C87A2B;
+    border-left: 3px solid #F0A143;
+    color: #F8E6CF;
+}
+
+.cfg-tos-warn-box.is-pulse {
+    box-shadow: 0 0 0 2px rgba(240, 161, 67, 0.55);
+}
+
+.cfg-tos-warn-hdr {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-bottom: 6px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: #F6C277;
+}
+
+.cfg-tos-warn-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    background: #D9822B;
+    color: #120B05;
+    font-family: var(--ag-font-mono);
+    font-size: 11px;
+    font-weight: 800;
+    flex-shrink: 0;
+}
+
+.cfg-tos-body {
+    margin: 0 0 8px 0;
+    font-size: 11px;
+    line-height: 1.5;
+    color: #F2D8B8;
+}
+
+.cfg-tos-ack-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding-top: 7px;
+    border-top: 1px solid rgba(240, 161, 67, 0.28);
+    cursor: pointer;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.4;
+    color: #FFE8C8;
+}
+
+.cfg-tos-ack-row input[type="checkbox"] {
+    margin-top: 2px;
+    flex-shrink: 0;
+    accent-color: #E08E36;
+}
+
+#btn-settings-save.is-risk-gated {
+    opacity: 0.62;
+}
+
+.modal-confirm.is-warning {
+    border-color: #D9822B;
+}
+
+.modal-confirm.is-warning .modal-header {
+    background: #281B11;
+    border-bottom-color: #C87A2B;
+    color: #F6C277;
+}
+
+.modal-confirm.is-warning .modal-body {
+    white-space: pre-line;
+    line-height: 1.55;
+}
+
+.modal-confirm.is-warning #confirm-modal-ok {
+    background: #C87A2B;
+    border-color: #F0A143;
+    color: #120B05;
+    font-weight: 700;
+}
+
+@media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) .cfg-tos-warn-box {
+        background: #FFF6E8;
+        border-color: #D97706;
+        border-left-color: #B45309;
+        color: #5C2D0C;
+    }
+    :root:not([data-theme="dark"]) .cfg-tos-warn-hdr {
+        color: #9A4808;
+    }
+    :root:not([data-theme="dark"]) .cfg-tos-warn-badge {
+        background: #B45309;
+        color: #FFFFFF;
+    }
+    :root:not([data-theme="dark"]) .cfg-tos-body {
+        color: #6B3410;
+    }
+    :root:not([data-theme="dark"]) .cfg-tos-ack-row {
+        border-top-color: rgba(180, 83, 9, 0.22);
+        color: #4D240A;
+    }
+    :root:not([data-theme="dark"]) .modal-confirm.is-warning .modal-header {
+        background: #FFF6E8;
+        border-bottom-color: #D97706;
+        color: #9A4808;
+    }
+    :root:not([data-theme="dark"]) .modal-confirm.is-warning #confirm-modal-ok {
+        background: #B45309;
+        border-color: #92400E;
+        color: #FFFFFF;
+    }
+}
+
+:root[data-theme="light"] .cfg-tos-warn-box {
+    background: #FFF6E8;
+    border-color: #D97706;
+    border-left-color: #B45309;
+    color: #5C2D0C;
+}
+:root[data-theme="light"] .cfg-tos-warn-hdr {
+    color: #9A4808;
+}
+:root[data-theme="light"] .cfg-tos-warn-badge {
+    background: #B45309;
+    color: #FFFFFF;
+}
+:root[data-theme="light"] .cfg-tos-body {
+    color: #6B3410;
+}
+:root[data-theme="light"] .cfg-tos-ack-row {
+    border-top-color: rgba(180, 83, 9, 0.22);
+    color: #4D240A;
+}
+:root[data-theme="light"] .modal-confirm.is-warning .modal-header {
+    background: #FFF6E8;
+    border-bottom-color: #D97706;
+    color: #9A4808;
+}
+:root[data-theme="light"] .modal-confirm.is-warning #confirm-modal-ok {
+    background: #B45309;
+    border-color: #92400E;
+    color: #FFFFFF;
+}

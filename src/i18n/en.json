@@ -480,5 +480,17 @@
   "Device Slot": "Device Slot",
   "No accounts connected yet": "No accounts connected yet",
   "Sync your active IDE login or add a Google account to start managing quotas.": "Sync your active IDE login or add a Google account to start managing quotas.",
-  "Sync Active Account": "Sync Active Account"
+  "Sync Active Account": "Sync Active Account",
+  "Manual only (Recommended)": "Manual only (Recommended)",
+  "Every 2 hours": "Every 2 hours",
+  "Safe Manual Mode (Default): Auto-rotation, 1-token prewarm, and scheduled cloud refresh are OFF.": "Safe Manual Mode (Default): Auto-rotation, 1-token prewarm, and scheduled cloud refresh are OFF.",
+  "TERMS OF SERVICE & ACCOUNT RISK WARNING": "TERMS OF SERVICE & ACCOUNT RISK WARNING",
+  "Auto-rotation, external 1-token prewarm, and scheduled cloud OAuth refresh may violate the Google Antigravity Additional Terms of Service (quota circumvention or OAuth use outside the official runtime) and can cause Antigravity access restriction or suspension. All such features are disabled by default; enabling them means you accept full responsibility and all associated risks.": "Auto-rotation, external 1-token prewarm, and scheduled cloud OAuth refresh may violate the Google Antigravity Additional Terms of Service (quota circumvention or OAuth use outside the official runtime) and can cause Antigravity access restriction or suspension. All such features are disabled by default; enabling them means you accept full responsibility and all associated risks.",
+  "I understand these features may violate Google Antigravity ToS and assume full responsibility.": "I understand these features may violate Google Antigravity ToS and assume full responsibility.",
+  "ToS Risk Acknowledgment Required": "ToS Risk Acknowledgment Required",
+  "Please check the Terms of Service risk notice above before saving.": "Please check the Terms of Service risk notice above before saving.",
+  "Enabling auto-rotation may violate the Google Antigravity Additional Terms of Service (quota circumvention or automated credential switching) and can lead to Antigravity access restriction or suspension.": "Enabling auto-rotation may violate the Google Antigravity Additional Terms of Service (quota circumvention or automated credential switching) and can lead to Antigravity access restriction or suspension.",
+  "All automation features are disabled by default (manual switching only). Continuing means you fully understand these risks and accept sole responsibility.": "All automation features are disabled by default (manual switching only). Continuing means you fully understand these risks and accept sole responsibility.",
+  "Cancel (Keep Off)": "Cancel (Keep Off)",
+  "Enable at My Own Risk": "Enable at My Own Risk"
 }

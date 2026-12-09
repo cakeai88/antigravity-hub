@@ -35,7 +35,7 @@ BackendController::BackendController(QObject *parent)
     , m_busyCount(0)
     , m_isMasked(false)
     , m_activeEmail(QString())
-    , m_rotationMode(QStringLiteral("gemini"))
+    , m_rotationMode(QStringLiteral("off"))
     , m_isDaemonActive(true)
     , m_isManualLocked(false)
     , m_manualLockRemaining(0)
@@ -320,7 +320,7 @@ void BackendController::setRotationMode(const QString &mode)
         QJsonDocument doc = QJsonDocument::fromJson(body, &parseErr);
         if (parseErr.error == QJsonParseError::NoError && doc.isObject()) {
             QJsonObject obj = doc.object();
-            m_rotationMode = normalizeRotationMode(obj.value(QStringLiteral("mode")).toString(QStringLiteral("gemini")));
+            m_rotationMode = normalizeRotationMode(obj.value(QStringLiteral("mode")).toString(QStringLiteral("off")));
             emit rotationModeChanged();
             QString modeLabel = tr("Off");
             if (m_rotationMode == QStringLiteral("gemini")) {
@@ -1300,7 +1300,7 @@ void BackendController::fetchRotationStatus()
         QJsonDocument doc = QJsonDocument::fromJson(body, &parseErr);
         if (parseErr.error == QJsonParseError::NoError && doc.isObject()) {
             QJsonObject obj = doc.object();
-            m_rotationMode = normalizeRotationMode(obj.value(QStringLiteral("mode")).toString(QStringLiteral("gemini")));
+            m_rotationMode = normalizeRotationMode(obj.value(QStringLiteral("mode")).toString(QStringLiteral("off")));
             emit rotationModeChanged();
         }
     });

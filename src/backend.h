@@ -180,7 +180,7 @@ private:
     QString m_activeEmail;
     QString m_switchingEmail;
     quint64 m_switchSeq = 0;
-    QString m_rotationMode = QStringLiteral("gemini");
+    QString m_rotationMode = QStringLiteral("off");
     bool m_isDaemonActive = true;
     bool m_isManualLocked = false;
     int m_manualLockRemaining = 0;

@@ -113,6 +113,7 @@ ApplicationWindow {
     // Modal guard: suppresses background shortcuts when a modal dialog or dropdown popup is active
     property bool isModalOpen: (helpOverlay && helpOverlay.visible) ||
                                (settingsDialog && settingsDialog.visible) ||
+                               (tosRiskConfirmDialog && tosRiskConfirmDialog.visible) ||
                                (headerBar && headerBar.isModalOpen) ||
                                (filterBar && filterBar.isModalOpen) ||
                                (accountListView && accountListView.isModalOpen)
@@ -279,7 +280,9 @@ ApplicationWindow {
         sequence: "Escape"
         context: Qt.ApplicationShortcut
         onActivated: {
-            if (helpOverlay && helpOverlay.visible && typeof helpOverlay.close === "function") {
+            if (tosRiskConfirmDialog && tosRiskConfirmDialog.visible && typeof tosRiskConfirmDialog.close === "function") {
+                tosRiskConfirmDialog.close();
+            } else if (helpOverlay && helpOverlay.visible && typeof helpOverlay.close === "function") {
                 helpOverlay.close();
             } else if (settingsDialog && settingsDialog.visible) {
                 if (typeof settingsDialog.closeOpenComboPopup === "function" && settingsDialog.closeOpenComboPopup()) {
@@ -737,6 +740,10 @@ ApplicationWindow {
                         settingsDialog.open();
                     }
                 }
+                onRotationModeRequested: function(targetMode) {
+                    tosRiskConfirmDialog.pendingMode = targetMode;
+                    tosRiskConfirmDialog.open();
+                }
             }
 
             // 1.5. Offline Backend Banner (26px, visible only when daemon is unreachable)
@@ -854,6 +861,224 @@ ApplicationWindow {
                 settingsDialog.close();
                 if (headerBar && typeof headerBar.openAddAccountDialog === "function") {
                     headerBar.openAddAccountDialog();
+                }
+            }
+            onRiskAckRequiredToast: function(title, message) {
+                toastNotification.show(title, message, true);
+            }
+        }
+
+        // Prominent ToS Risk Confirmation Dialog (Header Quick Auto-Rotation Guard)
+        Dialog {
+            id: tosRiskConfirmDialog
+            objectName: "tosRiskConfirmDialog"
+            property string pendingMode: ""
+            readonly property bool isLight: Boolean(theme && theme.mode === "light")
+
+            title: ""
+            header: null
+            footer: null
+            modal: true
+            focus: true
+            dim: true
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+            parent: Overlay.overlay
+            anchors.centerIn: parent
+            width: Math.min(440, (Overlay.overlay ? Overlay.overlay.width : 544) - 36)
+            padding: 0
+
+            background: Rectangle {
+                radius: 0
+                color: tosRiskConfirmDialog.isLight ? "#FFFFFF" : "#111F1A"
+                border.color: tosRiskConfirmDialog.isLight ? "#D97706" : "#C87A2B"
+                border.width: 1
+            }
+
+            Overlay.modal: Rectangle {
+                color: "#A0060C0A"
+            }
+
+            contentItem: ColumnLayout {
+                spacing: 0
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 40
+                    color: tosRiskConfirmDialog.isLight ? "#FFF6E8" : "#281B11"
+
+                    Rectangle {
+                        width: 3
+                        anchors.left: parent.left
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        color: tosRiskConfirmDialog.isLight ? "#B45309" : "#F0A143"
+                    }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 12
+                        spacing: 8
+
+                        Rectangle {
+                            width: 16
+                            height: 16
+                            radius: 0
+                            color: tosRiskConfirmDialog.isLight ? "#B45309" : "#D9822B"
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "!"
+                                font.family: theme.monoFont
+                                font.pixelSize: 11
+                                font.weight: Font.Bold
+                                renderType: Text.NativeRendering
+                                color: tosRiskConfirmDialog.isLight ? "#FFFFFF" : "#120B05"
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("TERMS OF SERVICE & ACCOUNT RISK WARNING")
+                            font.family: (theme && theme.uiFont) ? theme.uiFont : "sans-serif"
+                            font.pixelSize: 12
+                            font.weight: Font.Bold
+                            renderType: Text.NativeRendering
+                            color: tosRiskConfirmDialog.isLight ? "#9A4808" : "#F6C277"
+                        }
+                    }
+
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 1
+                        color: tosRiskConfirmDialog.isLight ? "#D97706" : "#C87A2B"
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.margins: 14
+                    spacing: 10
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: qsTr("Enabling auto-rotation may violate the Google Antigravity Additional Terms of Service (quota circumvention or automated credential switching) and can lead to Antigravity access restriction or suspension.")
+                        font.family: (theme && theme.uiFont) ? theme.uiFont : "sans-serif"
+                        font.pixelSize: 11
+                        renderType: Text.NativeRendering
+                        wrapMode: Text.WordWrap
+                        lineHeight: 1.45
+                        color: (theme && theme.text1) ? theme.text1 : "#ECF2EE"
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: qsTr("All automation features are disabled by default (manual switching only). Continuing means you fully understand these risks and accept sole responsibility.")
+                        font.family: (theme && theme.uiFont) ? theme.uiFont : "sans-serif"
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        renderType: Text.NativeRendering
+                        wrapMode: Text.WordWrap
+                        lineHeight: 1.45
+                        color: tosRiskConfirmDialog.isLight ? "#9A4808" : "#F6C277"
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 46
+                    color: (theme && theme.surfaceTop && theme.surfaceTop.charAt(0) === '#') ? theme.surfaceTop : (tosRiskConfirmDialog.isLight ? "#F7F6F1" : "#0D1A15")
+
+                    Rectangle {
+                        anchors.top: parent.top
+                        width: parent.width
+                        height: 1
+                        color: (theme && theme.border) ? theme.border : "#18E6F0EA"
+                    }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 14
+                        spacing: 8
+
+                        Item { Layout.fillWidth: true }
+
+                        Button {
+                            id: tosConfirmCancelBtn
+                            objectName: "tosConfirmCancelBtn"
+                            text: qsTr("Cancel (Keep Off)")
+                            Layout.preferredHeight: 28
+                            Layout.minimumWidth: 110
+                            padding: 0
+                            leftPadding: 10
+                            rightPadding: 10
+                            flat: true
+                            focus: true
+                            background: Rectangle {
+                                radius: 0
+                                color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1A2E27") : "transparent"
+                                border.color: (theme && theme.controlBorder) ? theme.controlBorder : "#38E6F0EA"
+                                border.width: 1
+                            }
+                            contentItem: Text {
+                                text: parent.text
+                                font.family: (theme && theme.uiFont) ? theme.uiFont : "sans-serif"
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                                renderType: Text.NativeRendering
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                color: (theme && theme.text2) ? theme.text2 : "#DCE7E1"
+                            }
+                            onClicked: {
+                                tosRiskConfirmDialog.pendingMode = "";
+                                tosRiskConfirmDialog.close();
+                            }
+                        }
+
+                        Button {
+                            id: tosConfirmOkBtn
+                            objectName: "tosConfirmOkBtn"
+                            text: qsTr("Enable at My Own Risk")
+                            Layout.preferredHeight: 28
+                            Layout.minimumWidth: 132
+                            padding: 0
+                            leftPadding: 12
+                            rightPadding: 12
+                            background: Rectangle {
+                                radius: 0
+                                color: tosRiskConfirmDialog.isLight ? "#B45309" : "#D9822B"
+                                border.color: tosRiskConfirmDialog.isLight ? "#92400E" : "#F0A143"
+                                border.width: 1
+                                opacity: parent.pressed ? 0.86 : (parent.hovered ? 0.94 : 1.0)
+                            }
+                            contentItem: Text {
+                                text: parent.text
+                                font.family: (theme && theme.uiFont) ? theme.uiFont : "sans-serif"
+                                font.pixelSize: 11
+                                font.weight: Font.Bold
+                                renderType: Text.NativeRendering
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                color: tosRiskConfirmDialog.isLight ? "#FFFFFF" : "#120B05"
+                            }
+                            onClicked: {
+                                var modeToApply = tosRiskConfirmDialog.pendingMode;
+                                tosRiskConfirmDialog.pendingMode = "";
+                                tosRiskConfirmDialog.close();
+                                if (backend && modeToApply.length > 0) {
+                                    if (typeof backend.persistPreferencePatch === "function") {
+                                        backend.persistPreferencePatch({ "tos_risk_acknowledged": true });
+                                    }
+                                    if (typeof backend.setRotationMode === "function") {
+                                        backend.setRotationMode(modeToApply);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

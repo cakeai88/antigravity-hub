@@ -4,6 +4,14 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.7.2] - 2026-12-09
+
+### Changed
+- **Safe Manual-Only Public Defaults**: Fresh installations now disable all automated account switching and background cloud OAuth features by default (`auto_rotation_config.json` `mode: "off"`, `hourly_warmup: false`, `quota_stale_refresh_sec: 0` manual only, `auto_verify_expired: false`, `background_usage_polling: false`), leaving pure local loopback observation and on-demand manual switching as the sole default behavior.
+- **Prominent Terms of Service & Account Risk Warnings (Linux Qt6 + Web/macOS)**: Added an inline Safe Manual Mode / high-contrast amber Terms of Service & Account Risk Warning banner at the top of Preferences (`SettingsDialog.qml` and `#settings-modal`) with an explicit risk-acknowledgment gate (`tos_risk_acknowledged`) required before saving any enabled automation or scheduled cloud polling setting.
+- **Header Quick Auto-Rotation Confirmation Guard**: Switching the top-right rotation selector from `Off` to any active auto-rotation mode now intercepts the change with a prominent bilingual Terms of Service & self-responsibility confirmation modal (`Cancel (Keep Off)` vs `Enable at My Own Risk`) across both Linux Qt6 and Web/macOS.
+- **Public Compliance Disclaimers**: Added prominent `WARNING` compliance and risk notices in `README.md`, `README.zh-CN.md`, and `docs/configuration.md` clarifying safe manual defaults, Google Antigravity Additional Terms of Service boundaries, and user self-responsibility for opt-in automation.
+
 ## [5.7.1] - 2026-12-09
 
 ### Performance

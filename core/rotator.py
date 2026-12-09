@@ -372,8 +372,9 @@ class AntigravityQuotaRotator:
         self._last_active_5h: float = 1.0
 
     def _load_runtime_settings(self) -> Tuple[str, float, str]:
-        """读取轮换模式 (gemini | ultra_only | paid_pro | opus_55 | all_pro | free_only | off)、对应桶告急阈值与自动选号策略"""
-        rot_mode = "gemini"
+        """读取轮换模式 (gemini | ultra_only | paid_pro | opus_55 | all_pro | free_only | off)、对应桶告急阈值与自动选号策略。
+        公开版默认安全态为 'off' (仅手动切号)，仅在用户显式落盘配置开启后生效。"""
+        rot_mode = "off"
         rot_cfg_path = os.path.join(self.data_dir, "auto_rotation_config.json")
         if os.path.isfile(rot_cfg_path):
             try:
@@ -382,7 +383,7 @@ class AntigravityQuotaRotator:
                 if isinstance(raw_rot, dict):
                     rot_mode, _ = normalize_rotation_mode(
                         mode=raw_rot.get("mode"),
-                        enabled=raw_rot.get("enabled", True),
+                        enabled=raw_rot.get("enabled", False),
                         policy=raw_rot.get("policy"),
                     )
             except Exception as ex:

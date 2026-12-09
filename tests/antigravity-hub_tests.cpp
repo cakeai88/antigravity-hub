@@ -31,7 +31,7 @@
 #include "version.h"
 #else
 #ifndef ANTIGRAVITY_HUB_VERSION
-#define ANTIGRAVITY_HUB_VERSION "5.7.1"
+#define ANTIGRAVITY_HUB_VERSION "5.7.2"
 #endif
 #endif
 
@@ -125,6 +125,9 @@ private slots:
 
     // v5.7.1 Real Mouse-Click ComboBox, Zero-ReferenceError Language Switch, Disk Cold-Start & Filter Reset Invariants
     void v571FullSettingsAndInteractiveUiInvariants();
+
+    // v5.7.2 Public Safe Manual-Only Defaults & Prominent ToS Risk Acknowledgment Gate Invariants
+    void v572SafeManualDefaultsAndTosRiskGateInvariants();
 
     void cleanupTestCase();
 
@@ -3182,7 +3185,16 @@ void AntigravityHubTests::v554LanguageSwitchAndIconHeaderInvariants() {
     QCOMPARE(themeModeCombo->property("currentIndex").toInt(), 1);
     QCOMPARE(autoRefCombo->property("currentIndex").toInt(), 2);
 
+    // ToS risk warning banner must be active because ultra_only & 3600s refresh were chosen;
+    // saving without ticking tosRiskAckCheck must be blocked until explicitly acknowledged!
+    QObject *tosAckCheck = settingsDlg->findChild<QObject *>(QStringLiteral("tosRiskAckCheck"));
+    QVERIFY(tosAckCheck != nullptr);
     QSignalSpy savedSpy(settingsDlg, SIGNAL(settingsSaved(QVariant)));
+    QVERIFY(QMetaObject::invokeMethod(settingsDlg, "saveAndApply"));
+    QCoreApplication::processEvents();
+    QCOMPARE(savedSpy.count(), 0); // Blocked without explicit ToS risk acknowledgment!
+
+    tosAckCheck->setProperty("checked", true);
     QVERIFY(QMetaObject::invokeMethod(settingsDlg, "saveAndApply"));
     QCoreApplication::processEvents();
     QCOMPARE(savedSpy.count(), 1);
@@ -3649,6 +3661,7 @@ void AntigravityHubTests::v560MultiDeviceSyncUiAndBadgesInvariants() {
     QVERIFY(QMetaObject::invokeMethod(settingsDlg, "cycleFleetSlot"));
     QCOMPARE(settingsDlg->property("selectedFleetSlot").toString(), QStringLiteral("3"));
 
+    // Multi-Device Sync (pure LAN) alone is non-risky, so Save & Apply succeeds without ToS risk gate
     QSignalSpy savedSpy(settingsDlg, SIGNAL(settingsSaved(QVariant)));
     QVERIFY(QMetaObject::invokeMethod(settingsDlg, "saveAndApply"));
     QCoreApplication::processEvents();
@@ -3924,7 +3937,7 @@ void AntigravityHubTests::v571FullSettingsAndInteractiveUiInvariants() {
     {
         QFile sf(tempDir.filePath("data/hub_settings.json"));
         QVERIFY(sf.open(QIODevice::WriteOnly | QIODevice::Truncate));
-        sf.write("{\"language\":\"zh-CN\",\"theme_mode\":\"light\",\"account_mask\":true,\"quota_stale_refresh_sec\":3600,\"rotation_strategy\":\"round-robin\"}");
+        sf.write("{\"language\":\"zh-CN\",\"theme_mode\":\"light\",\"account_mask\":true,\"quota_stale_refresh_sec\":3600,\"rotation_strategy\":\"round-robin\",\"tos_risk_acknowledged\":true}");
         sf.close();
     }
     {
@@ -4143,6 +4156,126 @@ void AntigravityHubTests::v571FullSettingsAndInteractiveUiInvariants() {
 
     // 8. ZERO QML ReferenceError / TypeError allowed across the entire interactive flow!
     QVERIFY2(qmlErrors.isEmpty(), qPrintable(QStringLiteral("Unexpected QML runtime errors: %1").arg(qmlErrors.join(QStringLiteral("; ")))));
+}
+
+void AntigravityHubTests::v572SafeManualDefaultsAndTosRiskGateInvariants() {
+    // Verify fresh install defaults to manual-only OFF, ToS warning banner gates opt-in automation,
+    // and HeaderBar Off -> Active triggers prominent ToS confirmation modal.
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    QDir(tempDir.path()).mkpath(QStringLiteral("data"));
+    {
+        QFile f(tempDir.filePath(QStringLiteral("data/accounts_hub.json")));
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        const qint64 nowTs = QDateTime::currentSecsSinceEpoch();
+        const QString h5Iso = QDateTime::fromSecsSinceEpoch(nowTs + 3600, QTimeZone::utc()).toString(Qt::ISODate);
+        const QString wIso = QDateTime::fromSecsSinceEpoch(nowTs + 5 * 86400, QTimeZone::utc()).toString(Qt::ISODate);
+        f.write(QStringLiteral(
+            "{\"active_email\":\"u1@example.com\",\"account_order\":[\"u1@example.com\",\"u2@example.com\"],"
+            "\"accounts\":{"
+            "\"u1@example.com\":{\"email\":\"u1@example.com\",\"tier\":\"PRO\",\"has_5h\":true,\"gemini\":{\"quota_5h\":0.9,\"quota_weekly\":0.9,\"reset_time_5h\":\"%1\",\"reset_time_weekly\":\"%2\"},\"claude\":{\"quota_5h\":0.9,\"quota_weekly\":0.9,\"reset_time_5h\":\"%1\",\"reset_time_weekly\":\"%2\"}},"
+            "\"u2@example.com\":{\"email\":\"u2@example.com\",\"tier\":\"PRO\",\"has_5h\":true,\"gemini\":{\"quota_5h\":1.0,\"quota_weekly\":1.0,\"reset_time_5h\":\"%1\",\"reset_time_weekly\":\"%2\"},\"claude\":{\"quota_5h\":1.0,\"quota_weekly\":1.0,\"reset_time_5h\":\"%1\",\"reset_time_weekly\":\"%2\"}}"
+            "}}"
+        ).arg(h5Iso, wIso).toUtf8());
+    }
+
+    const QByteArray prevDir = qgetenv("ANTIGRAVITY_HUB_DIR");
+    qputenv("ANTIGRAVITY_HUB_DIR", tempDir.path().toUtf8());
+    auto restoreDir = qScopeGuard([&]() {
+        if (prevDir.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_DIR");
+        else qputenv("ANTIGRAVITY_HUB_DIR", prevDir);
+    });
+
+    Theme theme(tempDir.path());
+    Translator translator(tempDir.filePath(QStringLiteral("missing_omarchy_lang")), QStringLiteral(":/i18n"));
+    AccountModel accountModel;
+    AccountFilterProxyModel proxyModel;
+    proxyModel.setSourceModel(&accountModel);
+    BackendController backend;
+    backend.setAccountModel(&accountModel);
+
+    // 1. Fresh install with NO hub_settings.json / auto_rotation_config.json MUST default to "off"
+    QCOMPARE(backend.rotationMode(), QStringLiteral("off"));
+
+    QQmlEngine engine;
+    engine.addImageProvider(QStringLiteral("icons"), new IconProvider());
+    engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
+    engine.rootContext()->setContextProperty(QStringLiteral("translator"), &translator);
+    engine.rootContext()->setContextProperty(QStringLiteral("accountModel"), &accountModel);
+    engine.rootContext()->setContextProperty(QStringLiteral("proxyModel"), &proxyModel);
+    engine.rootContext()->setContextProperty(QStringLiteral("accountFilterProxyModel"), &proxyModel);
+    engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+    engine.rootContext()->setContextProperty(QStringLiteral("backendController"), &backend);
+    QQmlComponent comp(&engine, QUrl(QStringLiteral("qrc:/Main.qml")));
+    QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+    QScopedPointer<QObject> rootObj(comp.create());
+    QVERIFY(rootObj != nullptr);
+    auto *win = qobject_cast<QQuickWindow *>(rootObj.data());
+    QVERIFY(win != nullptr);
+    win->setProperty("cliHeightLocked", true);
+    win->setHeight(762);
+    win->show();
+    QVERIFY(QTest::qWaitForWindowExposed(win, 2000));
+    QTest::qWait(80);
+
+    // 2. Header rotationCombo Off -> gemini MUST open tosRiskConfirmDialog and keep mode "off" on Cancel
+    QObject *hdrRot = rootObj->findChild<QObject *>(QStringLiteral("rotationCombo"));
+    QObject *tosDlg = rootObj->findChild<QObject *>(QStringLiteral("tosRiskConfirmDialog"));
+    QVERIFY(hdrRot && tosDlg);
+    QCOMPARE(hdrRot->property("currentMode").toString(), QStringLiteral("off"));
+    QCOMPARE(tosDlg->property("visible").toBool(), false);
+
+    QVERIFY(QMetaObject::invokeMethod(hdrRot, "activated", Q_ARG(int, 0))); // 0 = gemini
+    QTRY_COMPARE_WITH_TIMEOUT(tosDlg->property("visible").toBool(), true, 1000);
+    QCOMPARE(backend.rotationMode(), QStringLiteral("off"));
+
+    // Click Cancel (Keep Off) -> remains off
+    auto *cancelBtn = tosDlg->findChild<QQuickItem *>(QStringLiteral("tosConfirmCancelBtn"));
+    QVERIFY(cancelBtn != nullptr);
+    QVERIFY(QMetaObject::invokeMethod(cancelBtn, "clicked"));
+    QTRY_COMPARE_WITH_TIMEOUT(tosDlg->property("visible").toBool(), false, 1000);
+    QCOMPARE(backend.rotationMode(), QStringLiteral("off"));
+
+    // 3. Open Settings: safeManualBanner visible, tosRiskWarningBanner hidden, prewarmSwitch unchecked, autoRefresh=0
+    QObject *dlg = rootObj->findChild<QObject *>(QStringLiteral("settingsDialog"));
+    QVERIFY(dlg != nullptr);
+    QVERIFY(QMetaObject::invokeMethod(dlg, "open"));
+    QTest::qWait(100);
+
+    auto *safeBanner = dlg->findChild<QQuickItem *>(QStringLiteral("safeManualBanner"));
+    auto *warnBanner = dlg->findChild<QQuickItem *>(QStringLiteral("tosRiskWarningBanner"));
+    auto *prewarmSw = dlg->findChild<QQuickItem *>(QStringLiteral("prewarmSwitch"));
+    auto *ackCb = dlg->findChild<QQuickItem *>(QStringLiteral("tosRiskAckCheck"));
+    QVERIFY(safeBanner && warnBanner && prewarmSw && ackCb);
+
+    QCOMPARE(safeBanner->isVisible(), true);
+    QCOMPARE(warnBanner->isVisible(), false);
+    QCOMPARE(prewarmSw->property("checked").toBool(), false);
+    QCOMPARE(dlg->property("selectedRotMode").toString(), QStringLiteral("off"));
+    QCOMPARE(dlg->property("selectedAutoRefresh").toInt(), 0);
+
+    // 4. Turn ON prewarmSwitch -> warning banner immediately appears, save blocked without ack!
+    prewarmSw->setProperty("checked", true);
+    QCoreApplication::processEvents();
+    QCOMPARE(safeBanner->isVisible(), false);
+    QCOMPARE(warnBanner->isVisible(), true);
+
+    QSignalSpy savedSpy(dlg, SIGNAL(settingsSaved(QVariant)));
+    QSignalSpy toastSpy(dlg, SIGNAL(riskAckRequiredToast(QString, QString)));
+    QVERIFY(QMetaObject::invokeMethod(dlg, "saveAndApply"));
+    QCoreApplication::processEvents();
+    QCOMPARE(savedSpy.count(), 0);
+    QCOMPARE(toastSpy.count(), 1);
+    QCOMPARE(dlg->property("visible").toBool(), true);
+
+    // 5. Tick tosRiskAckCheck -> save succeeds and records tos_risk_acknowledged=true!
+    ackCb->setProperty("checked", true);
+    QVERIFY(QMetaObject::invokeMethod(dlg, "saveAndApply"));
+    QCoreApplication::processEvents();
+    QCOMPARE(savedSpy.count(), 1);
+    const QVariantMap savedPayload = savedSpy.takeFirst().at(0).toMap();
+    QCOMPARE(savedPayload.value(QStringLiteral("hourly_warmup")).toBool(), true);
+    QCOMPARE(savedPayload.value(QStringLiteral("tos_risk_acknowledged")).toBool(), true);
 }
 
 void AntigravityHubTests::cleanupTestCase() {

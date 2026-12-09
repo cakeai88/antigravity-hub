@@ -7,7 +7,7 @@
   </p>
   <p>
     <a href="https://github.com/dunova/antigravity-hub/actions/workflows/ci.yml"><img src="https://github.com/dunova/antigravity-hub/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-    <a href="https://github.com/dunova/antigravity-hub/releases/latest"><img src="https://img.shields.io/github/v/release/dunova/antigravity-hub?style=flat-square&color=1B4D3E" alt="Latest Release v5.7.1" /></a>
+    <a href="https://github.com/dunova/antigravity-hub/releases/latest"><img src="https://img.shields.io/github/v/release/dunova/antigravity-hub?style=flat-square&color=1B4D3E" alt="Latest Release v5.7.2" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4A5550?style=flat-square" alt="MIT License" /></a>
   </p>
   <p>
@@ -17,18 +17,24 @@
 
 <p align="center">
   <img src="docs/assets/demo.gif" alt="Antigravity Hub interactive demo: live quotas, instant keychain switch, privacy mask, theme switch, and LAN sync" width="100%" /><br />
-  <sub>Live 5H and Weekly quotas, one-click keychain switch, privacy mask (<code>M</code>), light/dark theme (<code>T</code>), and LAN sync.</sub>
+  <sub>Live 5H and Weekly quotas, manual keychain switch, privacy mask (<code>M</code>), light/dark theme (<code>T</code>), and LAN sync.</sub>
 </p>
+
+> [!WARNING]
+> **Terms of Service & Account Risk Notice (Manual-Only Default)**
+> Public releases of Antigravity Hub ship with **all automation and background cloud features disabled by default** (manual switching only: `Auto-Rotation = Off`, `Auto Random Prewarm = Off`, `Auto Refresh = Manual only`, `Background Quota Polling = Off`, `Auto Verify Expired = Off`).
+>
+> Manually enabling optional automation or external OAuth features (auto-rotation, 1-token prewarm, scheduled cloud refresh, or background cloud polling) **may violate the Google Antigravity Additional Terms of Service** (including rules against quota circumvention and OAuth token use outside the official runtime) and can result in Antigravity access restriction or suspension. Use this tool strictly with accounts you personally own and legitimately subscribe to, keep primary personal Google accounts (bound to Gmail, Drive, or billing) on the official sign-in flow, and understand that **enabling any optional automation feature is strictly at your own risk and sole responsibility**.
 
 ## Why Antigravity Hub
 
 <table>
   <tr>
-    <td width="50%" valign="top"><strong>Dual-Window Quota Radar</strong><br />Track Gemini and Claude <code>5H</code> and <code>Weekly</code> quotas side by side with live countdowns and automatic <code>0% Capped</code> detection.</td>
-    <td width="50%" valign="top"><strong>Instant Keychain Switching</strong><br />Swap active accounts directly in your OS keychain with zero local proxy, zero traffic interception, and zero manual re-login.</td>
+    <td width="50%" valign="top"><strong>Dual-Window Quota Radar</strong><br />Track Gemini and Claude <code>5H</code> and <code>Weekly</code> quotas side by side from local loopback state with live countdowns and <code>0% Capped</code> detection.</td>
+    <td width="50%" valign="top"><strong>Manual Keychain Switching (Default)</strong><br />Switch between your own accounts on demand with zero local proxy and zero traffic interception. All background automation is OFF by default.</td>
   </tr>
   <tr>
-    <td width="50%" valign="top"><strong>Automatic Background Rotation</strong><br />Stay in flow. When a quota hits your threshold or triggers a 429, Antigravity Hub rotates cleanly to your freshest standby account.</td>
+    <td width="50%" valign="top"><strong>Opt-In Automation (Use at Own Risk)</strong><br />Optional auto-rotation, 1-token prewarm, and scheduled cloud refresh remain disabled until you explicitly acknowledge the Google Antigravity ToS risk warning in Preferences.</td>
     <td width="50%" valign="top"><strong>Collision-Free LAN Sync</strong><br />Opt-in local network sync keeps multiple machines off the same account using one-way SHA-256 hashes and zero cloud traffic.</td>
   </tr>
 </table>
@@ -39,8 +45,8 @@
 
 Download from [GitHub Releases](https://github.com/dunova/antigravity-hub/releases/latest), drag **Antigravity Hub.app** to **Applications**, and launch (self-contained, no Homebrew or Python setup required):
 
-- **Apple Silicon**: [`Antigravity-Hub-v5.7.1-macos-arm64.dmg`](https://github.com/dunova/antigravity-hub/releases/download/v5.7.1/Antigravity-Hub-v5.7.1-macos-arm64.dmg)
-- **Intel**: [`Antigravity-Hub-v5.7.1-macos-x86_64.dmg`](https://github.com/dunova/antigravity-hub/releases/download/v5.7.1/Antigravity-Hub-v5.7.1-macos-x86_64.dmg)
+- **Apple Silicon**: [`Antigravity-Hub-v5.7.2-macos-arm64.dmg`](https://github.com/dunova/antigravity-hub/releases/download/v5.7.2/Antigravity-Hub-v5.7.2-macos-arm64.dmg)
+- **Intel**: [`Antigravity-Hub-v5.7.2-macos-x86_64.dmg`](https://github.com/dunova/antigravity-hub/releases/download/v5.7.2/Antigravity-Hub-v5.7.2-macos-x86_64.dmg)
 
 <details>
 <summary>First launch on macOS Sequoia / Gatekeeper note</summary>
@@ -60,10 +66,10 @@ See the [macOS Guide](docs/macos-guide.md) for login daemon setup and Homebrew C
 Run the tag-pinned installer (verifies `SHA256SUMS.txt` and sets up desktop entry, icons, and optional `systemd --user` service):
 
 ```bash
-curl -fsSL https://github.com/dunova/antigravity-hub/releases/download/v5.7.1/install.sh | bash
+curl -fsSL https://github.com/dunova/antigravity-hub/releases/download/v5.7.2/install.sh | bash
 ```
 
-Or download the portable AppImage directly: [`Antigravity-Hub-v5.7.1-linux-x86_64.AppImage`](https://github.com/dunova/antigravity-hub/releases/download/v5.7.1/Antigravity-Hub-v5.7.1-linux-x86_64.AppImage).
+Or download the portable AppImage directly: [`Antigravity-Hub-v5.7.2-linux-x86_64.AppImage`](https://github.com/dunova/antigravity-hub/releases/download/v5.7.2/Antigravity-Hub-v5.7.2-linux-x86_64.AppImage).
 
 <details>
 <summary>Arch Linux package &amp; building from source</summary>

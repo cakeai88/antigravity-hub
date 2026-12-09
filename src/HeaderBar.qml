@@ -28,6 +28,7 @@ Rectangle {
 
     signal openSettings()
     signal openAddAccount()
+    signal rotationModeRequested(string targetMode)
 
     // Window drag area behind buttons
     MouseArea {
@@ -456,7 +457,7 @@ Rectangle {
             textRole: "label"
             valueRole: "key"
 
-            property string currentMode: headerBarRoot.normalizeRotationKey(backend ? backend.rotationMode : "gemini")
+            property string currentMode: headerBarRoot.normalizeRotationKey(backend ? backend.rotationMode : "off")
 
             model: [
                 { key: "gemini", label: qsTr("All · Gemini"), accentCol: (theme && theme.accent) ? theme.accent : "#72B499" },
@@ -471,13 +472,19 @@ Rectangle {
                 for (var i = 0; i < model.length; ++i) {
                     if (model[i].key === currentMode) return i;
                 }
-                return 0;
+                return 5;
             }
 
             onActivated: function(idx) {
                 if (backend && idx >= 0 && idx < model.length) {
+                    var targetKey = model[idx].key;
+                    if (currentMode === "off" && targetKey !== "off") {
+                        currentIndex = 5;
+                        headerBarRoot.rotationModeRequested(targetKey);
+                        return;
+                    }
                     if (typeof backend.setRotationMode === "function") {
-                        backend.setRotationMode(model[idx].key);
+                        backend.setRotationMode(targetKey);
                     } else {
                         backend.toggleRotation();
                     }

@@ -38,7 +38,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-def _load_repo_version(default: str = "5.7.1") -> str:
+def _load_repo_version(default: str = "5.7.2") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -50,7 +50,7 @@ def _load_repo_version(default: str = "5.7.1") -> str:
     return default
 
 
-__version__ = "5.7.1"
+__version__ = "5.7.2"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -579,7 +579,7 @@ def get_auto_rotation_config() -> Dict[str, Any]:
     """
     from core.rotator import normalize_rotation_mode
 
-    cfg = {"mode": "gemini", "enabled": True, "policy": "gemini_first", "updated_at": 0}
+    cfg = {"mode": "off", "enabled": False, "policy": "off", "updated_at": 0}
     if os.path.exists(AUTO_ROTATION_CONFIG_PATH):
         try:
             with open(AUTO_ROTATION_CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -591,7 +591,7 @@ def get_auto_rotation_config() -> Dict[str, Any]:
 
     m, p = normalize_rotation_mode(
         mode=cfg.get("mode"),
-        enabled=cfg.get("enabled", True),
+        enabled=cfg.get("enabled", False),
         policy=cfg.get("policy"),
     )
     cfg["mode"] = m
@@ -684,20 +684,21 @@ def get_hub_settings() -> Dict[str, Any]:
         "gemini_threshold": 0.0,
         "claude_threshold": 0.0,
         "default_sort": "gemini_5h_desc",
-        "hourly_warmup": True,
+        "hourly_warmup": False,
         "warmup_model": "dual",
         "warmup_stagger_sec": 60,
         "background_usage_polling": False,
         "account_mask": False,
         "auto_refresh_sec": 0,
-        "quota_stale_refresh_sec": 7200,
-        "auto_verify_expired": True,
+        "quota_stale_refresh_sec": 0,
+        "auto_verify_expired": False,
         "hide_exhausted": False,
         "table_density": "standard",
         "fleet_sync_enabled": False,
         "fleet_node_slot": "auto",
         "theme_mode": "system",
         "language": "system",
+        "tos_risk_acknowledged": False,
     }
     with _HUB_SETTINGS_LOCK:
         if os.path.isfile(HUB_SETTINGS_PATH):
@@ -709,10 +710,14 @@ def get_hub_settings() -> Dict[str, Any]:
             except Exception as e:
                 logger.warning(f"读取设置文件异常: {e}")
     try:
-        q_stale = int(defaults.get("quota_stale_refresh_sec", 7200) or 0)
+        q_stale = int(defaults.get("quota_stale_refresh_sec", 0) or 0)
         defaults["quota_stale_refresh_sec"] = max(1800, q_stale) if q_stale > 0 else 0
     except Exception:
-        defaults["quota_stale_refresh_sec"] = 7200
+        defaults["quota_stale_refresh_sec"] = 0
+    defaults["hourly_warmup"] = bool(defaults.get("hourly_warmup", False))
+    defaults["background_usage_polling"] = bool(defaults.get("background_usage_polling", False))
+    defaults["auto_verify_expired"] = bool(defaults.get("auto_verify_expired", False))
+    defaults["tos_risk_acknowledged"] = bool(defaults.get("tos_risk_acknowledged", False))
     defaults["theme_mode"] = _normalize_theme_mode_pref(defaults.get("theme_mode", "system"))
     defaults["language"] = _normalize_language_pref(defaults.get("language", "system"))
     return defaults
@@ -730,10 +735,14 @@ def save_hub_settings(new_cfg: Dict[str, Any]) -> Dict[str, Any]:
         cfg.pop("mode", None)
         cfg.pop("rotation_mode", None)
         try:
-            q_stale = int(cfg.get("quota_stale_refresh_sec", 7200) or 0)
+            q_stale = int(cfg.get("quota_stale_refresh_sec", 0) or 0)
             cfg["quota_stale_refresh_sec"] = max(1800, q_stale) if q_stale > 0 else 0
         except Exception:
-            cfg["quota_stale_refresh_sec"] = 7200
+            cfg["quota_stale_refresh_sec"] = 0
+        cfg["hourly_warmup"] = bool(cfg.get("hourly_warmup", False))
+        cfg["background_usage_polling"] = bool(cfg.get("background_usage_polling", False))
+        cfg["auto_verify_expired"] = bool(cfg.get("auto_verify_expired", False))
+        cfg["tos_risk_acknowledged"] = bool(cfg.get("tos_risk_acknowledged", False))
         cfg["fleet_sync_enabled"] = bool(cfg.get("fleet_sync_enabled", False))
         try:
             from core.fleet_sync import normalize_slot
@@ -5321,7 +5330,7 @@ def render_version_marker_html(oob: bool = False) -> str:
 
 def render_rotation_button_html(oob: bool = False) -> str:
     rot_cfg = get_auto_rotation_config()
-    mode = rot_cfg.get("mode", "gemini")
+    mode = rot_cfg.get("mode", "off")
     options = [
         ("gemini", "全局轮转"),
         ("ultra_only", "仅 Ultra"),
@@ -5453,6 +5462,23 @@ def render_dashboard_html(accept_language: str = "") -> str:
     cfg_btn_export = "Export Backup" if is_en else "导出备份"
     cfg_btn_cancel = "Cancel" if is_en else "取消"
     cfg_btn_save = "Save & Apply" if is_en else "保存应用"
+
+    cfg_tos_safe = (
+        "Safe Manual Mode (default): Auto-rotation, 1-token prewarm, scheduled cloud refresh, and background polling are all OFF. Manual switching only."
+        if is_en
+        else "安全手动模式（默认）：自动轮转、1-token 预热、定时云端刷新与后台查额均已关闭，仅支持手动切号。"
+    )
+    cfg_tos_title = "TERMS OF SERVICE & ACCOUNT RISK WARNING" if is_en else "服务条款与封号风险警告"
+    cfg_tos_body = (
+        "Enabling auto-rotation, external 1-token prewarm, scheduled cloud refresh, or background cloud OAuth polling may violate the Google Antigravity Additional Terms of Service (quota circumvention or OAuth credential use outside the official runtime) and can lead to Antigravity access restriction or suspension. All such features are disabled by default; enabling them means you fully understand these risks and accept sole responsibility."
+        if is_en
+        else "开启自动轮转切号、外部 1-token 预热、定时云端刷新或后台云端 OAuth 轮询，可能违反《Google Antigravity 附加服务条款》（规避配额限制或在官方运行时外使用 OAuth 凭证），存在导致 Antigravity 访问受限或封禁的风险。上述功能默认全部关闭，手动开启即代表您充分知悉上述风险并自行承担全部责任与后果。"
+    )
+    cfg_tos_ack_lbl = (
+        "I understand these features may violate Google Antigravity ToS and assume full responsibility."
+        if is_en
+        else "我已知悉上述功能可能违反 Google 服务条款，自愿启用并自行承担全部风险与责任。"
+    )
 
     help_title = "Keyboard Shortcuts" if is_en else "键盘快捷键"
     conf_title = "Confirm Action" if is_en else "操作确认"
@@ -5640,6 +5666,23 @@ def render_dashboard_html(accept_language: str = "") -> str:
                 <button type="button" class="modal-close" onclick="closeSettingsModal()">✕</button>
             </div>
             <div class="modal-body settings-body">
+                <div id="cfg-tos-banner" class="cfg-tos-banner" data-risk-active="0">
+                    <div id="cfg-tos-safe-row" class="cfg-tos-safe-row">
+                        <span class="cfg-safe-dot" aria-hidden="true"></span>
+                        <span id="cfg-tos-safe-text">{cfg_tos_safe}</span>
+                    </div>
+                    <div id="cfg-tos-warn-box" class="cfg-tos-warn-box" hidden>
+                        <div class="cfg-tos-warn-hdr">
+                            <span class="cfg-tos-warn-badge" aria-hidden="true">!</span>
+                            <span id="cfg-tos-title">{cfg_tos_title}</span>
+                        </div>
+                        <p id="cfg-tos-body" class="cfg-tos-body">{cfg_tos_body}</p>
+                        <label class="cfg-tos-ack-row" for="cfg-tos-ack">
+                            <input type="checkbox" id="cfg-tos-ack">
+                            <span id="cfg-tos-ack-label">{cfg_tos_ack_lbl}</span>
+                        </label>
+                    </div>
+                </div>
                 <div class="cfg-section">
                     <div class="cfg-section-title" data-cfg-sec="rotation">{cfg_sec_rot}</div>
                     <div class="cfg-card">
@@ -5651,7 +5694,7 @@ def render_dashboard_html(accept_language: str = "") -> str:
                                 <option value="pro_only">PRO 轮转</option>
                                 <option value="opus_55">Claude 轮转</option>
                                 <option value="free_only">FREE 轮转</option>
-                                <option value="off">关闭轮转</option>
+                                <option value="off" selected>关闭轮转</option>
                             </select>
                         </div>
                         <div class="cfg-row">
@@ -5674,10 +5717,10 @@ def render_dashboard_html(accept_language: str = "") -> str:
                         <div class="cfg-row">
                             <label for="cfg-auto-refresh-sec">{cfg_lbl_auto_ref}</label>
                             <select id="cfg-auto-refresh-sec" class="flt-select">
-                                <option value="0">仅手动刷新</option>
+                                <option value="0" selected>仅手动刷新 (推荐)</option>
                                 <option value="1800">每 30 分钟</option>
                                 <option value="3600">每 1 小时</option>
-                                <option value="7200" selected>每 2 小时 (推荐)</option>
+                                <option value="7200">每 2 小时</option>
                                 <option value="14400">每 4 小时</option>
                             </select>
                         </div>
@@ -5688,7 +5731,7 @@ def render_dashboard_html(accept_language: str = "") -> str:
                     <div class="cfg-card">
                         <div class="cfg-row">
                             <label for="cfg-hourly-warmup">{cfg_lbl_warmup}</label>
-                            <input type="checkbox" id="cfg-hourly-warmup" checked>
+                            <input type="checkbox" id="cfg-hourly-warmup">
                         </div>
                         <div class="cfg-row">
                             <label for="cfg-warmup-model">{cfg_lbl_w_model}</label>
@@ -6090,7 +6133,7 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/settings":
             cfg = get_hub_settings()
             rot_cfg = get_auto_rotation_config()
-            cfg["rotation_mode"] = rot_cfg.get("mode", "gemini")
+            cfg["rotation_mode"] = rot_cfg.get("mode", "off")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self._send_no_cache_headers()
@@ -6330,7 +6373,7 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
 
         elif parsed.path == "/api/settings":
             try:
-                prev_warmup = bool(get_hub_settings().get("hourly_warmup", True))
+                prev_warmup = bool(get_hub_settings().get("hourly_warmup", False))
                 data = json.loads(post_data)
                 if not isinstance(data, dict):
                     raise ValueError("Settings payload must be a JSON object")
@@ -6341,14 +6384,14 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                     rot_cfg = get_auto_rotation_config()
                 if "fleet_sync_enabled" in data or "fleet_node_slot" in data:
                     sync_fleet_runtime_from_settings(updated)
-                if not prev_warmup and bool(updated.get("hourly_warmup", True)):
+                if not prev_warmup and bool(updated.get("hourly_warmup", False)):
                     threading.Thread(
                         target=ENGINE.run_hourly_staggered_warmup,
                         kwargs={"force": False},
                         daemon=True,
                     ).start()
                 resp_obj = dict(updated)
-                resp_obj["rotation_mode"] = rot_cfg.get("mode", "gemini")
+                resp_obj["rotation_mode"] = rot_cfg.get("mode", "off")
                 resp_bytes = json.dumps(resp_obj, ensure_ascii=False).encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -6366,13 +6409,16 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
 
         elif parsed.path == "/api/toggle-rotation":
             cur_cfg = get_auto_rotation_config()
-            cur_mode = cur_cfg.get("mode", "gemini")
+            cur_mode = cur_cfg.get("mode", "off")
 
             req_mode = ""
+            req_tos_ack = None
             try:
                 if post_data.strip().startswith("{"):
                     req_j = json.loads(post_data)
                     req_mode = str(req_j.get("mode", "")).strip()
+                    if "tos_risk_acknowledged" in req_j:
+                        req_tos_ack = bool(req_j.get("tos_risk_acknowledged"))
                 else:
                     req_mode = params.get("mode", [""])[0].strip()
             except Exception:
@@ -6386,6 +6432,8 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                 next_mode = ROTATION_MODES[(idx + 1) % len(ROTATION_MODES)]
 
             new_cfg = set_auto_rotation_config(mode=next_mode)
+            if req_tos_ack is True:
+                save_hub_settings({"tos_risk_acknowledged": True})
             logger.info(f"🔄 [轮换开关七态切换] 用户通过 Web UI 切换自动轮换模式: {cur_mode} -> {next_mode}")
             resp_bytes = json.dumps(new_cfg).encode("utf-8")
             self.send_response(200)
@@ -7037,8 +7085,8 @@ def start_background_workers():
                     else:
                         ENGINE.refresh_expired_reset_accounts()
                 else:
-                    # 静默保鲜模式：仅对已过期重置账号低频单点复核 (15m 退避, 单次最多 1 个)
-                    if cfg.get("auto_verify_expired", True) and not ENGINE.refreshing_now:
+                    # 静默保鲜模式：仅在用户显式开启 auto_verify_expired 时才做低频单点复核 (默认关闭)
+                    if cfg.get("auto_verify_expired", False) and not ENGINE.refreshing_now:
                         now_ep = int(now_t)
                         data_chk = ENGINE.load_accounts()
                         for em_chk, acc_chk in (data_chk.get("accounts") or {}).items():
@@ -7070,8 +7118,8 @@ def start_background_workers():
                                 ENGINE.start_refresh_job(emails=[em_chk], ignore_validation_cooldown=False, probe_meta=True)
                                 break
 
-                    # 陈旧保鲜巡检 (独立键 quota_stale_refresh_sec，默认 7200s = 2h，硬底线 >= 1800s，两次自动巡检间隔 >= 600s)
-                    raw_stale_sec = int(cfg.get("quota_stale_refresh_sec", 7200) or 0)
+                    # 陈旧保鲜巡检 (独立键 quota_stale_refresh_sec，默认 0=仅手动，开启时硬底线 >= 1800s，两次自动巡检间隔 >= 600s)
+                    raw_stale_sec = int(cfg.get("quota_stale_refresh_sec", 0) or 0)
                     stale_sec = max(1800, raw_stale_sec) if raw_stale_sec > 0 else 0
                     if stale_sec > 0 and not ENGINE.refreshing_now and (now_t - last_stale_sweep) >= 600.0:
                         now_ep = int(now_t)
@@ -7101,7 +7149,7 @@ def start_background_workers():
         while True:
             try:
                 cfg = get_hub_settings()
-                if cfg.get("hourly_warmup", True):
+                if cfg.get("hourly_warmup", False):
                     warmup_mode = str(cfg.get("warmup_model") or "dual")
                     stagger_sec = int(cfg.get("warmup_stagger_sec") or 60)
                     now = int(time.time())

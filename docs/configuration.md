@@ -2,6 +2,9 @@
 
 Antigravity Hub stores all runtime state under `~/.antigravity_hub/` (overridable via `ANTIGRAVITY_HUB_DIR` or `--data-dir`). Server logs are written to `~/.antigravity_hub/logs/server.log` (mode `0600`).
 
+> [!WARNING]
+> **Safe Manual-Only Defaults & Terms of Service Notice**: Fresh installations disable all automated rotation (`mode: "off"`), external 1-token prewarm (`hourly_warmup: false`), scheduled cloud refresh (`quota_stale_refresh_sec: 0`), expired cloud re-verification (`auto_verify_expired: false`), and background cloud quota polling (`background_usage_polling: false`). Enabling any of these optional features may violate the Google Antigravity Additional Terms of Service and is strictly at the user's own risk and responsibility.
+
 ## 1. Settings File (`hub_settings.json`)
 
 Located at `~/.antigravity_hub/data/hub_settings.json` and managed via Preferences or `POST /api/settings`:
@@ -13,31 +16,34 @@ Located at `~/.antigravity_hub/data/hub_settings.json` and managed via Preferenc
 | `gemini_threshold` | float | `0.0` | Minimum remaining Gemini 5H ratio (`0.0` to `0.5`) before proactive rotation triggers. |
 | `claude_threshold` | float | `0.0` | Minimum remaining Claude 5H ratio (`0.0` to `0.5`) before proactive rotation triggers. |
 | `default_sort` | string | `"gemini_5h_desc"` | Default table sort mode on dashboard load. |
-| `hourly_warmup` | boolean | `true` | Enable staggered 1-token warmup for unwarmed accounts. |
+| `hourly_warmup` | boolean | `false` | Optional staggered 1-token warmup for unwarmed accounts (OFF by default; opt-in at own risk). |
 | `warmup_model` | string | `"dual"` | Warmup target bucket (`dual` or `gemini_only`). |
 | `warmup_stagger_sec` | integer | `60` | Stagger window in seconds across warmup slots (`60`, `120`, `180`). |
-| `background_usage_polling` | boolean | `false` | Enable periodic background quota polling (off by default to minimize upstream traffic). |
+| `background_usage_polling` | boolean | `false` | Optional periodic background cloud quota polling (OFF by default; opt-in at own risk). |
 | `account_mask` | boolean | `false` | Mask account names in the UI (`******`). |
 | `auto_refresh_sec` | integer | `0` | UI table sync interval in seconds (`0` disables periodic UI re-sync). |
-| `quota_stale_refresh_sec` | integer | `7200` | Stale-account background check interval in seconds (`0` disables, nonzero values clamp to at least `1800`). |
-| `auto_verify_expired` | boolean | `true` | Re-verify accounts whose reset timestamp has elapsed. |
+| `quota_stale_refresh_sec` | integer | `0` | Optional stale-account background cloud check interval in seconds (`0` = manual only, default; nonzero values clamp to at least `1800`). |
+| `auto_verify_expired` | boolean | `false` | Optional background cloud re-verification for accounts whose reset timestamp has elapsed (OFF by default). |
+| `tos_risk_acknowledged` | boolean | `false` | Records explicit user acknowledgment of the ToS risk notice when opting into automation or cloud polling features. |
 | `hide_exhausted` | boolean | `false` | Hide exhausted accounts from the table view. |
 | `table_density` | string | `"standard"` | Table row density (`compact`, `standard`, `relaxed`). |
 | `fleet_sync_enabled` | boolean | `false` | Enable zero-config LAN / VLAN multi-device anti-collision sync (UDP/HTTP port `18089`, RFC-1918 and RFC-6598 private networks only). |
-| `fleet_device_slot` | integer | `0` | Optional manual device badge slot (`0` for auto, or `1` to `4`). |
+| `fleet_node_slot` | string | `"auto"` | Optional manual device badge slot (`"auto"`, or `"1"` to `"4"`). |
 
 ## 2. Rotation Modes and Strategies
 
 ### Rotation Modes (`auto_rotation_config.json`)
 
+Default on fresh installs: `off` (manual switching only).
+
 | Mode | Primary Bucket | Eligible Pool |
 | :--- | :--- | :--- |
-| `gemini` | Gemini | All usable accounts |
-| `ultra_only` | Gemini | `20x ULTRA` accounts only |
-| `pro_only` | Gemini | All `PRO` accounts (`PRO` and `20x ULTRA`) |
-| `opus_55` | Claude | All `PRO` accounts (`PRO` and `20x ULTRA`) |
-| `free_only` | Gemini | `FREE` accounts only |
-| `off` | None | Automatic rotation disabled |
+| `off` (Default) | None | Automatic rotation disabled (manual switching only) |
+| `gemini` | Gemini | All usable accounts (opt-in, ToS risk) |
+| `ultra_only` | Gemini | `20x ULTRA` accounts only (opt-in, ToS risk) |
+| `pro_only` | Gemini | All `PRO` accounts (`PRO` and `20x ULTRA`; opt-in, ToS risk) |
+| `opus_55` | Claude | All `PRO` accounts (`PRO` and `20x ULTRA`; opt-in, ToS risk) |
+| `free_only` | Gemini | `FREE` accounts only (opt-in, ToS risk) |
 
 ### Selection Strategies (`rotation_strategy`)
 
@@ -73,7 +79,7 @@ antigravity-hub [OPTIONS]
 | Flag | Description |
 | :--- | :--- |
 | `-h`, `--help` | Show CLI help and exit. |
-| `-v`, `--version` | Show application version (`5.7.1`) and exit. |
+| `-v`, `--version` | Show application version (`5.7.2`) and exit. |
 | `--theme <auto\|dark\|light>` | Override initial color theme. |
 | `--lang <zh-CN\|en>` | Override initial UI language. |
 | `--masked` | Start with privacy masking (`******`) enabled. |

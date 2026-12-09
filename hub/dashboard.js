@@ -115,7 +115,12 @@
             pendingVerify: '待核验',
             globalResetMsg: '检测到全局重置，已同步最新额度',
             refreshJoined: '全池刷新正在进行中...',
-            refreshTimeout: '刷新超时，请稍后重试'
+            refreshTimeout: '刷新超时，请稍后重试',
+            tosAckRequired: '请先勾选顶部的服务条款与封号风险确认框后再保存启用',
+            tosRotConfirmTitle: '服务条款与封号风险警告',
+            tosRotConfirmBody: '开启自动轮转切号可能违反《Google Antigravity 附加服务条款》（规避配额限制或非官方运行时凭证切换），存在导致 Antigravity 访问受限或封禁的风险。\n\n公开版默认全部关闭，仅建议手动切换。继续开启即表示您充分知悉上述风险，并自行承担全部责任与后果。',
+            tosEnableRiskOk: '我已知晓风险并启用',
+            tosKeepOffCancel: '取消（保持关闭）'
         },
         'en': {
             add: '+ Add',
@@ -223,7 +228,12 @@
             pendingVerify: 'Pending',
             globalResetMsg: 'Global reset detected, quotas synced',
             refreshJoined: 'Pool refresh already in progress...',
-            refreshTimeout: 'Refresh timed out, please retry'
+            refreshTimeout: 'Refresh timed out, please retry',
+            tosAckRequired: 'Please check the Terms of Service risk acknowledgment box above before saving',
+            tosRotConfirmTitle: 'Terms of Service & Account Risk Warning',
+            tosRotConfirmBody: 'Enabling auto-rotation may violate the Google Antigravity Additional Terms of Service (quota circumvention / automated credential switching) and can lead to Antigravity access restriction or suspension.\n\nAll automation features are disabled by default (manual switching only). Continuing means you accept full responsibility and all associated risks.',
+            tosEnableRiskOk: 'Enable at My Own Risk',
+            tosKeepOffCancel: 'Cancel (Keep Off)'
         }
     };
 
@@ -233,6 +243,7 @@
         langPref: 'system',
         ssrLang: 'en',
         isMasked: false,
+        tosRiskAcknowledged: false,
         refreshSec: 5,
         hideExhausted: false,
         defaultSort: 'gemini_5h_desc',
@@ -588,8 +599,8 @@
             ? { 'highest-quota': 'Highest Quota First', 'round-robin': 'Round-Robin', 'least-used': 'Least-Used', sticky: 'Sticky Current' }
             : { 'highest-quota': '最高可用配额优先', 'round-robin': '顺序轮询', 'least-used': '最少使用优先', sticky: '粘性保持当前' });
         setOpts('cfg-auto-refresh-sec', isEn
-            ? { '0': 'Manual only', '1800': 'Every 30 min', '3600': 'Every 1 hour', '7200': 'Every 2 hours (Recommended)', '14400': 'Every 4 hours' }
-            : { '0': '仅手动刷新', '1800': '每 30 分钟', '3600': '每 1 小时', '7200': '每 2 小时 (推荐)', '14400': '每 4 小时' });
+            ? { '0': 'Manual only (Recommended)', '1800': 'Every 30 min', '3600': 'Every 1 hour', '7200': 'Every 2 hours', '14400': 'Every 4 hours' }
+            : { '0': '仅手动刷新 (推荐)', '1800': '每 30 分钟', '3600': '每 1 小时', '7200': '每 2 小时', '14400': '每 4 小时' });
         setOpts('cfg-warmup-model', isEn
             ? { dual: 'Gemini + Claude', gemini_only: 'Gemini Only' }
             : { dual: 'Gemini + Claude', gemini_only: '仅 Gemini' });
@@ -616,6 +627,17 @@
         setText('#btn-export-accounts', isEn ? 'Export Backup' : '导出备份');
         setText('#btn-settings-cancel', isEn ? 'Cancel' : '取消');
         setText('#btn-settings-save', isEn ? 'Save & Apply' : '保存应用');
+
+        setText('#cfg-tos-safe-text', isEn
+            ? 'Safe Manual Mode (default): Auto-rotation, 1-token prewarm, scheduled cloud refresh, and background polling are all OFF. Manual switching only.'
+            : '安全手动模式（默认）：自动轮转、1-token 预热、定时云端刷新与后台查额均已关闭，仅支持手动切号。');
+        setText('#cfg-tos-title', isEn ? 'TERMS OF SERVICE & ACCOUNT RISK WARNING' : '服务条款与封号风险警告');
+        setText('#cfg-tos-body', isEn
+            ? 'Enabling auto-rotation, external 1-token prewarm, scheduled cloud refresh, or background cloud OAuth polling may violate the Google Antigravity Additional Terms of Service (quota circumvention or OAuth credential use outside the official runtime) and can lead to Antigravity access restriction or suspension. All such features are disabled by default; enabling them means you fully understand these risks and accept sole responsibility.'
+            : '开启自动轮转切号、外部 1-token 预热、定时云端刷新或后台云端 OAuth 轮询，可能违反《Google Antigravity 附加服务条款》（规避配额限制或在官方运行时外使用 OAuth 凭证），存在导致 Antigravity 访问受限或封禁的风险。上述功能默认全部关闭，手动开启即代表您充分知悉上述风险并自行承担全部责任与后果。');
+        setText('#cfg-tos-ack-label', isEn
+            ? 'I understand these features may violate Google Antigravity ToS and assume full responsibility.'
+            : '我已知悉上述功能可能违反 Google 服务条款，自愿启用并自行承担全部风险与责任。');
 
         // Import modal
         setText('#import-modal-title', isEn ? 'Add / Import Account' : '账号导入与纳管');
@@ -804,31 +826,43 @@
         }
     }
 
-    function openConfirmModal(title, bodyText, onConfirm) {
+    function openConfirmModal(title, bodyText, onConfirm, opts) {
         const backdrop = document.getElementById('confirm-modal') || document.getElementById('neo-modal-backdrop');
+        const boxEl = backdrop ? backdrop.querySelector('.modal-confirm') : null;
         const titleEl = document.getElementById('confirm-modal-title') || document.getElementById('modal-title');
         const bodyEl = document.getElementById('confirm-modal-body') || document.getElementById('modal-body');
         const okBtn = document.getElementById('confirm-modal-ok') || document.getElementById('modal-btn-confirm');
+        const cancelBtn = document.getElementById('confirm-modal-cancel');
         if (!backdrop || !titleEl || !bodyEl) return;
 
+        const cfg = opts || {};
+        if (boxEl) boxEl.classList.toggle('is-warning', Boolean(cfg.warning));
         titleEl.textContent = title || t('confirmTitle');
         bodyEl.textContent = bodyText || '';
         state.pendingConfirmCb = typeof onConfirm === 'function' ? onConfirm : null;
 
-        if (okBtn) okBtn.textContent = t('confirmOk');
+        if (okBtn) okBtn.textContent = cfg.okText || t('confirmOk');
+        if (cancelBtn) cancelBtn.textContent = cfg.cancelText || t('confirmCancel');
         backdrop.classList.add('show');
         backdrop.hidden = false;
         setTimeout(() => {
-            if (okBtn) okBtn.focus();
+            if (cfg.warning && cancelBtn) cancelBtn.focus();
+            else if (okBtn) okBtn.focus();
         }, 30);
     }
 
     function closeConfirmModal(confirmed) {
         const backdrop = document.getElementById('confirm-modal') || document.getElementById('neo-modal-backdrop');
         if (backdrop) {
+            const boxEl = backdrop.querySelector('.modal-confirm');
+            if (boxEl) boxEl.classList.remove('is-warning');
             backdrop.classList.remove('show');
             backdrop.hidden = true;
         }
+        const cancelBtn = document.getElementById('confirm-modal-cancel');
+        const okBtn = document.getElementById('confirm-modal-ok');
+        if (cancelBtn) cancelBtn.textContent = t('confirmCancel');
+        if (okBtn) okBtn.textContent = t('confirmOk');
         const cb = state.pendingConfirmCb;
         state.pendingConfirmCb = null;
         if (confirmed && typeof cb === 'function') {
@@ -2176,18 +2210,20 @@
         }
     }
 
-    async function onRotationModeChange(el) {
+    async function applyRotationMode(el, reqMode, acknowledgedRisk) {
         if (!el) return;
-        const reqMode = el.tagName === 'SELECT' ? el.value : '';
         el.disabled = true;
         try {
-            const opts = reqMode
-                ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: reqMode }) }
+            const payload = reqMode ? { mode: reqMode } : {};
+            if (acknowledgedRisk) payload.tos_risk_acknowledged = true;
+            const opts = Object.keys(payload).length
+                ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }
                 : { method: 'POST' };
             const resp = await fetch('/api/toggle-rotation', opts);
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
             const res = await resp.json();
-            const mode = ROTATION_MODES.includes(res.mode) ? res.mode : 'gemini';
+            const mode = ROTATION_MODES.includes(res.mode) ? res.mode : 'off';
+            if (acknowledgedRisk) state.tosRiskAcknowledged = true;
             el.setAttribute('data-mode', mode);
             if (el.tagName === 'SELECT') el.value = mode;
             el.className = 'hdr-select rot-' + mode;
@@ -2196,6 +2232,27 @@
         } finally {
             el.disabled = false;
         }
+    }
+
+    async function onRotationModeChange(el) {
+        if (!el) return;
+        const prevMode = el.getAttribute('data-mode') || 'off';
+        const reqMode = el.tagName === 'SELECT' ? el.value : '';
+        if (prevMode === 'off' && reqMode && reqMode !== 'off') {
+            el.value = 'off';
+            openConfirmModal(
+                t('tosRotConfirmTitle'),
+                t('tosRotConfirmBody'),
+                () => applyRotationMode(el, reqMode, true),
+                {
+                    warning: true,
+                    okText: t('tosEnableRiskOk'),
+                    cancelText: t('tosKeepOffCancel')
+                }
+            );
+            return;
+        }
+        await applyRotationMode(el, reqMode, false);
     }
 
     function renderContextMenuItems(menu) {
@@ -2592,10 +2649,36 @@
         });
     }
 
+    function hasRiskySettingsSelected() {
+        const rotMode = document.getElementById('cfg-rot-mode') ? document.getElementById('cfg-rot-mode').value : 'off';
+        const warmupChecked = document.getElementById('cfg-hourly-warmup') ? Boolean(document.getElementById('cfg-hourly-warmup').checked) : false;
+        const autoRefEl = document.getElementById('cfg-auto-refresh-sec');
+        const autoRefVal = autoRefEl ? parseInt(autoRefEl.value, 10) : 0;
+        const bgUsage = document.getElementById('cfg-background-usage') ? Boolean(document.getElementById('cfg-background-usage').checked) : false;
+        return (rotMode !== 'off') || warmupChecked || (Number.isFinite(autoRefVal) && autoRefVal > 0) || bgUsage;
+    }
+
+    function updateSettingsTosBanner() {
+        const risky = hasRiskySettingsSelected();
+        const banner = document.getElementById('cfg-tos-banner');
+        const safeRow = document.getElementById('cfg-tos-safe-row');
+        const warnBox = document.getElementById('cfg-tos-warn-box');
+        const ackCb = document.getElementById('cfg-tos-ack');
+        const saveBtn = document.getElementById('btn-settings-save');
+        if (banner) banner.setAttribute('data-risk-active', risky ? '1' : '0');
+        if (safeRow) safeRow.hidden = risky;
+        if (warnBox) {
+            warnBox.hidden = !risky;
+            if (!risky) warnBox.classList.remove('is-pulse');
+        }
+        const gated = risky && !(ackCb && ackCb.checked);
+        if (saveBtn) saveBtn.classList.toggle('is-risk-gated', gated);
+    }
+
     function loadSettingsToUI() {
         const rotSel = document.getElementById('btn-rotation-toggle');
         const cfgRot = document.getElementById('cfg-rot-mode');
-        if (cfgRot && rotSel) cfgRot.value = rotSel.getAttribute('data-mode') || 'gemini';
+        if (cfgRot && rotSel) cfgRot.value = rotSel.getAttribute('data-mode') || 'off';
 
         const cfgMask = document.getElementById('cfg-mask-default');
         if (cfgMask) cfgMask.checked = state.isMasked;
@@ -2607,6 +2690,9 @@
         if (cfgTheme) cfgTheme.value = state.theme;
         const cfgLang = document.getElementById('cfg-language') || document.getElementById('cfg-lang');
         if (cfgLang) cfgLang.value = state.langPref;
+        const ackCbInit = document.getElementById('cfg-tos-ack');
+        if (ackCbInit) ackCbInit.checked = Boolean(state.tosRiskAcknowledged);
+        updateSettingsTosBanner();
 
         fetch('/api/settings', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(cfg => {
             if (!cfg) return;
@@ -2638,7 +2724,7 @@
             const sortSel = document.getElementById('cfg-default-sort');
             if (sortSel && cfg.default_sort) sortSel.value = cfg.default_sort;
             const warmupCb = document.getElementById('cfg-hourly-warmup');
-            if (warmupCb && cfg.hourly_warmup !== undefined) warmupCb.checked = Boolean(cfg.hourly_warmup);
+            if (warmupCb) warmupCb.checked = Boolean(cfg.hourly_warmup);
             const warmupModel = document.getElementById('cfg-warmup-model');
             if (warmupModel && cfg.warmup_model) warmupModel.value = cfg.warmup_model === 'gemini_first' ? 'dual' : cfg.warmup_model;
             const warmupStagger = document.getElementById('cfg-warmup-stagger');
@@ -2646,11 +2732,13 @@
             const bgUsage = document.getElementById('cfg-background-usage');
             if (bgUsage) bgUsage.checked = Boolean(cfg.background_usage_polling);
             const autoRefSel = document.getElementById('cfg-auto-refresh-sec');
-            if (autoRefSel && cfg.quota_stale_refresh_sec !== undefined) autoRefSel.value = String(cfg.quota_stale_refresh_sec);
+            if (autoRefSel) autoRefSel.value = String(cfg.quota_stale_refresh_sec !== undefined ? cfg.quota_stale_refresh_sec : 0);
             if (cfgMask && cfg.account_mask !== undefined) cfgMask.checked = Boolean(cfg.account_mask);
             if (cfgHide && cfg.hide_exhausted !== undefined) cfgHide.checked = Boolean(cfg.hide_exhausted);
             if (cfgTheme && cfg.theme_mode !== undefined) cfgTheme.value = normalizeThemePref(cfg.theme_mode);
             if (cfgLang && cfg.language !== undefined) cfgLang.value = normalizeLangPref(cfg.language);
+            state.tosRiskAcknowledged = Boolean(cfg.tos_risk_acknowledged);
+            if (ackCbInit) ackCbInit.checked = state.tosRiskAcknowledged;
             const fleetCb = document.getElementById('cfg-fleet-sync');
             if (fleetCb) fleetCb.checked = Boolean(cfg.fleet_sync_enabled);
             const fleetSlotBtn = document.getElementById('cfg-fleet-slot-btn');
@@ -2660,6 +2748,7 @@
                 fleetSlotBtn.textContent = (slotVal === 'auto') ? (state.lang === 'en' ? 'Auto' : '自动') : ('#' + slotVal);
             }
             updateFleetSlotVisibility();
+            updateSettingsTosBanner();
         }).catch(() => {});
     }
 
@@ -2682,7 +2771,7 @@
     }
 
     async function saveSettings() {
-        const rotMode = document.getElementById('cfg-rot-mode') ? document.getElementById('cfg-rot-mode').value : 'gemini';
+        const rotMode = document.getElementById('cfg-rot-mode') ? document.getElementById('cfg-rot-mode').value : 'off';
         const gEl = document.getElementById('cfg-gemini-threshold');
         const gRaw = parseFloat(gEl ? gEl.value : '0');
         const gThreshold = (Number.isFinite(gRaw) && gRaw > 0)
@@ -2694,15 +2783,16 @@
             ? (cEl && cEl.tagName === 'INPUT' ? Number((Math.min(50, cRaw) / 100).toFixed(4)) : cRaw)
             : 0;
         const defaultSort = document.getElementById('cfg-default-sort') ? document.getElementById('cfg-default-sort').value : 'default';
-        const hourlyWarmup = document.getElementById('cfg-hourly-warmup') ? document.getElementById('cfg-hourly-warmup').checked : true;
+        const hourlyWarmup = document.getElementById('cfg-hourly-warmup') ? Boolean(document.getElementById('cfg-hourly-warmup').checked) : false;
         const warmupModel = document.getElementById('cfg-warmup-model') ? document.getElementById('cfg-warmup-model').value : 'dual';
         const warmupStagger = parseInt(document.getElementById('cfg-warmup-stagger') ? document.getElementById('cfg-warmup-stagger').value : '60', 10);
-        const bgUsage = document.getElementById('cfg-background-usage') ? document.getElementById('cfg-background-usage').checked : false;
-        const fleetSyncEnabled = document.getElementById('cfg-fleet-sync') ? document.getElementById('cfg-fleet-sync').checked : false;
+        const bgUsage = document.getElementById('cfg-background-usage') ? Boolean(document.getElementById('cfg-background-usage').checked) : false;
+        const fleetSyncEnabled = document.getElementById('cfg-fleet-sync') ? Boolean(document.getElementById('cfg-fleet-sync').checked) : false;
         const fleetSlotEl = document.getElementById('cfg-fleet-slot-btn');
         const fleetNodeSlot = fleetSlotEl ? String(fleetSlotEl.getAttribute('data-slot') || 'auto') : 'auto';
         const autoRefEl = document.getElementById('cfg-auto-refresh-sec');
-        const autoRefreshSecVal = autoRefEl ? parseInt(autoRefEl.value, 10) : 7200;
+        const autoRefreshSecVal = autoRefEl ? parseInt(autoRefEl.value, 10) : 0;
+        const normAutoRefresh = Number.isFinite(autoRefreshSecVal) ? autoRefreshSecVal : 0;
         const refreshVal = parseInt(document.getElementById('cfg-refresh-sec') ? document.getElementById('cfg-refresh-sec').value : String(state.refreshSec), 10);
         const maskEl = document.getElementById('cfg-mask-default');
         const maskChecked = maskEl ? Boolean(maskEl.checked) : state.isMasked;
@@ -2711,6 +2801,23 @@
         const langEl = document.getElementById('cfg-language') || document.getElementById('cfg-lang');
         const langPref = normalizeLangPref(langEl ? langEl.value : state.langPref);
         const rotStrategy = document.getElementById('cfg-rot-strategy') ? document.getElementById('cfg-rot-strategy').value : 'highest-quota';
+
+        const hasRisky = (rotMode !== 'off') || hourlyWarmup || (normAutoRefresh > 0) || bgUsage;
+        const ackCb = document.getElementById('cfg-tos-ack');
+        const ackChecked = ackCb ? Boolean(ackCb.checked) : false;
+        if (hasRisky && !ackChecked) {
+            updateSettingsTosBanner();
+            const warnBox = document.getElementById('cfg-tos-warn-box');
+            const bodyScroll = document.querySelector('#settings-modal .settings-body');
+            if (bodyScroll) bodyScroll.scrollTop = 0;
+            if (warnBox) {
+                warnBox.classList.add('is-pulse');
+                setTimeout(() => warnBox.classList.remove('is-pulse'), 1400);
+            }
+            showToast(t('tosAckRequired'), 'error', 4200);
+            return;
+        }
+        state.tosRiskAcknowledged = hasRisky && ackChecked;
 
         state.defaultSort = defaultSort;
         lsSet('hub_default_sort', defaultSort);
@@ -2743,8 +2850,9 @@
                     account_mask: maskChecked,
                     theme_mode: themeVal === 'auto' ? 'system' : themeVal,
                     language: langPref,
-                    quota_stale_refresh_sec: Number.isFinite(autoRefreshSecVal) ? autoRefreshSecVal : 7200,
-                    hide_exhausted: state.hideExhausted
+                    quota_stale_refresh_sec: normAutoRefresh,
+                    hide_exhausted: state.hideExhausted,
+                    tos_risk_acknowledged: state.tosRiskAcknowledged
                 })
             });
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
@@ -3137,6 +3245,10 @@
         document.addEventListener('change', (e) => {
             if (e.target && e.target.matches('.row-cb, .row-select-cb')) {
                 onRowSelectChange(e.target);
+                return;
+            }
+            if (e.target && e.target.matches('#cfg-rot-mode, #cfg-hourly-warmup, #cfg-auto-refresh-sec, #cfg-background-usage, #cfg-tos-ack')) {
+                updateSettingsTosBanner();
             }
         });
 

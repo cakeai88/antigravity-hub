@@ -7,7 +7,7 @@
   </p>
   <p>
     <a href="https://github.com/dunova/antigravity-hub/actions/workflows/ci.yml"><img src="https://github.com/dunova/antigravity-hub/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-    <a href="https://github.com/dunova/antigravity-hub/releases/latest"><img src="https://img.shields.io/github/v/release/dunova/antigravity-hub?style=flat-square&color=1B4D3E" alt="Latest Release v5.7.1" /></a>
+    <a href="https://github.com/dunova/antigravity-hub/releases/latest"><img src="https://img.shields.io/github/v/release/dunova/antigravity-hub?style=flat-square&color=1B4D3E" alt="Latest Release v5.7.2" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4A5550?style=flat-square" alt="MIT License" /></a>
   </p>
   <p>
@@ -16,19 +16,25 @@
 </div>
 
 <p align="center">
-  <img src="docs/assets/demo-zh.gif" alt="Antigravity Hub 实时演示：双窗配额监控、一键钥匙串切号、隐私打码、主题切换与多机防撞号" width="100%" /><br />
-  <sub>实时 5H 与周配额监控、一键钥匙串切号、隐私打码（<code>M</code>）、明暗主题切换（<code>T</code>）与局域网多机防撞。</sub>
+  <img src="docs/assets/demo-zh.gif" alt="Antigravity Hub 实时演示：双窗配额监控、手动钥匙串切号、隐私打码、主题切换与多机防撞号" width="100%" /><br />
+  <sub>实时 5H 与周配额监控、手动钥匙串切号、隐私打码（<code>M</code>）、明暗主题切换（<code>T</code>）与局域网多机防撞。</sub>
 </p>
+
+> [!WARNING]
+> **服务条款合规与封号风险声明（公开版默认纯手动模式）**
+> 公开版本默认**全部关闭所有自动化与后台云端轮询功能**，仅保留手动切换（默认 `自动轮转 = 关闭`、`自动随机预热 = 关闭`、`自动保鲜刷新 = 仅手动刷新`、`后台查额 = 关闭`、`过期自动复核 = 关闭`）。
+>
+> 在设置或顶栏手动开启自动轮转切号、外部 1-token 预热、定时云端刷新或后台云端 OAuth 轮询，**可能违反《Google Antigravity 附加服务条款》**（涉及规避配额限制或在官方运行时外使用 OAuth 凭证），存在导致 Antigravity 访问受限或封禁的风险。本工具仅面向本人合法拥有的多账号本地管理，强烈建议不要将绑定主 Gmail、网盘或支付账单的个人主号放入第三方切号池；**用户自行开启相关自动化功能所产生的一切风险与后果由用户本人承担**。
 
 ## 为什么选择 Antigravity Hub
 
 <table>
   <tr>
-    <td width="50%" valign="top"><strong>双窗配额实时雷达</strong><br />同屏掌握 Gemini 与 Claude 的 <code>5H</code> 与 <code>周额度</code> 倒计时，周额耗尽自动标记 <code>0% 用尽</code>，一眼看清真实余量。</td>
-    <td width="50%" valign="top"><strong>零代理钥匙串瞬时切号</strong><br />直接读写系统原生钥匙串完成热切换，无需本地反代、不截流 IDE 对话、无需手工反复登录。</td>
+    <td width="50%" valign="top"><strong>双窗配额实时雷达</strong><br />基于本机回环状态同屏掌握 Gemini 与 Claude 的 <code>5H</code> 与 <code>周额度</code> 倒计时，周额耗尽自动标记 <code>0% 用尽</code>。</td>
+    <td width="50%" valign="top"><strong>默认纯手动零代理切换</strong><br />直接读写系统原生钥匙串按需手动切号，无需本地反代、不截流 IDE 对话，公开版默认关闭全部后台自动化。</td>
   </tr>
   <tr>
-    <td width="50%" valign="top"><strong>后台无感自动轮转</strong><br />配额触达阈值或遇到 429 限流时自动切至最充裕的备用账号，开发与长任务全程不断档。</td>
+    <td width="50%" valign="top"><strong>可选自动化（风险自担）</strong><br />自动轮转、1-token 预热与定时云端刷新默认关闭，仅在偏好设置中显式阅读并确认服务条款风险提示后方可手动开启。</td>
     <td width="50%" valign="top"><strong>局域网多机自动防撞号</strong><br />可选开启局域网或 Tailscale 协同，仅交换单向 SHA-256 指纹，彻底避免多台设备抢用同一账号。</td>
   </tr>
 </table>
@@ -39,8 +45,8 @@
 
 从 [GitHub Releases](https://github.com/dunova/antigravity-hub/releases/latest) 下载自包含 `.dmg`，将 **Antigravity Hub.app** 拖入 **应用程序（Applications）** 即可直接运行，无需配置 Python 或 Homebrew：
 
-- **Apple Silicon**：[`Antigravity-Hub-v5.7.1-macos-arm64.dmg`](https://github.com/dunova/antigravity-hub/releases/download/v5.7.1/Antigravity-Hub-v5.7.1-macos-arm64.dmg)
-- **Intel**：[`Antigravity-Hub-v5.7.1-macos-x86_64.dmg`](https://github.com/dunova/antigravity-hub/releases/download/v5.7.1/Antigravity-Hub-v5.7.1-macos-x86_64.dmg)
+- **Apple Silicon**：[`Antigravity-Hub-v5.7.2-macos-arm64.dmg`](https://github.com/dunova/antigravity-hub/releases/download/v5.7.2/Antigravity-Hub-v5.7.2-macos-arm64.dmg)
+- **Intel**：[`Antigravity-Hub-v5.7.2-macos-x86_64.dmg`](https://github.com/dunova/antigravity-hub/releases/download/v5.7.2/Antigravity-Hub-v5.7.2-macos-x86_64.dmg)
 
 <details>
 <summary>macOS Sequoia 首次打开提示（Gatekeeper）</summary>
@@ -60,10 +66,10 @@ xattr -dr com.apple.quarantine "/Applications/Antigravity Hub.app"
 执行锁定正式版本的安装脚本（自动校验 `SHA256SUMS.txt` 并配置图标、启动器与可选 `systemd --user` 后台服务）：
 
 ```bash
-curl -fsSL https://github.com/dunova/antigravity-hub/releases/download/v5.7.1/install.sh | bash
+curl -fsSL https://github.com/dunova/antigravity-hub/releases/download/v5.7.2/install.sh | bash
 ```
 
-或直接下载便携 AppImage：[`Antigravity-Hub-v5.7.1-linux-x86_64.AppImage`](https://github.com/dunova/antigravity-hub/releases/download/v5.7.1/Antigravity-Hub-v5.7.1-linux-x86_64.AppImage)。
+或直接下载便携 AppImage：[`Antigravity-Hub-v5.7.2-linux-x86_64.AppImage`](https://github.com/dunova/antigravity-hub/releases/download/v5.7.2/Antigravity-Hub-v5.7.2-linux-x86_64.AppImage)。
 
 <details>
 <summary>Arch Linux 打包与源码构建</summary>
