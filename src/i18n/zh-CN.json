@@ -486,5 +486,8 @@
   "Enabling auto-rotation may violate the Google Antigravity Additional Terms of Service (quota circumvention or automated credential switching) and can lead to Antigravity access restriction or suspension.": "开启自动轮转切号可能违反《Google Antigravity 附加服务条款》（规避配额限制或自动切换凭证），存在导致 Antigravity 访问受限或封禁的风险。",
   "All automation features are disabled by default (manual switching only). Continuing means you fully understand these risks and accept sole responsibility.": "公开版默认关闭所有自动化功能（仅支持手动切换）。继续开启即表示您充分知悉上述风险，并自行承担一切责任与后果。",
   "Cancel (Keep Off)": "取消（保持关闭）",
-  "Enable at My Own Risk": "我已知晓风险并启用"
+  "Enable at My Own Risk": "我已知晓风险并启用",
+  "Opt-in automation active (ToS risk acknowledged; at your own risk)": "已开启可选自动化（已确认服务条款风险，责任自负）",
+  "Details": "详情",
+  "Hide": "收起"
 }

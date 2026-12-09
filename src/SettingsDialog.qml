@@ -33,6 +33,7 @@ Dialog {
     property bool savedApplied: false
     property bool _syncingCombos: false
     property bool tosRiskAcknowledged: false
+    property bool tosRiskBannerExpanded: false
     property bool riskAckHighlighted: false
 
     // Source-of-truth combo values so QQmlEngine::retranslate() model rebuilds
@@ -478,6 +479,7 @@ Dialog {
         // 10. ToS Risk Acknowledgment (only true if previously acknowledged while opting into automation)
         tosRiskAcknowledged = Boolean(s.tos_risk_acknowledged || false);
         tosRiskAckCheck.checked = tosRiskAcknowledged;
+        tosRiskBannerExpanded = false;
         riskAckHighlighted = false;
 
         // Sync all 5 ComboBoxes from canonical state properties
@@ -632,7 +634,7 @@ Dialog {
 
                         Text {
                             id: settingsVerText
-                            text: qsTr("v%1").arg(Qt.application.version || "5.7.2")
+                            text: qsTr("v%1").arg(Qt.application.version || "5.7.3")
                             font.family: root.monoFontFamily
                             font.pixelSize: 10
                             renderType: Text.NativeRendering
@@ -769,9 +771,97 @@ Dialog {
                     }
 
                     Rectangle {
+                        id: tosAckCompactBanner
+                        objectName: "tosAckCompactBanner"
+                        visible: root.hasRiskyAutomation && tosRiskAckCheck.checked && !root.tosRiskBannerExpanded
+                        Layout.fillWidth: true
+                        implicitHeight: tosAckCompactRow.implicitHeight + 12
+                        radius: 0
+                        color: root.isLight ? "#FFF6E8" : "#241910"
+                        border.color: root.isLight ? "#D97706" : "#8F5A24"
+                        border.width: 1
+
+                        Rectangle {
+                            width: 3
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            color: root.isLight ? "#B45309" : "#E09238"
+                        }
+
+                        RowLayout {
+                            id: tosAckCompactRow
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 8
+                            anchors.topMargin: 6
+                            anchors.bottomMargin: 6
+                            spacing: 7
+
+                            Rectangle {
+                                width: 13
+                                height: 13
+                                radius: 0
+                                color: root.isLight ? "#B45309" : "#D9822B"
+                                Layout.alignment: Qt.AlignVCenter
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "!"
+                                    font.family: root.monoFontFamily
+                                    font.pixelSize: 9
+                                    font.weight: Font.Bold
+                                    renderType: Text.NativeRendering
+                                    color: root.isLight ? "#FFFFFF" : "#120B05"
+                                }
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: qsTr("Opt-in automation active (ToS risk acknowledged; at your own risk)")
+                                font.family: root.uiFontFamily
+                                font.pixelSize: 10
+                                renderType: Text.NativeRendering
+                                elide: Text.ElideRight
+                                color: root.isLight ? "#7C3A0C" : "#EBC99D"
+                            }
+
+                            Rectangle {
+                                id: tosExpandBtn
+                                objectName: "tosExpandBtn"
+                                Layout.preferredHeight: 18
+                                Layout.preferredWidth: tosExpandLbl.implicitWidth + 10
+                                radius: 0
+                                color: tosExpandMouse.containsMouse ? (root.isLight ? "#FDE7C7" : "#3A2717") : "transparent"
+                                border.width: 1
+                                border.color: root.isLight ? "#C87A2B" : "#7A4D1F"
+
+                                Text {
+                                    id: tosExpandLbl
+                                    anchors.centerIn: parent
+                                    text: qsTr("Details")
+                                    font.family: root.uiFontFamily
+                                    font.pixelSize: 10
+                                    font.weight: Font.Medium
+                                    renderType: Text.NativeRendering
+                                    color: root.isLight ? "#9A4808" : "#F6C277"
+                                }
+
+                                MouseArea {
+                                    id: tosExpandMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.tosRiskBannerExpanded = true
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
                         id: tosRiskWarningBanner
                         objectName: "tosRiskWarningBanner"
-                        visible: root.hasRiskyAutomation
+                        visible: root.hasRiskyAutomation && (!tosRiskAckCheck.checked || root.tosRiskBannerExpanded)
                         Layout.fillWidth: true
                         implicitHeight: tosWarnCol.implicitHeight + 14
                         radius: 0
@@ -829,6 +919,37 @@ Dialog {
                                     renderType: Text.NativeRendering
                                     color: root.isLight ? "#9A4808" : "#F6C277"
                                 }
+
+                                Rectangle {
+                                    id: tosCollapseBtn
+                                    objectName: "tosCollapseBtn"
+                                    visible: tosRiskAckCheck.checked
+                                    Layout.preferredHeight: 18
+                                    Layout.preferredWidth: tosCollapseLbl.implicitWidth + 10
+                                    radius: 0
+                                    color: tosCollapseMouse.containsMouse ? (root.isLight ? "#FDE7C7" : "#3A2717") : "transparent"
+                                    border.width: 1
+                                    border.color: root.isLight ? "#C87A2B" : "#7A4D1F"
+
+                                    Text {
+                                        id: tosCollapseLbl
+                                        anchors.centerIn: parent
+                                        text: qsTr("Hide")
+                                        font.family: root.uiFontFamily
+                                        font.pixelSize: 10
+                                        font.weight: Font.Medium
+                                        renderType: Text.NativeRendering
+                                        color: root.isLight ? "#9A4808" : "#F6C277"
+                                    }
+
+                                    MouseArea {
+                                        id: tosCollapseMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.tosRiskBannerExpanded = false
+                                    }
+                                }
                             }
 
                             Text {
@@ -862,7 +983,10 @@ Dialog {
                                     checked: false
                                     Layout.alignment: Qt.AlignVCenter
                                     onCheckedChanged: {
-                                        if (checked) root.riskAckHighlighted = false;
+                                        if (checked) {
+                                            root.riskAckHighlighted = false;
+                                            root.tosRiskBannerExpanded = false;
+                                        }
                                     }
                                     indicator: Rectangle {
                                         implicitWidth: 14

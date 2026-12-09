@@ -380,12 +380,18 @@ class TestV571LiveSettingsPersistenceAndConcurrency(unittest.TestCase):
             window.resolveConfirmModal(false);
             out.hdrStillOffAfterCancel = hdrRot.getAttribute('data-mode') === 'off';
 
-            // Now open Settings, check ToS ack box, enable prewarm, and save -> must proceed
+            // Now open Settings, check ToS ack box -> full warning MUST immediately auto-collapse to compact bar!
             window.openSettingsModal();
             warmupCb.checked = true;
             warmupCb.dispatchEvent(new Event('change', { bubbles: true }));
             ackCb.checked = true;
             ackCb.dispatchEvent(new Event('change', { bubbles: true }));
+            const compactRow = document.getElementById('cfg-tos-compact-row');
+            out.collapsedAfterAck = warnBox.hidden && !compactRow.hidden;
+            window.setTosBannerExpanded(true);
+            out.reexpandedViaDetails = !warnBox.hidden && compactRow.hidden;
+            window.setTosBannerExpanded(false);
+            out.recollapsedViaHide = warnBox.hidden && !compactRow.hidden;
             window.saveSettings();
             out.ackSaveStarted = true;
             return JSON.stringify(out);
@@ -414,6 +420,9 @@ class TestV571LiveSettingsPersistenceAndConcurrency(unittest.TestCase):
         self.assertTrue(d["hdrConfirmVisible"])
         self.assertTrue(d["hdrConfirmWarningClass"])
         self.assertTrue(d["hdrStillOffAfterCancel"])
+        self.assertTrue(d["collapsedAfterAck"])
+        self.assertTrue(d["reexpandedViaDetails"])
+        self.assertTrue(d["recollapsedViaHide"])
         self.assertTrue(d["ackSaveStarted"])
 
 

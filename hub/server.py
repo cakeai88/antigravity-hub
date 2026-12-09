@@ -38,7 +38,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-def _load_repo_version(default: str = "5.7.2") -> str:
+def _load_repo_version(default: str = "5.7.3") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -50,7 +50,7 @@ def _load_repo_version(default: str = "5.7.2") -> str:
     return default
 
 
-__version__ = "5.7.2"
+__version__ = "5.7.3"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -5479,6 +5479,13 @@ def render_dashboard_html(accept_language: str = "") -> str:
         if is_en
         else "我已知悉上述功能可能违反 Google 服务条款，自愿启用并自行承担全部风险与责任。"
     )
+    cfg_tos_compact = (
+        "Opt-in automation active (ToS risk acknowledged; at your own risk)"
+        if is_en
+        else "已开启可选自动化（已确认服务条款风险，责任自负）"
+    )
+    cfg_tos_details = "Details" if is_en else "详情"
+    cfg_tos_hide = "Hide" if is_en else "收起"
 
     help_title = "Keyboard Shortcuts" if is_en else "键盘快捷键"
     conf_title = "Confirm Action" if is_en else "操作确认"
@@ -5671,10 +5678,16 @@ def render_dashboard_html(accept_language: str = "") -> str:
                         <span class="cfg-safe-dot" aria-hidden="true"></span>
                         <span id="cfg-tos-safe-text">{cfg_tos_safe}</span>
                     </div>
+                    <div id="cfg-tos-compact-row" class="cfg-tos-compact-row" hidden>
+                        <span class="cfg-tos-warn-badge" aria-hidden="true">!</span>
+                        <span id="cfg-tos-compact-text">{cfg_tos_compact}</span>
+                        <button type="button" id="btn-tos-expand" class="cfg-tos-mini-btn" onclick="setTosBannerExpanded(true)">{cfg_tos_details}</button>
+                    </div>
                     <div id="cfg-tos-warn-box" class="cfg-tos-warn-box" hidden>
                         <div class="cfg-tos-warn-hdr">
                             <span class="cfg-tos-warn-badge" aria-hidden="true">!</span>
                             <span id="cfg-tos-title">{cfg_tos_title}</span>
+                            <button type="button" id="btn-tos-collapse" class="cfg-tos-mini-btn" onclick="setTosBannerExpanded(false)" hidden>{cfg_tos_hide}</button>
                         </div>
                         <p id="cfg-tos-body" class="cfg-tos-body">{cfg_tos_body}</p>
                         <label class="cfg-tos-ack-row" for="cfg-tos-ack">

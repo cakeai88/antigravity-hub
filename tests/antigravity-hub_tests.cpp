@@ -31,7 +31,7 @@
 #include "version.h"
 #else
 #ifndef ANTIGRAVITY_HUB_VERSION
-#define ANTIGRAVITY_HUB_VERSION "5.7.2"
+#define ANTIGRAVITY_HUB_VERSION "5.7.3"
 #endif
 #endif
 
@@ -4268,8 +4268,27 @@ void AntigravityHubTests::v572SafeManualDefaultsAndTosRiskGateInvariants() {
     QCOMPARE(toastSpy.count(), 1);
     QCOMPARE(dlg->property("visible").toBool(), true);
 
-    // 5. Tick tosRiskAckCheck -> save succeeds and records tos_risk_acknowledged=true!
+    // 5. Tick tosRiskAckCheck -> full warning card IMMEDIATELY auto-collapses into compact 1-line bar,
+    //    Details/Hide toggles work cleanly, and save succeeds with tos_risk_acknowledged=true!
+    auto *compactBanner = dlg->findChild<QQuickItem *>(QStringLiteral("tosAckCompactBanner"));
+    QVERIFY(compactBanner != nullptr);
+    QCOMPARE(compactBanner->isVisible(), false);
+
     ackCb->setProperty("checked", true);
+    QCoreApplication::processEvents();
+    QCOMPARE(warnBanner->isVisible(), false);
+    QCOMPARE(compactBanner->isVisible(), true);
+
+    dlg->setProperty("tosRiskBannerExpanded", true);
+    QCoreApplication::processEvents();
+    QCOMPARE(warnBanner->isVisible(), true);
+    QCOMPARE(compactBanner->isVisible(), false);
+
+    dlg->setProperty("tosRiskBannerExpanded", false);
+    QCoreApplication::processEvents();
+    QCOMPARE(warnBanner->isVisible(), false);
+    QCOMPARE(compactBanner->isVisible(), true);
+
     QVERIFY(QMetaObject::invokeMethod(dlg, "saveAndApply"));
     QCoreApplication::processEvents();
     QCOMPARE(savedSpy.count(), 1);

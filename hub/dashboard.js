@@ -244,6 +244,7 @@
         ssrLang: 'en',
         isMasked: false,
         tosRiskAcknowledged: false,
+        tosBannerExpanded: false,
         refreshSec: 5,
         hideExhausted: false,
         defaultSort: 'gemini_5h_desc',
@@ -638,6 +639,11 @@
         setText('#cfg-tos-ack-label', isEn
             ? 'I understand these features may violate Google Antigravity ToS and assume full responsibility.'
             : '我已知悉上述功能可能违反 Google 服务条款，自愿启用并自行承担全部风险与责任。');
+        setText('#cfg-tos-compact-text', isEn
+            ? 'Opt-in automation active (ToS risk acknowledged; at your own risk)'
+            : '已开启可选自动化（已确认服务条款风险，责任自负）');
+        setText('#btn-tos-expand', isEn ? 'Details' : '详情');
+        setText('#btn-tos-collapse', isEn ? 'Hide' : '收起');
 
         // Import modal
         setText('#import-modal-title', isEn ? 'Add / Import Account' : '账号导入与纳管');
@@ -2658,20 +2664,32 @@
         return (rotMode !== 'off') || warmupChecked || (Number.isFinite(autoRefVal) && autoRefVal > 0) || bgUsage;
     }
 
+    function setTosBannerExpanded(expanded) {
+        state.tosBannerExpanded = Boolean(expanded);
+        updateSettingsTosBanner();
+    }
+
     function updateSettingsTosBanner() {
         const risky = hasRiskySettingsSelected();
         const banner = document.getElementById('cfg-tos-banner');
         const safeRow = document.getElementById('cfg-tos-safe-row');
+        const compactRow = document.getElementById('cfg-tos-compact-row');
         const warnBox = document.getElementById('cfg-tos-warn-box');
+        const collapseBtn = document.getElementById('btn-tos-collapse');
         const ackCb = document.getElementById('cfg-tos-ack');
+        const acked = Boolean(ackCb && ackCb.checked);
         const saveBtn = document.getElementById('btn-settings-save');
+        const showFullWarn = risky && (!acked || state.tosBannerExpanded);
+        const showCompact = risky && acked && !state.tosBannerExpanded;
         if (banner) banner.setAttribute('data-risk-active', risky ? '1' : '0');
         if (safeRow) safeRow.hidden = risky;
+        if (compactRow) compactRow.hidden = !showCompact;
         if (warnBox) {
-            warnBox.hidden = !risky;
-            if (!risky) warnBox.classList.remove('is-pulse');
+            warnBox.hidden = !showFullWarn;
+            if (!showFullWarn) warnBox.classList.remove('is-pulse');
         }
-        const gated = risky && !(ackCb && ackCb.checked);
+        if (collapseBtn) collapseBtn.hidden = !acked;
+        const gated = risky && !acked;
         if (saveBtn) saveBtn.classList.toggle('is-risk-gated', gated);
     }
 
@@ -2692,6 +2710,7 @@
         if (cfgLang) cfgLang.value = state.langPref;
         const ackCbInit = document.getElementById('cfg-tos-ack');
         if (ackCbInit) ackCbInit.checked = Boolean(state.tosRiskAcknowledged);
+        state.tosBannerExpanded = false;
         updateSettingsTosBanner();
 
         fetch('/api/settings', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(cfg => {
@@ -3247,7 +3266,12 @@
                 onRowSelectChange(e.target);
                 return;
             }
-            if (e.target && e.target.matches('#cfg-rot-mode, #cfg-hourly-warmup, #cfg-auto-refresh-sec, #cfg-background-usage, #cfg-tos-ack')) {
+            if (e.target && e.target.id === 'cfg-tos-ack') {
+                if (e.target.checked) state.tosBannerExpanded = false;
+                updateSettingsTosBanner();
+                return;
+            }
+            if (e.target && e.target.matches('#cfg-rot-mode, #cfg-hourly-warmup, #cfg-auto-refresh-sec, #cfg-background-usage')) {
                 updateSettingsTosBanner();
             }
         });
@@ -3332,6 +3356,7 @@
     window.triggerFullRefresh = triggerFullRefresh;
     window.doRefreshQuota = triggerFullRefresh;
     window.openSettingsModal = openSettingsModal;
+    window.setTosBannerExpanded = setTosBannerExpanded;
     window.closeSettingsModal = closeSettingsModal;
     window.toggleSettingsModal = toggleSettingsModal;
     window.switchSettingsTab = switchSettingsTab;

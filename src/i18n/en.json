@@ -492,5 +492,8 @@
   "Enabling auto-rotation may violate the Google Antigravity Additional Terms of Service (quota circumvention or automated credential switching) and can lead to Antigravity access restriction or suspension.": "Enabling auto-rotation may violate the Google Antigravity Additional Terms of Service (quota circumvention or automated credential switching) and can lead to Antigravity access restriction or suspension.",
   "All automation features are disabled by default (manual switching only). Continuing means you fully understand these risks and accept sole responsibility.": "All automation features are disabled by default (manual switching only). Continuing means you fully understand these risks and accept sole responsibility.",
   "Cancel (Keep Off)": "Cancel (Keep Off)",
-  "Enable at My Own Risk": "Enable at My Own Risk"
+  "Enable at My Own Risk": "Enable at My Own Risk",
+  "Opt-in automation active (ToS risk acknowledged; at your own risk)": "Opt-in automation active (ToS risk acknowledged; at your own risk)",
+  "Details": "Details",
+  "Hide": "Hide"
 }

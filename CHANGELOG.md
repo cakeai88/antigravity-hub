@@ -4,6 +4,11 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.7.3] - 2026-12-09
+
+### Fixed
+- **Auto-Collapse ToS Warning Card Upon Acknowledgment (Linux Qt6 + Web/macOS)**: Ticking the Terms of Service risk acknowledgment checkbox now immediately collapses the full amber warning card into a sleek single-line acknowledged strip (`Opt-in automation active (ToS risk acknowledged; at your own risk)`) with a `Details` / `Hide` toggle, keeping Preferences compact across subsequent opens once acknowledged while still enforcing the full warning gate before first opt-in.
+
 ## [5.7.2] - 2026-12-09
 
 ### Changed
