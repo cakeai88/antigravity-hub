@@ -32,13 +32,15 @@ from .recovery import AntigravitySessionRecoveryManager
 logger = logging.getLogger("QuotaRotator")
 
 EXHAUSTED_EPS = 0.0001          # 周额度彻底耗尽物理门禁 (<= 0.01% -> 真 0% 才切)
-H5_PREEMPTIVE_CUT_THRESH = 0.005  # 5H 预切安全底线 (<= 0.5%，Hub 界面显示 0%，提前切号避免触发 Google 429)
+H5_PREEMPTIVE_CUT_THRESH = 0.009  # 5H 预切安全底线 (<= 0.9%，Hub 界面 < 1% 显示 0%，不留一堆 1% 且提前切号避开 429)
 MIN_USABLE_WEEKLY = 0.01        # 备用选号池最低可见周额度 (UI < 1% 显示 0%，不选作新目标；但在用账号周额度烧穿至 <= EXHAUSTED_EPS)
 LOW_WEEKLY_SWEEP_MAX = 0.025    # 1% 至 2% 周残余清零优先阈值 (< 2.5% 即 UI 显示 <= 2%)
 SWEEP_MIN_5H = 0.15             # 扫尾清零所需最低 5H (>= 15%)，确保切换过去即可一次烧至 0%
 HEALTHY_5H_MIN = 0.015          # >= 1.5% 避免残丝 5H 抢占健康候选
-LOW_5H_FAST_POLL_THRESH = 0.05  # 活跃账号 5H < 5% 时进入 3s 本地回环高敏巡检 (0 外部 HTTP)，防止并发突发击穿 0.5% 撞 429
-LOW_5H_FAST_POLL_SEC = 3        # 危险区本地回环巡检间隔 (秒)
+MID_5H_FAST_POLL_THRESH = 0.15  # 活跃账号 5H < 15% 时进入 3.0s 本地回环变速巡检 (0 外部 HTTP)
+MID_5H_FAST_POLL_SEC = 3.0      # 中低残量区本地回环巡检间隔 (秒)
+LOW_5H_FAST_POLL_THRESH = 0.05  # 活跃账号 5H < 5% 时进入 1.5s 本地回环高敏巡检 (0 外部 HTTP)，精准在 0.9% 预切避开 429
+LOW_5H_FAST_POLL_SEC = 1.5      # 危险区本地回环巡检间隔 (秒)
 TRANSIENT_429_HEALTHY_5H_FLOOR = 0.05  # 429 核验安全底线：本地 LS 实证 5H >= 5% 且周额 >= 1% 时判定为瞬时并发/容量 429，拒绝误切
 MAX_COOLDOWN_SEC = 7 * 86400 + 300  # 冷却上限（7 天 + 5 分钟），防止异常大值永久拉黑账号
 
@@ -957,7 +959,7 @@ class AntigravityQuotaRotator:
         ):
             prev_5h, prev_wk = prev_seen
             is_wk_cliff = (prev_wk >= 0.05 and check_wk <= EXHAUSTED_EPS)
-            is_5h_cliff = (check_wk > EXHAUSTED_EPS and prev_5h >= 0.15 and check_5h <= EXHAUSTED_EPS)
+            is_5h_cliff = (check_wk > EXHAUSTED_EPS and prev_5h >= 0.25 and check_5h <= EXHAUSTED_EPS)
             if is_wk_cliff or is_5h_cliff:
                 streak = int(self._cliff_zero_streak.get(bkt_track_key, 0)) + 1
                 self._cliff_zero_streak[bkt_track_key] = streak
@@ -1086,6 +1088,21 @@ class AntigravityQuotaRotator:
             logger.error(f"❌ 切换账号失败: {msg}")
             return False
 
+    def _compute_next_poll_sleep(self) -> float:
+        """零外网轮询三档本地回环自适应变速间隔：
+        - 断崖复核等待中或 5H < 5% -> 1.5s
+        - 5% <= 5H < 15% -> 3.0s
+        - 5H >= 15% -> check_interval (默认 10s)
+        """
+        if getattr(self, "_cliff_zero_streak", None):
+            return min(float(self.check_interval), LOW_5H_FAST_POLL_SEC)
+        cur_5h = float(getattr(self, "_last_active_5h", 1.0))
+        if cur_5h < LOW_5H_FAST_POLL_THRESH:
+            return min(float(self.check_interval), LOW_5H_FAST_POLL_SEC)
+        if cur_5h < MID_5H_FAST_POLL_THRESH:
+            return min(float(self.check_interval), MID_5H_FAST_POLL_SEC)
+        return float(self.check_interval)
+
     def run_daemon(self):
         """常驻守护进程循环"""
         logger.info(f"🛡️ Antigravity 配额看门狗守护进程已启动 (检查间隔: {self.check_interval}s)")
@@ -1099,14 +1116,7 @@ class AntigravityQuotaRotator:
                 self.check_and_rotate_once()
             except Exception as e:
                 logger.error(f"❌ 看门狗循环异常: {e}")
-            # 活跃账号 5H 跌入 < 5% 危险区时，自动加速至 3s 本地回环巡检 (0 外部 HTTP)，精准在 0.5% 预切避开 429
-            cur_5h = getattr(self, "_last_active_5h", 1.0)
-            sleep_sec = (
-                min(self.check_interval, LOW_5H_FAST_POLL_SEC)
-                if (H5_PREEMPTIVE_CUT_THRESH < cur_5h < LOW_5H_FAST_POLL_THRESH)
-                else self.check_interval
-            )
-            time.sleep(sleep_sec)
+            time.sleep(self._compute_next_poll_sleep())
 
 
 if __name__ == "__main__":

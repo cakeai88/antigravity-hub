@@ -4,6 +4,14 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.8.3] - 2026-12-10
+
+### Improved
+- **Zero-Cloud-Polling 5H Pre-Switch at `0.9%` (`core/rotator.py`, `hub/server.py`)**:
+  - Raised `H5_PREEMPTIVE_CUT_THRESH` from `0.5%` to `0.9%` (`0.009`), giving 1.8x wider pre-switch margin against 429 while still displaying cleanly as `0%` in Hub (never leaving `1%` residue across accounts).
+  - Upgraded local loopback `language_server` polling to 3-tier adaptive cadence (`10s` at `5H >= 15%`, `3.0s` at `5% <= 5H < 15%`, `1.5s` at `5H < 5%` or pending cliff-zero recheck) with zero external Google HTTP requests.
+  - Narrowed 5H cliff-zero debounce to `prev_5h >= 25%` (with `1.5s` fast recheck) and prevented stale `< 15%` local `language_server` cache from falsely blocking confirmed Google 429 exhaustion (`quota_confirmed=True` and `reset_sec > 60`).
+
 ## [5.8.2] - 2026-12-10
 
 ### Fixed

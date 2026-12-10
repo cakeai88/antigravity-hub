@@ -38,7 +38,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-def _load_repo_version(default: str = "5.8.2") -> str:
+def _load_repo_version(default: str = "5.8.3") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -50,7 +50,7 @@ def _load_repo_version(default: str = "5.8.2") -> str:
     return default
 
 
-__version__ = "5.8.2"
+__version__ = "5.8.3"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -4363,13 +4363,16 @@ class HubEngine:
                     if r5_known < float("inf") and 0 < (r5_known - now_ep_pre) <= 6 * 3600:
                         effective_rst_s = int(r5_known - now_ep_pre)
 
-            # 门禁 A：本地 language_server 实时确认当前桶配额仍充沛 -> 100% 判定为瞬时并发/算力 429，拒切且不污染状态
+            # 门禁 A：本地 language_server 实时确认当前桶配额仍充沛 -> 判定为瞬时并发/算力 429，拒切且不污染状态；
+            # 但若 Google 429 日志明确携带 quota_confirmed=True 且 reset_sec > 60，且本地缓存 5H < 15%，
+            # 说明本地 LS 缓存尚未刷新（常见滞后 4-10s），直接信任官方 429 耗尽信号放行切号！
+            ls_stale_low_5h_confirmed = bool(q_confirmed and rst_s > 60 and has_5h and pre_bkt_5h < 0.15)
             bkt_live_healthy = (
                 (pre_bkt_5h >= TRANSIENT_429_HEALTHY_5H_FLOOR and pre_bkt_wk >= MIN_USABLE_WEEKLY)
                 if has_5h
                 else (pre_bkt_wk >= TRANSIENT_429_HEALTHY_5H_FLOOR)
             )
-            if live_ls_confirmed and bkt_live_healthy:
+            if live_ls_confirmed and bkt_live_healthy and not ls_stale_low_5h_confirmed:
                 snippet = (f", snippet={raw_line[:120]}" if raw_line else "")
                 logger.warning(
                     f"🛡️ [429 瞬时限流拦截] 账号 {cur_email} ({bkt}) 本地 language_server 实时确认配额充沛 "
