@@ -14,6 +14,7 @@
 #include <QRegularExpression>
 #include <QUrl>
 #include <algorithm>
+#include <tuple>
 
 // ============================================================================
 // 辅助函数: 敏感账号打码与时间格式化
@@ -1580,26 +1581,36 @@ bool AccountFilterProxyModel::lessThan(const QModelIndex &sourceLeft, const QMod
         const int a = sourceModel()->data(sourceLeft, AccountModel::TierRankRole).toInt();
         const int b = sourceModel()->data(sourceRight, AccountModel::TierRankRole).toInt();
         if (a != b) return a < b;
-    } else if (m_sortField == QStringLiteral("gemini4")) {
-        const double a = sourceModel()->data(sourceLeft, AccountModel::Gemini4QuotaRole).toDouble();
-        const double b = sourceModel()->data(sourceRight, AccountModel::Gemini4QuotaRole).toDouble();
-        if (a != b) return a < b;
-    } else if (m_sortField == QStringLiteral("gemini38_5h") || m_sortField == QStringLiteral("gemini_5h")) {
-        const double a = sourceModel()->data(sourceLeft, AccountModel::Gemini38Quota5hRole).toDouble();
-        const double b = sourceModel()->data(sourceRight, AccountModel::Gemini38Quota5hRole).toDouble();
-        if (a != b) return a < b;
-    } else if (m_sortField == QStringLiteral("gemini38_w") || m_sortField == QStringLiteral("gemini_w")) {
-        const double a = sourceModel()->data(sourceLeft, AccountModel::Gemini38QuotaWRole).toDouble();
-        const double b = sourceModel()->data(sourceRight, AccountModel::Gemini38QuotaWRole).toDouble();
-        if (a != b) return a < b;
-    } else if (m_sortField == QStringLiteral("claude_5h")) {
-        const double a = sourceModel()->data(sourceLeft, AccountModel::ClaudeQuota5hRole).toDouble();
-        const double b = sourceModel()->data(sourceRight, AccountModel::ClaudeQuota5hRole).toDouble();
-        if (a != b) return a < b;
-    } else if (m_sortField == QStringLiteral("claude_w")) {
-        const double a = sourceModel()->data(sourceLeft, AccountModel::ClaudeQuotaWRole).toDouble();
-        const double b = sourceModel()->data(sourceRight, AccountModel::ClaudeQuotaWRole).toDouble();
-        if (a != b) return a < b;
+    } else if (m_sortField == QStringLiteral("gemini4")
+               || m_sortField == QStringLiteral("gemini38_5h") || m_sortField == QStringLiteral("gemini_5h")
+               || m_sortField == QStringLiteral("gemini38_w") || m_sortField == QStringLiteral("gemini_w")
+               || m_sortField == QStringLiteral("claude_5h") || m_sortField == QStringLiteral("claude_w")) {
+        // Option B 4-Layer Scientific Quota Sort (strict tier-first: ULTRA > PRO > FREE):
+        // Note: QSortFilterProxyModel uses lessThan() in descending mode by reversing result,
+        // so higher-priority items return GREATER in ascending order (i.e. a < b means a is worse than b).
+        const bool isClaude = m_sortField.startsWith(QStringLiteral("claude_"));
+        const bool is5h = m_sortField.endsWith(QStringLiteral("_5h"));
+        const auto quotaScore = [&](const QModelIndex &idx) {
+            const bool blocked = idx.data(AccountModel::IsBlockedRole).toBool()
+                || idx.data(AccountModel::RegionRestrictedRole).toBool()
+                || (isClaude && idx.data(AccountModel::ClaudeDisabledRole).toBool());
+            const bool has5h = idx.data(AccountModel::Has5hRole).toBool();
+            const double h5 = idx.data(isClaude ? AccountModel::ClaudeQuota5hRole : AccountModel::Gemini38Quota5hRole).toDouble();
+            const double w = idx.data(isClaude ? AccountModel::ClaudeQuotaWRole
+                : (m_sortField == QStringLiteral("gemini4") ? AccountModel::Gemini4QuotaRole : AccountModel::Gemini38QuotaWRole)).toDouble();
+            int band = 0;
+            if (blocked) band = 3;
+            else if (w < 0.01) band = 2;
+            else if (has5h && h5 >= 0.0 && h5 < 0.005) band = 1;
+            const int tierRank = idx.data(AccountModel::TierRankRole).toInt();
+            const double eff5h = (has5h && h5 >= 0.0) ? std::min(h5, w) : w;
+            const double primary = is5h ? eff5h : w;
+            const double secondary = is5h ? w : (has5h && h5 >= 0.0 ? h5 : w);
+            return std::make_tuple(-band, -tierRank, primary, secondary);
+        };
+        const auto sa = quotaScore(sourceLeft);
+        const auto sb = quotaScore(sourceRight);
+        if (sa != sb) return sa < sb;
     }
 
     return sourceLeft.row() < sourceRight.row();

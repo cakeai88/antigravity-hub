@@ -4,6 +4,12 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.8.0] - 2026-12-10
+
+### Added
+- **Option B Four-Layer Scientific Quota Sorting (`hub/dashboard.js`, `src/models.cpp`)**: Replaced raw-percentage column sorting with a four-layer comparator across both Web/macOS and Linux Qt6: (1) Hard Availability Band (`Usable > 5H Cooling > Weekly Exhausted > Blocked/Disabled`), (2) Strict Tier-First (`20x ULTRA > PRO > FREE`), (3) Bottleneck-Aware Effective Quota (`min(5H, W)` for 5H columns, `W` for Weekly columns), and (4) Anti-Waste Tie-Breaker (secondary window quota, then soonest reset time).
+- **Drain-First Rotation Strategy (`core/rotator.py`, `hub/server.py`, `hub/dashboard.js`, `src/SettingsDialog.qml`)**: Added `drain-first` (`用尽优先 (周最低+5H满)` / `Drain-First (Lowest W + Full 5H)`) rotation strategy that prioritizes accounts in the soonest 6-hour weekly reset bucket with a full 5H window (`>= 95%`) and the lowest remaining weekly quota, draining one account completely before moving to the next instead of fragmenting quota across many half-used accounts.
+
 ## [5.7.10] - 2026-12-10
 
 ### Fixed

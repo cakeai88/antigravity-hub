@@ -607,8 +607,8 @@
             ? { gemini: 'All · Gemini', ultra_only: 'Ultra Only', pro_only: 'PRO Only', opus_55: 'Claude Only', free_only: 'FREE Only', off: 'Rotation Off' }
             : { gemini: '全局轮转', ultra_only: '仅 Ultra', pro_only: 'PRO 轮转', opus_55: 'Claude 轮转', free_only: 'FREE 轮转', off: '关闭轮转' });
         setOpts('cfg-rot-strategy', isEn
-            ? { 'highest-quota': 'Highest Quota First', 'round-robin': 'Round-Robin', 'least-used': 'Least-Used', sticky: 'Sticky Current' }
-            : { 'highest-quota': '最高可用配额优先', 'round-robin': '顺序轮询', 'least-used': '最少使用优先', sticky: '粘性保持当前' });
+            ? { 'highest-quota': 'Highest Quota First', 'round-robin': 'Round-Robin', 'least-used': 'Least-Used', sticky: 'Sticky Current', 'drain-first': 'Drain-First (Lowest W + Full 5H)' }
+            : { 'highest-quota': '最高可用配额优先', 'round-robin': '顺序轮询', 'least-used': '最少使用优先', sticky: '粘性保持当前', 'drain-first': '用尽优先 (周最低+5H满)' });
         setOpts('cfg-auto-refresh-sec', isEn
             ? { '0': 'Manual only (Recommended)', '1800': 'Every 30 min', '3600': 'Every 1 hour', '7200': 'Every 2 hours', '14400': 'Every 4 hours' }
             : { '0': '仅手动刷新 (推荐)', '1800': '每 30 分钟', '3600': '每 1 小时', '7200': '每 2 小时', '14400': '每 4 小时' });
@@ -1084,6 +1084,81 @@
     /* ------------------------------------------------------------
      * 5. Filtering, Sorting & Pagination
      * ------------------------------------------------------------ */
+    function computeQuotaSortTuple(row, mode) {
+        const isUltra = row.getAttribute('data-ultra') === '1';
+        const tier = (row.getAttribute('data-tier') || 'FREE').toUpperCase();
+        const tierRank = isUltra ? 0 : (tier === 'PRO' ? 1 : 2);
+        const isBlocked = row.getAttribute('data-blocked') === '1';
+        const isRegion = row.getAttribute('data-region-cn') === '1' || row.getAttribute('data-region-restricted') === '1';
+        const has5h = row.getAttribute('data-has-5h') !== '0';
+        const cDisabled = row.getAttribute('data-claude-disabled') === '1';
+
+        const isClaude = mode.startsWith('claude_');
+        const is5hMode = mode.includes('_5h');
+        const raw5h = parseFloat(row.getAttribute(isClaude ? 'data-claude-5h' : 'data-gemini-5h') || '-1');
+        const rawW = parseFloat(row.getAttribute(isClaude ? 'data-claude-w' : 'data-gemini-w') || '0');
+        const h5 = Number.isFinite(raw5h) ? raw5h : -1;
+        const w = Number.isFinite(rawW) ? rawW : 0;
+
+        // Layer 1: Availability Band (0=Usable, 1=5H cooling, 2=Weekly exhausted, 3=Blocked/Disabled)
+        let band = 0;
+        if (isBlocked || isRegion || (isClaude && cDisabled)) {
+            band = 3;
+        } else if (w < 0.01) {
+            band = 2;
+        } else if (has5h && h5 >= 0 && h5 < 0.005) {
+            band = 1;
+        }
+
+        // Layer 3: Bottleneck-aware effective quota
+        const eff5h = (has5h && h5 >= 0) ? Math.min(h5, w) : w;
+        const primary = is5hMode ? eff5h : w;
+        const secondary = is5hMode ? w : (has5h && h5 >= 0 ? h5 : w);
+
+        // Layer 4: Soonest reset timestamp (smaller = resets sooner, burn first to avoid waste)
+        const rstCell = row.querySelector(isClaude ? '.col-claude .q-reset[data-reset-ts]' : '.col-gemini .q-reset[data-reset-ts]');
+        const rstTs = rstCell ? parseInt(rstCell.getAttribute('data-reset-ts') || '0', 10) : 0;
+        const resetOrder = (Number.isFinite(rstTs) && rstTs > 0) ? rstTs : Number.MAX_SAFE_INTEGER;
+
+        return { band, tierRank, primary, secondary, resetOrder };
+    }
+
+    function compareRowsForSort(a, b, mode) {
+        if (mode === 'tier' || mode === 'tier_asc') {
+            const ta = (a.getAttribute('data-ultra') === '1') ? 0 : ((a.getAttribute('data-tier') || 'FREE').toUpperCase() === 'PRO' ? 1 : 2);
+            const tb = (b.getAttribute('data-ultra') === '1') ? 0 : ((b.getAttribute('data-tier') || 'FREE').toUpperCase() === 'PRO' ? 1 : 2);
+            if (ta !== tb) return ta - tb;
+            return 0;
+        }
+        if (mode === 'email' || mode === 'email_asc') {
+            const ea = (a.getAttribute('data-email') || '').toLowerCase();
+            const eb = (b.getAttribute('data-email') || '').toLowerCase();
+            return ea.localeCompare(eb);
+        }
+        if (mode.startsWith('gemini_') || mode.startsWith('claude_')) {
+            const ka = computeQuotaSortTuple(a, mode);
+            const kb = computeQuotaSortTuple(b, mode);
+            // Layer 1: Usable always before cooling/exhausted/blocked
+            if (ka.band !== kb.band) return ka.band - kb.band;
+            // Layer 2: Strict Tier-First (Option B: ULTRA > PRO > FREE)
+            if (ka.tierRank !== kb.tierRank) return ka.tierRank - kb.tierRank;
+            // Layer 3: Effective quota (asc or desc)
+            const isAsc = mode.endsWith('_asc');
+            if (Math.abs(ka.primary - kb.primary) > 1e-6) {
+                return isAsc ? (ka.primary - kb.primary) : (kb.primary - ka.primary);
+            }
+            // Layer 4: Secondary window quota, then soonest reset time
+            if (Math.abs(ka.secondary - kb.secondary) > 1e-6) {
+                return kb.secondary - ka.secondary;
+            }
+            if (ka.resetOrder !== kb.resetOrder) {
+                return ka.resetOrder - kb.resetOrder;
+            }
+            return 0;
+        }
+        return 0;
+    }
+
     function sortValue(row, mode) {
         if (mode === 'tier' || mode === 'tier_asc') {
             const isUltra = row.getAttribute('data-ultra') === '1';
@@ -1142,13 +1217,8 @@
         if (allRows.length > 0) {
             allRows.sort((a, b) => {
                 if (state.currentSortMode !== 'default') {
-                    const va = sortValue(a, state.currentSortMode);
-                    const vb = sortValue(b, state.currentSortMode);
-                    if (va !== vb) {
-                        if (typeof va === 'string') return va.localeCompare(vb);
-                        if (state.currentSortMode.endsWith('_asc') || state.currentSortMode === 'tier') return va - vb;
-                        return vb - va;
-                    }
+                    const cmp = compareRowsForSort(a, b, state.currentSortMode);
+                    if (cmp !== 0) return cmp;
                 }
                 const ia = parseInt(a.getAttribute('data-index') || a.getAttribute('data-orig-idx') || '0', 10);
                 const ib = parseInt(b.getAttribute('data-index') || b.getAttribute('data-orig-idx') || '0', 10);

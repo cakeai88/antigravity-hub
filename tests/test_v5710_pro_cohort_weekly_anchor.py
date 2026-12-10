@@ -43,13 +43,13 @@ class TestProCohortWeeklyAnchor(unittest.TestCase):
         accounts = {
             "pro1@example.com": {"tier": "PRO", "has_5h": True, "aicode_scope_missing": False, "weekly_estimated": False, "gemini": {"reset_time_weekly": cohort_iso}},
             "pro2@example.com": {"tier": "PRO", "has_5h": True, "aicode_scope_missing": False, "weekly_estimated": False, "gemini": {"reset_time_weekly": cohort_iso}},
-            "cakeid66@example.com": {"tier": "PRO", "has_5h": True, "aicode_scope_missing": True, "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0, "reset_time_weekly": drifted_iso}},
+            "pro_drifted@example.com": {"tier": "PRO", "has_5h": True, "aicode_scope_missing": True, "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0, "reset_time_weekly": drifted_iso}},
             "free@example.com": {"tier": "FREE", "has_5h": False, "aicode_scope_missing": True, "gemini": {"quota_weekly": 0.5, "reset_time_weekly": drifted_iso}},
         }
         calibrated = server.calibrate_pro_cohort_weekly_resets(accounts, now_ep)
         self.assertEqual(calibrated, 1)
-        self.assertEqual(accounts["cakeid66@example.com"]["gemini"]["reset_time_weekly"], cohort_iso)
-        self.assertTrue(accounts["cakeid66@example.com"].get("weekly_estimated"))
+        self.assertEqual(accounts["pro_drifted@example.com"]["gemini"]["reset_time_weekly"], cohort_iso)
+        self.assertTrue(accounts["pro_drifted@example.com"].get("weekly_estimated"))
         # FREE account must NOT be altered by PRO cohort calibration
         self.assertEqual(accounts["free@example.com"]["gemini"]["reset_time_weekly"], drifted_iso)
 

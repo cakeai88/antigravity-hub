@@ -634,7 +634,7 @@ Dialog {
 
                         Text {
                             id: settingsVerText
-                            text: qsTr("v%1").arg(Qt.application.version || "5.7.10")
+                            text: qsTr("v%1").arg(Qt.application.version || "5.8.0")
                             font.family: root.monoFontFamily
                             font.pixelSize: 10
                             renderType: Text.NativeRendering
@@ -1120,7 +1120,8 @@ Dialog {
                                             { text: qsTr("Highest Quota First"), value: "highest-quota" },
                                             { text: qsTr("Round-Robin"), value: "round-robin" },
                                             { text: qsTr("Least-Used"), value: "least-used" },
-                                            { text: qsTr("Sticky Current"), value: "sticky" }
+                                            { text: qsTr("Sticky Current"), value: "sticky" },
+                                            { text: qsTr("Drain-First (Lowest W + Full 5H)"), value: "drain-first" }
                                         ]
                                         onModelChanged: root.syncComboToValue(strategyCombo, root.selectedStrategy, 0)
                                         onActivated: function(idx) {

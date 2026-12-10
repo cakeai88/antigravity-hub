@@ -38,7 +38,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-def _load_repo_version(default: str = "5.7.10") -> str:
+def _load_repo_version(default: str = "5.8.0") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -50,7 +50,7 @@ def _load_repo_version(default: str = "5.7.10") -> str:
     return default
 
 
-__version__ = "5.7.10"
+__version__ = "5.8.0"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -5856,6 +5856,7 @@ def render_dashboard_html(accept_language: str = "") -> str:
                                 <option value="round-robin">顺序轮询</option>
                                 <option value="least-used">最少使用优先</option>
                                 <option value="sticky">粘性保持当前</option>
+                                <option value="drain-first">用尽优先 (周最低+5H满)</option>
                             </select>
                         </div>
                         <div class="cfg-row">

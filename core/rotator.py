@@ -655,6 +655,32 @@ class AntigravityQuotaRotator:
                 if candidate_email in pool_emails:
                     return candidate_email
 
+        if strategy == "drain-first":
+            # 用尽优先策略（EDF + Best-Fit 装箱）：
+            # 1. 优先即将迎来周重置的账号（距最早周重置 6 小时内归为同档，防止周额度过期浪费）；
+            # 2. 同周重置档内，优先 5H 满额（>= 95%）的账号，避免切入半残 5H 触发频繁切号；
+            # 3. 同 5H 档内，按周剩余额度升序（周额度最少优先），彻底用完一个账号再用下一个；
+            # 4. 平局按 5H 更高 -> 重置更近 -> priority 决胜。
+            finite_resets = [c["reset_wk_ts"] for c in pool if c["reset_wk_ts"] < float("inf")]
+            earliest_reset = min(finite_resets) if finite_resets else float("inf")
+            pool.sort(
+                key=lambda c: (
+                    c["priority"],
+                    int((c["reset_wk_ts"] - earliest_reset) // (6 * 3600))
+                    if (c["reset_wk_ts"] < float("inf") and earliest_reset < float("inf"))
+                    else 10**9,
+                    0 if c["k_5h"] >= 0.95 else 1,
+                    round(c["k_wk"], 6),
+                    -round(c["k_5h"], 6),
+                    c["reset_wk_ts"],
+                )
+            )
+            logger.info(
+                f"🎯 [用尽优先选号] 选中 {pool[0]['email']} "
+                f"(周={round(pool[0]['k_wk'] * 100, 1)}%, 5h={round(pool[0]['k_5h'] * 100, 1)}%) 优先烧尽单号"
+            )
+            return pool[0]["email"]
+
         if strategy == "least-used":
             pool.sort(
                 key=lambda c: (
