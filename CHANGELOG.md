@@ -4,6 +4,14 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.7.7] - 2026-12-10
+
+### Fixed
+- **macOS `ego lite` Unblock & Verification Flow (`hub/server.py`, `hub/dashboard.css`)**:
+  - Fixed a bug where launching `ego lite` with `open -na "ego lite" --args --user-data-dir=... <url>` triggered `ego lite`'s mandatory first-time setup wizard, dropped the Google `validation_url` upon `--restart`, landed on Ego's default homepage, and caused subsequent clicks on `验证中` to silently fail due to the locked `--user-data-dir`.
+  - `ego lite` now opens the account-pinned `AccountChooser` verification URL directly in the active `ego lite` instance (`open -a "ego lite" <url>`), while `Google Chrome` continues to use isolated `--user-data-dir` profiles with `--no-first-run --no-default-browser-check --new-window`.
+  - Improved `.btn-unblock.is-watching` hover feedback (`cursor: pointer`, pause pulse on hover) so re-clicking to reopen verification is immediately clear and responsive.
+
 ## [5.7.6] - 2026-12-10
 
 ### Added

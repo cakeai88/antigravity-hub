@@ -38,7 +38,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-def _load_repo_version(default: str = "5.7.6") -> str:
+def _load_repo_version(default: str = "5.7.7") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -50,7 +50,7 @@ def _load_repo_version(default: str = "5.7.6") -> str:
     return default
 
 
-__version__ = "5.7.6"
+__version__ = "5.7.7"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -211,17 +211,7 @@ def get_installed_browser_candidates() -> List[Dict[str, Any]]:
     """
     candidates = []
     if sys.platform == "darwin":
-        # 1. 优先检查 ego lite
-        ego_paths = [
-            "/Applications/ego lite.app",
-            os.path.expanduser("~/Applications/ego lite.app"),
-        ]
-        for p in ego_paths:
-            if os.path.exists(p):
-                candidates.append({"name": "ego lite", "path": p})
-                break
-
-        # 2. 检查 Google Chrome
+        # 1. 优先检查 Google Chrome (完整支持 --user-data-dir 独立容器且无首次引导劫持)
         chrome_paths = [
             "/Applications/Google Chrome.app",
             os.path.expanduser("~/Applications/Google Chrome.app"),
@@ -229,6 +219,16 @@ def get_installed_browser_candidates() -> List[Dict[str, Any]]:
         for p in chrome_paths:
             if os.path.exists(p):
                 candidates.append({"name": "Google Chrome", "path": p})
+                break
+
+        # 2. 检查 ego lite (Electron/Chromium 衍生浏览器：直接复用现役实例打开标签页，避免 --user-data-dir 触发首次引导丢 URL)
+        ego_paths = [
+            "/Applications/ego lite.app",
+            os.path.expanduser("~/Applications/ego lite.app"),
+        ]
+        for p in ego_paths:
+            if os.path.exists(p):
+                candidates.append({"name": "ego lite", "path": p})
                 break
     elif sys.platform.startswith("linux"):
         import shutil
@@ -285,17 +285,29 @@ def launch_browser_for_auth(url: str, isolated: bool = True, profile_name: str =
         app_path = cand["path"]
         try:
             if sys.platform == "darwin":
-                if isolated and profile_dir:
-                    cmd = ["open", "-na", app_name, "--args", f"--user-data-dir={profile_dir}", url]
+                # ego lite 传入全新 --user-data-dir 会触发强制首次设置向导并在 --restart 时丢弃目标 URL，
+                # 且二次点击会因实例锁静默失效；因此对 ego lite 直接用现役实例打开带 AccountChooser 的精准 URL。
+                is_ego_lite = app_name.strip().lower() == "ego lite"
+                if isolated and profile_dir and not is_ego_lite:
+                    cmd = [
+                        "open", "-na", app_name, "--args",
+                        f"--user-data-dir={profile_dir}",
+                        "--no-first-run",
+                        "--no-default-browser-check",
+                        "--new-window",
+                        url,
+                    ]
                     p = subprocess.Popen(cmd)
-                    p.wait(timeout=1)
+                    p.wait(timeout=2)
                     if p.returncode == 0:
                         logger.info(f"🚀 [浏览器调起] 已为授权/解封拉起独立容器 ({app_name}): {profile_dir}")
                         return True
                 cmd = ["open", "-a", app_name, url]
-                subprocess.Popen(cmd)
-                logger.info(f"🚀 [浏览器调起] 已在现役 {app_name} 浏览器中打开目标 URL")
-                return True
+                p = subprocess.Popen(cmd)
+                p.wait(timeout=2)
+                if p.returncode == 0:
+                    logger.info(f"🚀 [浏览器调起] 已在现役 {app_name} 浏览器中直接打开目标 URL")
+                    return True
             elif sys.platform.startswith("linux"):
                 if app_path == "xdg-open":
                     subprocess.Popen(["xdg-open", url])

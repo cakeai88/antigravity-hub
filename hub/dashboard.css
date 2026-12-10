@@ -2719,7 +2719,13 @@ kbd,
     border-color: #D97706;
     font-size: 10px;
     letter-spacing: -0.02em;
+    cursor: pointer;
     animation: unblockWatchPulse 1.6s ease-in-out infinite;
+}
+
+.btn-unblock.is-watching:hover {
+    animation: none;
+    filter: brightness(1.12);
 }
 
 @media (prefers-color-scheme: light) {
