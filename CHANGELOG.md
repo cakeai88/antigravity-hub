@@ -4,6 +4,11 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.7.8] - 2026-12-10
+
+### Changed
+- **System Default Browser First for Unblock & OAuth (`hub/server.py`)**: `launch_browser_for_auth()` now universally opens verification and OAuth URLs in the OS default browser first (`open <url>` on macOS, `xdg-open <url>` on Linux, `webbrowser.open` elsewhere), removing any assumption that a specific browser such as `ego lite` or `Google Chrome` is installed, with automatic fallback to installed browsers only if the system default launcher fails.
+
 ## [5.7.7] - 2026-12-10
 
 ### Fixed

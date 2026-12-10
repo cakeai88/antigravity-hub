@@ -38,7 +38,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-def _load_repo_version(default: str = "5.7.7") -> str:
+def _load_repo_version(default: str = "5.7.8") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -50,7 +50,7 @@ def _load_repo_version(default: str = "5.7.7") -> str:
     return default
 
 
-__version__ = "5.7.7"
+__version__ = "5.7.8"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -205,39 +205,38 @@ logger = logging.getLogger("HubServer")
 
 def get_installed_browser_candidates() -> List[Dict[str, Any]]:
     """
-    返回当前系统可用浏览器候选列表（按优先级排序）：
-    macOS: ego lite -> Google Chrome -> open
-    Linux: Brave -> Chromium -> Google Chrome -> xdg-open
+    返回当前系统可用浏览器候选列表（仅作为系统默认浏览器失败时的兜底候选）：
+    macOS: 系统默认 open -> Google Chrome -> Safari -> ego lite
+    Linux: xdg-open -> Brave -> Chromium -> Google Chrome -> Firefox
     """
     candidates = []
     if sys.platform == "darwin":
-        # 1. 优先检查 Google Chrome (完整支持 --user-data-dir 独立容器且无首次引导劫持)
-        chrome_paths = [
-            "/Applications/Google Chrome.app",
-            os.path.expanduser("~/Applications/Google Chrome.app"),
-        ]
-        for p in chrome_paths:
-            if os.path.exists(p):
-                candidates.append({"name": "Google Chrome", "path": p})
-                break
-
-        # 2. 检查 ego lite (Electron/Chromium 衍生浏览器：直接复用现役实例打开标签页，避免 --user-data-dir 触发首次引导丢 URL)
-        ego_paths = [
-            "/Applications/ego lite.app",
-            os.path.expanduser("~/Applications/ego lite.app"),
-        ]
-        for p in ego_paths:
-            if os.path.exists(p):
-                candidates.append({"name": "ego lite", "path": p})
-                break
+        for name, paths in (
+            ("Google Chrome", ["/Applications/Google Chrome.app", os.path.expanduser("~/Applications/Google Chrome.app")]),
+            ("Brave Browser", ["/Applications/Brave Browser.app", os.path.expanduser("~/Applications/Brave Browser.app")]),
+            ("Arc", ["/Applications/Arc.app", os.path.expanduser("~/Applications/Arc.app")]),
+            ("Microsoft Edge", ["/Applications/Microsoft Edge.app", os.path.expanduser("~/Applications/Microsoft Edge.app")]),
+            ("Firefox", ["/Applications/Firefox.app", os.path.expanduser("~/Applications/Firefox.app")]),
+            ("Safari", ["/Applications/Safari.app"]),
+            ("ego lite", ["/Applications/ego lite.app", os.path.expanduser("~/Applications/ego lite.app")]),
+        ):
+            for p in paths:
+                if os.path.exists(p):
+                    candidates.append({"name": name, "path": p})
+                    break
     elif sys.platform.startswith("linux"):
         import shutil
-        for bin_name, name in [("brave", "Brave"), ("chromium", "Chromium"), ("google-chrome", "Google Chrome")]:
+        if shutil.which("xdg-open"):
+            candidates.append({"name": "Default", "path": "xdg-open"})
+        for bin_name, name in [
+            ("brave", "Brave"),
+            ("chromium", "Chromium"),
+            ("google-chrome", "Google Chrome"),
+            ("firefox", "Firefox"),
+        ]:
             p = shutil.which(bin_name)
             if p:
                 candidates.append({"name": name, "path": p})
-        if shutil.which("xdg-open"):
-            candidates.append({"name": "Default", "path": "xdg-open"})
 
     return candidates
 
@@ -271,52 +270,23 @@ def build_account_opener(proxy_url: str = "", ssl_ctx: Optional[ssl.SSLContext] 
 
 def launch_browser_for_auth(url: str, isolated: bool = True, profile_name: str = "") -> bool:
     """
-    为解封、地区解锁或 OAuth 授权拉起独立容器浏览器 (默认强制 isolated=True，杜绝多账号 Cookie 串号)：
-    - macOS: 优先 ego lite / Chrome，支持 --user-data-dir 独立容器；
-    - Linux: 优先 Brave / Chromium / Chrome，支持 --user-data-dir 独立容器，兜底 xdg-open；
+    为解封、地区解锁或 OAuth 授权拉起浏览器：
+    - 统一优先使用操作系统默认浏览器（macOS: open <url>；Linux: xdg-open <url>；其他: webbrowser.open），
+      避免依赖特定第三方浏览器（如 ego lite）或触发新 Profile 首次设置向导丢弃目标 URL；
+    - 目标 URL 已包含 AccountChooser?Email=<email>&authuser=<email> 精准账号路由；
+    - 仅当系统默认浏览器调用失败时，按已安装候选列表降级兜底。
     """
-    candidates = get_installed_browser_candidates()
-    profile_dir = os.path.join(BASE_DATA_DIR, "browser_profiles", profile_name) if profile_name else None
-    if profile_dir:
-        os.makedirs(profile_dir, exist_ok=True)
-
-    for cand in candidates:
-        app_name = cand["name"]
-        app_path = cand["path"]
-        try:
-            if sys.platform == "darwin":
-                # ego lite 传入全新 --user-data-dir 会触发强制首次设置向导并在 --restart 时丢弃目标 URL，
-                # 且二次点击会因实例锁静默失效；因此对 ego lite 直接用现役实例打开带 AccountChooser 的精准 URL。
-                is_ego_lite = app_name.strip().lower() == "ego lite"
-                if isolated and profile_dir and not is_ego_lite:
-                    cmd = [
-                        "open", "-na", app_name, "--args",
-                        f"--user-data-dir={profile_dir}",
-                        "--no-first-run",
-                        "--no-default-browser-check",
-                        "--new-window",
-                        url,
-                    ]
-                    p = subprocess.Popen(cmd)
-                    p.wait(timeout=2)
-                    if p.returncode == 0:
-                        logger.info(f"🚀 [浏览器调起] 已为授权/解封拉起独立容器 ({app_name}): {profile_dir}")
-                        return True
-                cmd = ["open", "-a", app_name, url]
-                p = subprocess.Popen(cmd)
-                p.wait(timeout=2)
-                if p.returncode == 0:
-                    logger.info(f"🚀 [浏览器调起] 已在现役 {app_name} 浏览器中直接打开目标 URL")
-                    return True
-            elif sys.platform.startswith("linux"):
-                if app_path == "xdg-open":
-                    subprocess.Popen(["xdg-open", url])
-                    return True
-                cmd = [app_path]
-                if isolated and profile_dir:
-                    cmd.extend(["--new-window", f"--user-data-dir={profile_dir}", "--no-first-run", "--no-default-browser-check"])
-                cmd.append(url)
-                # 注入当前桌面显示环境变量，确保独立容器窗口在 Hyprland/Wayland/X11 正常弹出
+    # 1. 优先使用系统默认浏览器（兼容任意机型：Safari / Chrome / Arc / Edge / Firefox / ego lite 等）
+    try:
+        if sys.platform == "darwin":
+            p = subprocess.Popen(["open", url])
+            p.wait(timeout=2)
+            if p.returncode == 0:
+                logger.info("🚀 [浏览器调起] 已使用 macOS 系统默认浏览器打开目标 URL")
+                return True
+        elif sys.platform.startswith("linux"):
+            import shutil
+            if shutil.which("xdg-open"):
                 env = os.environ.copy()
                 if "DISPLAY" not in env:
                     env["DISPLAY"] = ":0"
@@ -329,29 +299,57 @@ def launch_browser_for_auth(url: str, isolated: bool = True, profile_name: str =
                 if "XDG_RUNTIME_DIR" not in env:
                     env["XDG_RUNTIME_DIR"] = f"/run/user/{uid}"
                 subprocess.Popen(
-                    cmd,
+                    ["xdg-open", url],
                     env=env,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
                 )
-                logger.info(f"🚀 [浏览器调起 Linux] 已拉起 {app_name} (isolated={isolated}): {url}")
+                logger.info("🚀 [浏览器调起 Linux] 已使用系统默认浏览器 (xdg-open) 打开目标 URL")
+                return True
+        else:
+            import webbrowser
+            if webbrowser.open(url):
+                logger.info("🚀 [浏览器调起] 已使用系统默认浏览器打开目标 URL")
+                return True
+    except Exception as e:
+        logger.warning(f"⚠️ [浏览器调起] 系统默认浏览器打开异常: {e}，尝试已安装浏览器兜底")
+
+    # 2. 兜底：按系统已安装浏览器列表依次尝试
+    candidates = get_installed_browser_candidates()
+    for cand in candidates:
+        app_name = cand["name"]
+        app_path = cand["path"]
+        try:
+            if sys.platform == "darwin":
+                p = subprocess.Popen(["open", "-a", app_name, url])
+                p.wait(timeout=2)
+                if p.returncode == 0:
+                    logger.info(f"🚀 [浏览器调起兜底] 已在 {app_name} 中打开目标 URL")
+                    return True
+            elif sys.platform.startswith("linux"):
+                if app_path == "xdg-open":
+                    continue
+                subprocess.Popen(
+                    [app_path, url],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                logger.info(f"🚀 [浏览器调起 Linux 兜底] 已在 {app_name} 中打开目标 URL")
                 return True
         except Exception as e:
-            logger.warning(f"⚠️ [浏览器调起] 拉起 {app_name} 异常: {e}，尝试下一个候选")
+            logger.warning(f"⚠️ [浏览器调起兜底] 拉起 {app_name} 异常: {e}")
 
-    # 保底：使用系统默认浏览器
     try:
-        if sys.platform == "darwin":
-            subprocess.Popen(["open", url])
-        else:
-            subprocess.Popen(["xdg-open", url])
-        logger.info(f"🚀 [浏览器调起] 已使用系统默认浏览器打开目标 URL")
-        return True
+        import webbrowser
+        if webbrowser.open(url):
+            return True
     except Exception as e:
-        logger.error(f"❌ [浏览器调起失败] 系统默认打开异常: {e}")
-        return False
+        logger.error(f"❌ [浏览器调起失败] 兜底打开异常: {e}")
+    return False
 
 
 _HUB_WRITE_LOCK = threading.RLock()
