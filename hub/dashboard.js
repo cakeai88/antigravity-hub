@@ -552,8 +552,8 @@
         document.querySelectorAll('.cfg-section-title[data-cfg-sec]').forEach(el => {
             const k = el.getAttribute('data-cfg-sec');
             const secLabels = isEn
-                ? { rotation: 'ROTATION & QUOTA', behavior: 'AUTOMATION & DISPLAY', appearance: 'APPEARANCE' }
-                : { rotation: '轮换与配额', behavior: '运行偏好', appearance: '外观与语言' };
+                ? { rotation: 'ROTATION & QUOTA', behavior: 'AUTOMATION & DISPLAY', appearance: 'APPEARANCE', updates: 'UPDATES' }
+                : { rotation: '轮换与配额', behavior: '运行偏好', appearance: '外观与语言', updates: '软件更新' };
             if (secLabels[k]) el.textContent = secLabels[k];
         });
         const labelMap = isEn ? {
@@ -571,7 +571,9 @@
             'cfg-hide-exhausted': 'Hide Exhausted Accounts',
             'cfg-fleet-sync': 'Multi-Device Sync (LAN/VLAN)',
             'cfg-theme': 'Theme',
-            'cfg-language': 'Language'
+            'cfg-language': 'Language',
+            'cfg-update-notify': 'Notify when a new version is available',
+            'cfg-auto-update': 'Auto-update seamlessly when available'
         } : {
             'cfg-rot-mode': '自动轮换模式',
             'cfg-rot-strategy': '选号策略',
@@ -587,8 +589,15 @@
             'cfg-hide-exhausted': '隐藏枯竭账号',
             'cfg-fleet-sync': '局域网多机防撞号',
             'cfg-theme': '外观主题',
-            'cfg-language': '界面语言'
+            'cfg-language': '界面语言',
+            'cfg-update-notify': '新版本默认升级提示',
+            'cfg-auto-update': '发现新版本自动无缝升级'
         };
+        setText('#btn-check-update', isEn ? 'Check Now' : '检查更新');
+        setText('#btn-apply-update', isEn ? 'Update Now' : '立即更新');
+        setText('#btn-banner-update-now', isEn ? 'Update Now' : '立即更新');
+        setText('#btn-banner-release-notes', isEn ? 'Notes' : '详情');
+        setText('#btn-banner-update-dismiss', isEn ? 'Dismiss' : '忽略');
         Object.keys(labelMap).forEach(forId => {
             const lbl = document.querySelector('#settings-modal label[for="' + forId + '"]');
             if (lbl) lbl.textContent = labelMap[forId];
@@ -2896,6 +2905,10 @@
             if (ackCbInit) ackCbInit.checked = state.tosRiskAcknowledged;
             const fleetCb = document.getElementById('cfg-fleet-sync');
             if (fleetCb) fleetCb.checked = Boolean(cfg.fleet_sync_enabled);
+            const updNotifyCb = document.getElementById('cfg-update-notify');
+            if (updNotifyCb) updNotifyCb.checked = (cfg.update_notify_enabled !== undefined) ? Boolean(cfg.update_notify_enabled) : true;
+            const autoUpdCb = document.getElementById('cfg-auto-update');
+            if (autoUpdCb) autoUpdCb.checked = Boolean(cfg.auto_update_enabled);
             const fleetSlotBtn = document.getElementById('cfg-fleet-slot-btn');
             if (fleetSlotBtn) {
                 const slotVal = String(cfg.fleet_node_slot || 'auto').toLowerCase();
@@ -2904,6 +2917,7 @@
             }
             updateFleetSlotVisibility();
             updateSettingsTosBanner();
+            fetchUpdateStatus();
         }).catch(() => {});
     }
 
@@ -2943,6 +2957,8 @@
         const warmupStagger = parseInt(document.getElementById('cfg-warmup-stagger') ? document.getElementById('cfg-warmup-stagger').value : '60', 10);
         const bgUsage = document.getElementById('cfg-background-usage') ? Boolean(document.getElementById('cfg-background-usage').checked) : false;
         const fleetSyncEnabled = document.getElementById('cfg-fleet-sync') ? Boolean(document.getElementById('cfg-fleet-sync').checked) : false;
+        const updateNotifyEnabled = document.getElementById('cfg-update-notify') ? Boolean(document.getElementById('cfg-update-notify').checked) : true;
+        const autoUpdateEnabled = document.getElementById('cfg-auto-update') ? Boolean(document.getElementById('cfg-auto-update').checked) : false;
         const fleetSlotEl = document.getElementById('cfg-fleet-slot-btn');
         const fleetNodeSlot = fleetSlotEl ? String(fleetSlotEl.getAttribute('data-slot') || 'auto') : 'auto';
         const autoRefEl = document.getElementById('cfg-auto-refresh-sec');
@@ -3002,6 +3018,8 @@
                     background_usage_polling: bgUsage,
                     fleet_sync_enabled: fleetSyncEnabled,
                     fleet_node_slot: fleetNodeSlot,
+                    update_notify_enabled: updateNotifyEnabled,
+                    auto_update_enabled: autoUpdateEnabled,
                     account_mask: maskChecked,
                     theme_mode: themeVal === 'auto' ? 'system' : themeVal,
                     language: langPref,
@@ -3478,11 +3496,223 @@
         startCountdownTicker();
         setupAutoRefreshTimer();
         syncScrollbarGutter();
+        setTimeout(() => { fetchUpdateStatus(); }, 1500);
         try {
             const modalParam = (new URLSearchParams(window.location.search).get('modal') || '').toLowerCase();
             if (modalParam === 'settings') openSettingsModal();
             else if (modalParam === 'import') openImportModal();
             else if (modalParam === 'help') openHelpModal();
+        } catch (_) {}
+    }
+
+    let _latestUpdateInfo = null;
+    let _updatePollTimer = null;
+
+    function renderUpdateUI(info) {
+        if (!info || typeof info !== 'object') return;
+        _latestUpdateInfo = info;
+        const isEn = state.lang === 'en';
+        const statusEl = document.getElementById('cfg-update-status');
+        const applyBtn = document.getElementById('btn-apply-update');
+        const checkBtn = document.getElementById('btn-check-update');
+        const banner = document.getElementById('update-banner');
+        const bannerText = document.getElementById('update-banner-text');
+        const bannerApply = document.getElementById('btn-banner-update-now');
+        const bannerNotes = document.getElementById('btn-banner-release-notes');
+
+        const applySt = (info.apply && info.apply.state) ? String(info.apply.state) : 'idle';
+        const isUpdating = ['checking', 'downloading', 'verifying', 'installing', 'restarting'].includes(applySt);
+        const latestVer = String(info.latest_version || info.current_version || '');
+        const avail = Boolean(info.update_available);
+        const canSelf = Boolean(info.can_self_update);
+        const notifyOn = (info.update_notify_enabled !== undefined) ? Boolean(info.update_notify_enabled) : true;
+        const dismissedVer = String(info.dismissed_update_version || '');
+
+        if (statusEl) {
+            statusEl.classList.remove('is-avail', 'is-err');
+            if (isUpdating) {
+                statusEl.classList.add('is-avail');
+                const pct = Number((info.apply && info.apply.progress_pct) || 0);
+                statusEl.textContent = (info.apply && info.apply.message) || (isEn ? ('Updating (' + pct + '%)...') : ('正在更新 (' + pct + '%)...'));
+            } else if (applySt === 'error') {
+                statusEl.classList.add('is-err');
+                statusEl.textContent = (info.apply && info.apply.error) || (isEn ? 'Update failed' : '更新失败');
+            } else if (info.ok === false && info.error) {
+                statusEl.classList.add('is-err');
+                statusEl.textContent = isEn ? ('Check failed: ' + info.error) : ('检查失败: ' + info.error);
+            } else if (avail) {
+                statusEl.classList.add('is-avail');
+                statusEl.textContent = isEn ? ('New version v' + latestVer + ' available') : ('发现新版本 v' + latestVer);
+            } else if (info.checked_at) {
+                statusEl.textContent = isEn ? 'Up to date' : '已是最新版本';
+            } else {
+                statusEl.textContent = isEn ? 'Ready to check' : '点击检查最新版本';
+            }
+        }
+
+        if (applyBtn) {
+            applyBtn.hidden = !(avail && !isUpdating);
+            applyBtn.disabled = isUpdating;
+            applyBtn.textContent = canSelf
+                ? (isEn ? 'Update Now' : '立即更新')
+                : (isEn ? 'Download' : '前往下载');
+        }
+        if (checkBtn) {
+            checkBtn.disabled = isUpdating;
+        }
+
+        if (banner && bannerText) {
+            const shouldShow = (isUpdating || (avail && notifyOn && dismissedVer !== latestVer));
+            banner.hidden = !shouldShow;
+            if (shouldShow) {
+                if (isUpdating) {
+                    bannerText.textContent = (info.apply && info.apply.message) || (isEn ? ('Updating to v' + latestVer + '...') : ('正在无缝升级至 v' + latestVer + '...'));
+                } else {
+                    bannerText.textContent = isEn
+                        ? ('Update available: v' + latestVer + ' (current v' + (info.current_version || '') + ')')
+                        : ('发现新版本 v' + latestVer + ' (当前 v' + (info.current_version || '') + ')');
+                }
+                if (bannerApply) {
+                    bannerApply.hidden = isUpdating;
+                    bannerApply.textContent = canSelf
+                        ? (isEn ? 'Update Now' : '立即更新')
+                        : (isEn ? 'Download' : '前往下载');
+                }
+                if (bannerNotes && info.release_url) {
+                    bannerNotes.href = info.release_url;
+                }
+            }
+        }
+    }
+
+    async function fetchUpdateStatus() {
+        try {
+            const resp = await fetch('/api/update/status', { cache: 'no-store' });
+            if (!resp.ok) return null;
+            const info = await resp.json();
+            renderUpdateUI(info);
+            return info;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    async function checkHubUpdate(force) {
+        const isEn = state.lang === 'en';
+        const statusEl = document.getElementById('cfg-update-status');
+        const checkBtn = document.getElementById('btn-check-update');
+        if (statusEl) {
+            statusEl.classList.remove('is-avail', 'is-err');
+            statusEl.textContent = isEn ? 'Checking...' : '正在检查更新...';
+        }
+        if (checkBtn) checkBtn.disabled = true;
+        try {
+            const resp = await fetch('/api/update/check', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ force: Boolean(force) })
+            });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            const info = await resp.json();
+            renderUpdateUI(info);
+            if (info.ok && info.update_available) {
+                showToast(isEn ? ('New version v' + info.latest_version + ' available') : ('发现新版本 v' + info.latest_version), 'success');
+            } else if (info.ok) {
+                showToast(isEn ? 'Already on the latest version' : '当前已是最新版本', 'info');
+            } else if (info.error) {
+                showToast((isEn ? 'Update check failed: ' : '检查更新失败: ') + info.error, 'error');
+            }
+        } catch (err) {
+            if (statusEl) {
+                statusEl.classList.add('is-err');
+                statusEl.textContent = (isEn ? 'Check failed: ' : '检查失败: ') + err.message;
+            }
+            showToast((isEn ? 'Update check failed: ' : '检查更新失败: ') + err.message, 'error');
+        } finally {
+            if (checkBtn) checkBtn.disabled = false;
+        }
+    }
+
+    function waitForHubRestartAndReload(targetVer) {
+        const startTs = Date.now();
+        const timer = setInterval(async () => {
+            if (Date.now() - startTs > 90000) {
+                clearInterval(timer);
+                return;
+            }
+            try {
+                const resp = await fetch('/api/health', { cache: 'no-store' });
+                if (resp.ok) {
+                    const data = await resp.json();
+                    if (data && data.ok && (!targetVer || data.version === targetVer)) {
+                        clearInterval(timer);
+                        window.location.reload();
+                    }
+                }
+            } catch (_) {}
+        }, 1200);
+    }
+
+    function pollUpdateProgress(targetVer) {
+        if (_updatePollTimer) clearInterval(_updatePollTimer);
+        _updatePollTimer = setInterval(async () => {
+            const info = await fetchUpdateStatus();
+            if (!info) {
+                clearInterval(_updatePollTimer);
+                _updatePollTimer = null;
+                waitForHubRestartAndReload(targetVer);
+                return;
+            }
+            const st = (info.apply && info.apply.state) || 'idle';
+            if (st === 'restarting') {
+                clearInterval(_updatePollTimer);
+                _updatePollTimer = null;
+                waitForHubRestartAndReload(targetVer);
+            } else if (st === 'error' || st === 'idle') {
+                clearInterval(_updatePollTimer);
+                _updatePollTimer = null;
+                if (st === 'error' && info.apply && info.apply.error) {
+                    showToast(info.apply.error, 'error', 5000);
+                }
+            }
+        }, 800);
+    }
+
+    async function applyHubUpdate() {
+        const isEn = state.lang === 'en';
+        if (_latestUpdateInfo && _latestUpdateInfo.update_available && !_latestUpdateInfo.can_self_update && _latestUpdateInfo.release_url) {
+            window.open(_latestUpdateInfo.release_url, '_blank', 'noopener,noreferrer');
+            return;
+        }
+        try {
+            const resp = await fetch('/api/update/apply', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({})
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) {
+                throw new Error((data && (data.error || data.message)) || ('HTTP ' + resp.status));
+            }
+            if (data.status) renderUpdateUI(data.status);
+            const targetVer = (_latestUpdateInfo && _latestUpdateInfo.latest_version) || '';
+            showToast(isEn ? 'Downloading and installing update...' : '正在下载并无缝更新，完成后将自动重启...', 'info', 4000);
+            pollUpdateProgress(targetVer);
+        } catch (err) {
+            showToast((isEn ? 'Update failed: ' : '更新失败: ') + err.message, 'error', 5000);
+        }
+    }
+
+    async function dismissUpdateBanner() {
+        const ver = (_latestUpdateInfo && _latestUpdateInfo.latest_version) || '';
+        const banner = document.getElementById('update-banner');
+        if (banner) banner.hidden = true;
+        try {
+            await fetch('/api/update/dismiss', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ version: ver })
+            });
         } catch (_) {}
     }
 
@@ -3524,6 +3754,9 @@
     window.toggleSettingsModal = toggleSettingsModal;
     window.switchSettingsTab = switchSettingsTab;
     window.saveSettings = saveSettings;
+    window.checkHubUpdate = checkHubUpdate;
+    window.applyHubUpdate = applyHubUpdate;
+    window.dismissUpdateBanner = dismissUpdateBanner;
     window.updateFleetSlotVisibility = updateFleetSlotVisibility;
     window.cycleFleetSlot = cycleFleetSlot;
     window.openImportModal = openImportModal;

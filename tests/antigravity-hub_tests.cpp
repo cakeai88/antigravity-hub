@@ -31,7 +31,7 @@
 #include "version.h"
 #else
 #ifndef ANTIGRAVITY_HUB_VERSION
-#define ANTIGRAVITY_HUB_VERSION "5.7.5"
+#define ANTIGRAVITY_HUB_VERSION "5.7.6"
 #endif
 #endif
 

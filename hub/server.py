@@ -38,7 +38,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-def _load_repo_version(default: str = "5.7.5") -> str:
+def _load_repo_version(default: str = "5.7.6") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -50,7 +50,7 @@ def _load_repo_version(default: str = "5.7.5") -> str:
     return default
 
 
-__version__ = "5.7.5"
+__version__ = "5.7.6"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -699,6 +699,9 @@ def get_hub_settings() -> Dict[str, Any]:
         "theme_mode": "system",
         "language": "system",
         "tos_risk_acknowledged": False,
+        "update_notify_enabled": True,
+        "auto_update_enabled": False,
+        "dismissed_update_version": "",
     }
     with _HUB_SETTINGS_LOCK:
         if os.path.isfile(HUB_SETTINGS_PATH):
@@ -718,6 +721,9 @@ def get_hub_settings() -> Dict[str, Any]:
     defaults["background_usage_polling"] = bool(defaults.get("background_usage_polling", False))
     defaults["auto_verify_expired"] = bool(defaults.get("auto_verify_expired", False))
     defaults["tos_risk_acknowledged"] = bool(defaults.get("tos_risk_acknowledged", False))
+    defaults["update_notify_enabled"] = bool(defaults.get("update_notify_enabled", True))
+    defaults["auto_update_enabled"] = bool(defaults.get("auto_update_enabled", False))
+    defaults["dismissed_update_version"] = str(defaults.get("dismissed_update_version") or "").strip()
     defaults["theme_mode"] = _normalize_theme_mode_pref(defaults.get("theme_mode", "system"))
     defaults["language"] = _normalize_language_pref(defaults.get("language", "system"))
     return defaults
@@ -743,6 +749,9 @@ def save_hub_settings(new_cfg: Dict[str, Any]) -> Dict[str, Any]:
         cfg["background_usage_polling"] = bool(cfg.get("background_usage_polling", False))
         cfg["auto_verify_expired"] = bool(cfg.get("auto_verify_expired", False))
         cfg["tos_risk_acknowledged"] = bool(cfg.get("tos_risk_acknowledged", False))
+        cfg["update_notify_enabled"] = bool(cfg.get("update_notify_enabled", True))
+        cfg["auto_update_enabled"] = bool(cfg.get("auto_update_enabled", False))
+        cfg["dismissed_update_version"] = str(cfg.get("dismissed_update_version") or "").strip()
         cfg["fleet_sync_enabled"] = bool(cfg.get("fleet_sync_enabled", False))
         try:
             from core.fleet_sync import normalize_slot
@@ -5545,6 +5554,15 @@ def render_dashboard_html(accept_language: str = "") -> str:
             <span class="offline-text" data-i18n="offline_msg">{offline_txt}</span>
         </div>
 
+        <div id="update-banner" class="update-banner" hidden>
+            <span id="update-banner-text" class="update-banner-text"></span>
+            <div class="update-banner-actions">
+                <button type="button" id="btn-banner-update-now" class="btn-hdr btn-hdr-primary btn-upd-sm" onclick="applyHubUpdate()">立即更新</button>
+                <a id="btn-banner-release-notes" class="btn-hdr btn-upd-sm" href="https://github.com/dunova/antigravity-hub/releases" target="_blank" rel="noopener noreferrer">详情</a>
+                <button type="button" id="btn-banner-update-dismiss" class="btn-hdr btn-upd-sm" onclick="dismissUpdateBanner()">忽略</button>
+            </div>
+        </div>
+
         <div class="control-bar">
             <div class="search-wrap">
                 <svg class="search-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
@@ -5809,6 +5827,29 @@ def render_dashboard_html(accept_language: str = "") -> str:
                                 <option value="en"{sel_lg_en}>English</option>
                                 <option value="zh-CN"{sel_lg_zh}>简体中文</option>
                             </select>
+                        </div>
+                    </div>
+                </div>
+                <div class="cfg-section">
+                    <div class="cfg-section-title" data-cfg-sec="updates">{'Updates' if is_en else '软件更新'}</div>
+                    <div class="cfg-card">
+                        <div class="cfg-row cfg-update-row">
+                            <div class="cfg-update-meta">
+                                <span class="cfg-update-ver">v{__version__}</span>
+                                <span id="cfg-update-status" class="cfg-update-status">{'Ready to check' if is_en else '点击检查最新版本'}</span>
+                            </div>
+                            <div class="cfg-update-btns">
+                                <button type="button" id="btn-check-update" class="btn-hdr btn-upd-sm" onclick="checkHubUpdate(true)">{'Check Now' if is_en else '检查更新'}</button>
+                                <button type="button" id="btn-apply-update" class="btn-hdr btn-hdr-primary btn-upd-sm" onclick="applyHubUpdate()" hidden>{'Update Now' if is_en else '立即更新'}</button>
+                            </div>
+                        </div>
+                        <div class="cfg-row">
+                            <label for="cfg-update-notify">{'Notify when a new version is available' if is_en else '新版本默认升级提示'}</label>
+                            <input type="checkbox" id="cfg-update-notify" checked>
+                        </div>
+                        <div class="cfg-row">
+                            <label for="cfg-auto-update">{'Auto-update seamlessly when available' if is_en else '发现新版本自动无缝升级'}</label>
+                            <input type="checkbox" id="cfg-auto-update">
                         </div>
                     </div>
                 </div>
@@ -6145,6 +6186,23 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(json.dumps(st_obj, ensure_ascii=False).encode("utf-8"))
             return
+        elif parsed.path == "/api/update/status":
+            try:
+                from core.updater import get_update_manager
+                um = get_update_manager(__version__)
+                st_obj = um.get_cached_status()
+                cfg = get_hub_settings()
+                st_obj["update_notify_enabled"] = bool(cfg.get("update_notify_enabled", True))
+                st_obj["auto_update_enabled"] = bool(cfg.get("auto_update_enabled", False))
+                st_obj["dismissed_update_version"] = str(cfg.get("dismissed_update_version") or "")
+            except Exception as e:
+                st_obj = {"ok": False, "current_version": __version__, "error": str(e)}
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self._send_no_cache_headers()
+            self.end_headers()
+            self.wfile.write(json.dumps(st_obj, ensure_ascii=False).encode("utf-8"))
+            return
         elif parsed.path == "/api/settings":
             cfg = get_hub_settings()
             rot_cfg = get_auto_rotation_config()
@@ -6386,6 +6444,56 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
             self.wfile.write(html.encode("utf-8"))
+
+        elif parsed.path == "/api/update/check":
+            try:
+                from core.updater import get_update_manager
+                um = get_update_manager(__version__)
+                st_obj = um.check_for_updates(force=True)
+                cfg = get_hub_settings()
+                st_obj["update_notify_enabled"] = bool(cfg.get("update_notify_enabled", True))
+                st_obj["auto_update_enabled"] = bool(cfg.get("auto_update_enabled", False))
+                st_obj["dismissed_update_version"] = str(cfg.get("dismissed_update_version") or "")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self._send_no_cache_headers()
+                self.end_headers()
+                self.wfile.write(json.dumps(st_obj, ensure_ascii=False).encode("utf-8"))
+                return
+            except Exception as e:
+                self._send_json_error(500, str(e))
+                return
+
+        elif parsed.path == "/api/update/apply":
+            try:
+                from core.updater import get_update_manager
+                um = get_update_manager(__version__)
+                ok, msg, st_obj = um.apply_update_async(force_check=True)
+                resp_obj = {"ok": ok, "message": msg, "status": st_obj}
+                self.send_response(200 if ok else 400)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self._send_no_cache_headers()
+                self.end_headers()
+                self.wfile.write(json.dumps(resp_obj, ensure_ascii=False).encode("utf-8"))
+                return
+            except Exception as e:
+                self._send_json_error(500, str(e))
+                return
+
+        elif parsed.path == "/api/update/dismiss":
+            try:
+                data = json.loads(post_data) if post_data else {}
+                ver = str((data or {}).get("version") or "").strip()
+                updated = save_hub_settings({"dismissed_update_version": ver})
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self._send_no_cache_headers()
+                self.end_headers()
+                self.wfile.write(json.dumps({"ok": True, "dismissed_update_version": updated.get("dismissed_update_version", "")}).encode("utf-8"))
+                return
+            except Exception as e:
+                self._send_json_error(400, str(e))
+                return
 
         elif parsed.path == "/api/settings":
             try:
@@ -7186,12 +7294,25 @@ def start_background_workers():
                 logger.error(f"后台预热调度异常: {e}")
                 time.sleep(30)
 
+    def update_worker():
+        time.sleep(25)
+        while True:
+            try:
+                from core.updater import get_update_manager
+                um = get_update_manager(__version__)
+                um.maybe_auto_check_and_update(get_hub_settings)
+            except Exception as e:
+                logger.debug(f"后台版本检查异常: {e}")
+            time.sleep(1800)
+
     t_ingest = threading.Thread(target=auto_ingest_worker, daemon=True)
     t_quota = threading.Thread(target=quota_worker, daemon=True)
     t_warmup = threading.Thread(target=warmup_worker, daemon=True)
+    t_update = threading.Thread(target=update_worker, daemon=True)
     t_ingest.start()
     t_quota.start()
     t_warmup.start()
+    t_update.start()
 
 
 class ThreadingHTTPServer(_StdlibThreadingHTTPServer):

@@ -707,6 +707,98 @@ html:not([data-theme-pref]) #btn-theme-toggle .icon-theme-auto {
     font-weight: 600;
 }
 
+/* Update Available Banner */
+.update-banner {
+    min-height: 30px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 8px;
+    background: var(--ag-surface-top);
+    color: var(--ag-text-1);
+    border: 1px solid var(--ag-border-strong);
+    border-left: 3px solid var(--ag-good);
+    font-size: 11px;
+}
+
+.update-banner[hidden] {
+    display: none !important;
+}
+
+.update-banner-text {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.update-banner-actions {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+}
+
+.btn-upd-sm {
+    height: 22px;
+    padding: 0 8px;
+    font-size: 11px;
+    line-height: 20px;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.cfg-update-row {
+    gap: 8px;
+}
+
+.cfg-update-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.cfg-update-ver {
+    font-family: var(--ag-font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--ag-text-1);
+    background: var(--ag-pill-bg);
+    border: 1px solid var(--ag-border);
+    padding: 1px 6px;
+    flex-shrink: 0;
+}
+
+.cfg-update-status {
+    font-size: 11px;
+    color: var(--ag-text-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.cfg-update-status.is-avail {
+    color: var(--ag-good);
+    font-weight: 600;
+}
+
+.cfg-update-status.is-err {
+    color: var(--ag-danger);
+}
+
+.cfg-update-btns {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
 /* Filter Bar: 28px exact height */
 .control-bar {
     height: 28px;

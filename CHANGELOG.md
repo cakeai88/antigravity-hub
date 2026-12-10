@@ -4,6 +4,14 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.7.6] - 2026-12-10
+
+### Added
+- **Built-In Update Checker, Default Upgrade Notifications & Seamless Local Self-Update (`core/updater.py`, `hub/server.py`, `hub/dashboard.js`, `hub/dashboard.css`)**:
+  - Added an **Updates** section inside Preferences (`Check Now` / `Update Now` buttons, live version status, `Notify when a new version is available` enabled by default, and opt-in `Auto-update seamlessly when available`).
+  - Added a sleek top `#update-banner` notification strip (shown automatically when a newer GitHub release is detected and notifications are enabled, with `Update Now`, `Notes`, and per-version `Dismiss`).
+  - Added `/api/update/status`, `/api/update/check`, `/api/update/apply`, and `/api/update/dismiss` endpoints backed by a zero-dependency stdlib update manager with strict HTTPS host allowlisting, SemVer gating, SHA-256 verification against `SHA256SUMS.txt`, and atomic macOS `.dmg`/`.app` and Linux `install.sh` seamless local upgrade + auto-restart.
+
 ## [5.7.5] - 2026-12-10
 
 ### Fixed
