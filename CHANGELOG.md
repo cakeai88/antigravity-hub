@@ -4,6 +4,11 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.7.10] - 2026-12-10
+
+### Fixed
+- **PRO Cohort Weekly Reset Calibration for `aicode_scope_missing` Accounts (`hub/server.py`)**: Fixed a bug where PRO accounts missing the `aicode` OAuth scope (causing `retrieveUserQuotaSummary` to omit `gemini-weekly`) fabricated a `6d 23h` weekly reset via `reset_time_5h + 6d 19h`. Hub now derives the median weekly reset anchor from authoritative PRO peers in the same 24-hour reset cohort and calibrates drifted `aicode_scope_missing` PRO accounts automatically on full refresh while marking `weekly_estimated = True`.
+
 ## [5.7.9] - 2026-12-10
 
 ### Fixed

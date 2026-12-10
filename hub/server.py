@@ -38,7 +38,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-def _load_repo_version(default: str = "5.7.9") -> str:
+def _load_repo_version(default: str = "5.7.10") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -50,7 +50,7 @@ def _load_repo_version(default: str = "5.7.9") -> str:
     return default
 
 
-__version__ = "5.7.9"
+__version__ = "5.7.10"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -859,6 +859,68 @@ def _derive_weekly_iso_from_5h(r5_iso: str, now_ep: int) -> str:
             r5_ts + WEEKLY_OFFSET_FROM_5H_SEC, tz=datetime.timezone.utc
         ).strftime("%Y-%m-%dT%H:%M:%SZ")
     return ""
+
+
+def _compute_pro_cohort_weekly_reset_iso(accounts: Dict[str, Any], now_ep: int) -> str:
+    """从同池权威 PRO 账号（具备完整 aicode scope、非估算）的 gemini.reset_time_weekly 提取中位数周重置锚点。
+    当多个 PRO 账号的官方周重置时间聚集在 24 小时内时，返回其中位数 ISO 时间戳，
+    避免缺失 aicode scope 的 PRO 账号用 5H + 6d 19h 凭空推导出失真的 6d 23h。
+    """
+    if not isinstance(accounts, dict):
+        return ""
+    auth_ts_list: List[int] = []
+    for acc in accounts.values():
+        if not isinstance(acc, dict):
+            continue
+        if acc.get("aicode_scope_missing") or acc.get("weekly_estimated"):
+            continue
+        if acc.get("has_5h") is False:
+            continue
+        tier_s = str(acc.get("tier") or "").upper()
+        if tier_s not in ("PRO", "PAID_PRO", "STUDENT_PRO"):
+            continue
+        g_obj = acc.get("gemini") if isinstance(acc.get("gemini"), dict) else {}
+        rw_iso = str(g_obj.get("reset_time_weekly") or g_obj.get("reset_time") or "").strip()
+        rw_ts = _parse_iso_to_epoch(rw_iso)
+        if rw_ts > now_ep and (rw_ts - now_ep) <= (7 * 86400 + 3600):
+            auth_ts_list.append(rw_ts)
+    if len(auth_ts_list) < 2:
+        return ""
+    auth_ts_list.sort()
+    median_ts = auth_ts_list[len(auth_ts_list) // 2]
+    clustered = [t for t in auth_ts_list if abs(t - median_ts) <= 24 * 3600]
+    if len(clustered) < 2:
+        return ""
+    clustered.sort()
+    best_ts = clustered[len(clustered) // 2]
+    return datetime.datetime.fromtimestamp(best_ts, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def calibrate_pro_cohort_weekly_resets(accounts: Dict[str, Any], now_ep: int) -> int:
+    """将池中缺失 aicode scope 且周重置锚点缺失或偏离权威 PRO 队列超过 24h 的 PRO 账号，
+    校准至权威 PRO 队列中位数周重置锚点，避免出现失真的 6d 23h。返回校准数量。"""
+    cohort_iso = _compute_pro_cohort_weekly_reset_iso(accounts, now_ep)
+    cohort_ts = _parse_iso_to_epoch(cohort_iso) if cohort_iso else 0
+    if cohort_ts <= now_ep:
+        return 0
+    calibrated = 0
+    for acc_c in accounts.values():
+        if not isinstance(acc_c, dict) or not acc_c.get("aicode_scope_missing"):
+            continue
+        if acc_c.get("has_5h") is False:
+            continue
+        if str(acc_c.get("tier") or "").upper() not in ("PRO", "PAID_PRO", "STUDENT_PRO"):
+            continue
+        g_c = acc_c.get("gemini") if isinstance(acc_c.get("gemini"), dict) else None
+        if not isinstance(g_c, dict):
+            continue
+        rw_c_ts = _parse_iso_to_epoch(str(g_c.get("reset_time_weekly") or g_c.get("reset_time") or ""))
+        if rw_c_ts <= now_ep or abs(rw_c_ts - cohort_ts) > 24 * 3600:
+            g_c["reset_time_weekly"] = cohort_iso
+            g_c["reset_time"] = cohort_iso
+            acc_c["weekly_estimated"] = True
+            calibrated += 1
+    return calibrated
 
 
 def _resolve_display_bucket_quota(bucket: Dict[str, Any], has_5h: bool, now_ep: int) -> Tuple[Optional[float], float, str, str]:
@@ -2833,6 +2895,7 @@ class HubEngine:
                         target = (latest.get("accounts") or {}).get(em)
                         if isinstance(target, dict):
                             target.update(acc)
+                            calibrate_pro_cohort_weekly_resets(latest.get("accounts") or {}, int(time.time()))
                             self.save_accounts(latest)
                     logger.info(f"🔄 [解封后即时刷新] 账号 {em} 最新配额与套餐元数据已刷新落盘！")
             except Exception as exc:
@@ -3963,6 +4026,7 @@ class HubEngine:
             if mode == "full":
                 with self.lock:
                     latest_data = self.load_accounts()
+                    calibrate_pro_cohort_weekly_resets(latest_data.get("accounts") or {}, int(time.time()))
                     self.sync_from_local_language_server(latest_data)
                     self.save_accounts(latest_data)
 
