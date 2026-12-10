@@ -370,6 +370,7 @@ class AntigravityQuotaRotator:
         self._last_seen_bucket: Dict[Tuple[str, str], Tuple[float, float]] = {}
         self._cliff_zero_streak: Dict[Tuple[str, str], int] = {}
         self._last_active_5h: float = 1.0
+        self._last_no_standby_log: Tuple[Tuple[str, str], float] = (("", ""), 0.0)
 
     def _load_runtime_settings(self) -> Tuple[str, float, str]:
         """读取轮换模式 (gemini | ultra_only | paid_pro | opus_55 | all_pro | free_only | off)、对应桶告急阈值与自动选号策略。
@@ -952,6 +953,29 @@ class AntigravityQuotaRotator:
             logger.info(f"🔒 [人工保护锁生效中] 锁定账号: {locked_email or active_email}，剩余时长: {remaining_sec}s，暂缓切号")
             return False
 
+        # 4. 寻找最佳备用候选（开启多机防撞号时先声明抢号租约并按编号裁决并发冲突）
+        next_email = self.pick_best_standby_account(
+            accounts,
+            active_email,
+            rot_mode=rot_mode,
+            depletion_thresh=depletion_thresh,
+            strategy=rot_strategy,
+            accounts_order=hub_data.get("accounts_order") or list(accounts.keys()),
+        )
+        if not next_email:
+            no_standby_key = (active_email, rot_mode)
+            prev_key, prev_ts = self._last_no_standby_log
+            if prev_key != no_standby_key or (now_ts - prev_ts) >= 300.0:
+                self._last_no_standby_log = (no_standby_key, now_ts)
+                eff_cut_pct = round(max(H5_PREEMPTIVE_CUT_THRESH, depletion_thresh) * 100, 1)
+                logger.warning(
+                    f"🚨 [{bucket_label} 防 429 预切预警] 账号: {active_email} ({rot_mode}/{rot_strategy}) · "
+                    f"5h={round(check_5h * 100, 2)}%, 周={round(check_wk * 100, 2)}%, 5H底线={eff_cut_pct}%"
+                )
+                logger.error("❌ 全池备用账号均已耗尽或处于不可用状态，无法自动切号！(同类提示 5 分钟内折叠)")
+            return False
+
+        self._last_no_standby_log = (("", ""), 0.0)
         if tier_mismatch_ultra_only and not is_depleted and not active_acc.get("validation_blocked"):
             logger.info(
                 f"🏆 [仅限 Ultra 池保护] 当前活跃账号 {active_email} 非 Google AI Ultra，自动切换至 Ultra 账号池"
@@ -970,19 +994,6 @@ class AntigravityQuotaRotator:
                 f"🚨 [{bucket_label} 防 429 预切预警] 账号: {active_email} ({rot_mode}/{rot_strategy}) · "
                 f"5h={round(check_5h * 100, 2)}%, 周={round(check_wk * 100, 2)}%, 5H底线={eff_cut_pct}%，启动零 429 瀑布轮换！"
             )
-
-        # 4. 寻找最佳备用候选（开启多机防撞号时先声明抢号租约并按编号裁决并发冲突）
-        next_email = self.pick_best_standby_account(
-            accounts,
-            active_email,
-            rot_mode=rot_mode,
-            depletion_thresh=depletion_thresh,
-            strategy=rot_strategy,
-            accounts_order=hub_data.get("accounts_order") or list(accounts.keys()),
-        )
-        if not next_email:
-            logger.error("❌ 全池备用账号均已耗尽或处于不可用状态，无法自动切号！")
-            return False
 
         fleet_guard = None
         try:

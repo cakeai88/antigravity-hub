@@ -38,7 +38,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-def _load_repo_version(default: str = "5.7.4") -> str:
+def _load_repo_version(default: str = "5.7.5") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -50,7 +50,7 @@ def _load_repo_version(default: str = "5.7.4") -> str:
     return default
 
 
-__version__ = "5.7.4"
+__version__ = "5.7.5"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -5931,12 +5931,14 @@ def _prune_expired_oauth_states(now_ts: Optional[float] = None) -> None:
 
 
 class HubHTTPRequestHandler(BaseHTTPRequestHandler):
+    timeout = 30.0
+
     def handle_one_request(self):
         try:
             super().handle_one_request()
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, socket.timeout):
             self.close_connection = True
-            logger.debug(f"客户端连接提前断开: {self.client_address[0]}")
+            logger.debug(f"客户端连接提前断开或超时: {self.client_address[0]}")
 
     def log_message(self, format, *args):
         try:
@@ -7193,6 +7195,8 @@ def start_background_workers():
 
 
 class ThreadingHTTPServer(_StdlibThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
     request_queue_size = 64
 
 

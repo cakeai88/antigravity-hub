@@ -32,7 +32,23 @@ logging.basicConfig(
 logger = logging.getLogger("AntigravityHub")
 
 
+def _raise_nofile_limit(target: int = 8192) -> None:
+    """Raise POSIX RLIMIT_NOFILE soft limit so macOS LaunchAgent's 256-FD default never exhausts sockets."""
+    try:
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft >= target:
+            return
+        new_soft = target if hard == resource.RLIM_INFINITY else min(target, hard)
+        if new_soft > soft:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (new_soft, hard))
+            logger.info(f"📈 已提升进程文件描述符软上限 (RLIMIT_NOFILE): {soft} -> {new_soft}")
+    except Exception as _rl_err:
+        logger.debug(f"提升 RLIMIT_NOFILE 跳过: {_rl_err}")
+
+
 def main():
+    _raise_nofile_limit(8192)
     parser = argparse.ArgumentParser(description="Antigravity Hub 一键启动器")
     parser.add_argument("--port", type=int, default=18088, help="Web 看板监听端口 (默认: 18088)")
     parser.add_argument("--data-dir", type=str, default=BASE_DATA_DIR, help="数据存储目录 (默认: ~/.antigravity_hub)")

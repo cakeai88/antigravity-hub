@@ -255,7 +255,7 @@ class FleetSyncGuard:
         self.port: int = int(port if port is not None else cfg_port)
         self.enable_udp_broadcast: bool = bool(enable_udp_broadcast)
 
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._enabled: bool = False
         self._active_email: str = ""
         self._claiming_email: str = ""
@@ -860,17 +860,24 @@ class FleetSyncGuard:
         if pool_emails_fn is not None:
             self._pool_emails_fn = pool_emails_fn
 
+        already_started = False
         with self._lock:
             self._enabled = True
             if self._started:
-                self.persist_fleet_state()
-                return True
-            self._started = True
-            self._stop_event.clear()
+                already_started = True
+            else:
+                self._started = True
+                self._stop_event.clear()
+
+        if already_started:
+            self.persist_fleet_state()
+            return True
 
         guard = self
 
         class _FleetHandler(BaseHTTPRequestHandler):
+            timeout = 10.0
+
             def log_message(self, format: str, *args: Any) -> None:
                 return
 

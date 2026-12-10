@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         case notRunning
         case healthy(version: String?, accountCount: Int?)
         case legacyVersion(accountCount: Int?)
+        case unresponsiveHub(pid: Int32)
         case foreignPortOccupant
     }
 
@@ -498,6 +499,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             "WorkingDirectory": backendDir,
             "EnvironmentVariables": buildBackendEnvironment(home: home),
             "LimitLoadToSessionType": ["Aqua"],
+            "SoftResourceLimits": ["NumberOfFiles": 8192],
             "RunAtLoad": true,
             "KeepAlive": true,
             "ThrottleInterval": 3,
@@ -734,6 +736,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             DispatchQueue.main.async {
                 if action == "openLogs" {
                     self.openDaemonLogs()
+                } else if action == "restartHub" {
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        if let pid = self.detectPort18088HubPid() {
+                            self.terminateVerifiedHubPid(pid)
+                        }
+                        self.startBackendAndLoad()
+                    }
                 } else if action == "retry" {
                     self.startBackendAndLoad()
                 }
@@ -963,6 +972,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         return (statusCode, bodyData)
     }
 
+    private func runCommandCapture(_ executablePath: String, _ arguments: [String]) -> String {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executablePath)
+        proc.arguments = arguments
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            return String(data: data, encoding: .utf8) ?? ""
+        } catch {
+            return ""
+        }
+    }
+
+    private func isVerifiedHubDaemonPid(_ pid: Int32) -> Bool {
+        guard pid > 1 else { return false }
+        let cmdline = runCommandCapture("/bin/ps", ["-o", "args=", "-p", "\(pid)"])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cmdline.contains("start_hub.py") && cmdline.contains("18088")
+    }
+
+    private func detectPort18088HubPid() -> Int32? {
+        let out = runCommandCapture("/usr/sbin/lsof", ["-nP", "-t", "-iTCP:18088", "-sTCP:LISTEN"])
+        for line in out.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let pid = Int32(trimmed), isVerifiedHubDaemonPid(pid) {
+                return pid
+            }
+        }
+        return nil
+    }
+
+    private func terminateVerifiedHubPid(_ pid: Int32) {
+        guard isVerifiedHubDaemonPid(pid) else { return }
+        _ = kill(pid, SIGTERM)
+        for _ in 0..<20 {
+            if kill(pid, 0) != 0 {
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        if isVerifiedHubDaemonPid(pid) {
+            _ = kill(pid, SIGKILL)
+            for _ in 0..<10 {
+                if kill(pid, 0) != 0 {
+                    return
+                }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+        }
+    }
+
     private func probeRunningHub() -> HubProbeResult {
         if !isPortListening() {
             return .notRunning
@@ -984,6 +1048,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 return .legacyVersion(accountCount: accs.count)
             }
         }
+        if let hubPid = detectPort18088HubPid() {
+            return .unresponsiveHub(pid: hubPid)
+        }
         return .foreignPortOccupant
     }
 
@@ -998,7 +1065,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             .replacingOccurrences(of: "'", with: "&#39;")
     }
 
-    private func renderDiagnosticPage(title: String, summary: String, detail: String) {
+    private func renderDiagnosticPage(title: String, summary: String, detail: String, showRestartHub: Bool = false) {
         let isDark: Bool
         if forcedTheme == "dark" {
             isDark = true
@@ -1098,7 +1165,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             <p>\(escapeHTML(summary))</p>
             <pre>\(escapeHTML(detail))</pre>
             <div class="actions">
-              <button class="primary" onclick="window.webkit.messageHandlers.hubDiagAction.postMessage('retry')">Retry</button>
+              \(showRestartHub ? "<button class=\"primary\" onclick=\"window.webkit.messageHandlers.hubDiagAction.postMessage('restartHub')\">Restart Hub Daemon</button>" : "")
+              <button class="\(showRestartHub ? "" : "primary")" onclick="window.webkit.messageHandlers.hubDiagAction.postMessage('retry')">Retry</button>
               <button onclick="window.webkit.messageHandlers.hubDiagAction.postMessage('openLogs')">Open Logs</button>
             </div>
           </div>
@@ -1158,6 +1226,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
             let initialProbe = self.probeRunningHub()
             switch initialProbe {
+            case .unresponsiveHub(let hungPid):
+                if hasManagedAgent,
+                   self.isBundleInAllowedApplicationsPath(home: home),
+                   let bDir = backendDir,
+                   let py = pythonBin {
+                    self.terminateVerifiedHubPid(hungPid)
+                    _ = self.installAndStartLaunchAgent(home: home, pythonBin: py, backendDir: bDir)
+                } else {
+                    self.renderDiagnosticPage(
+                        title: "Antigravity Hub Daemon Unresponsive",
+                        summary: "An existing Antigravity Hub daemon (PID \(hungPid)) is listening on 127.0.0.1:18088 but did not respond to health checks.",
+                        detail: "Process ID: \(hungPid)\nEndpoint: http://127.0.0.1:18088/api/health\n\nClick 'Restart Hub Daemon' to cleanly restart it, or inspect logs for details.",
+                        showRestartHub: true
+                    )
+                    return
+                }
+
             case .foreignPortOccupant:
                 self.renderDiagnosticPage(
                     title: "Port 18088 Is Already In Use",

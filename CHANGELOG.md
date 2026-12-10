@@ -4,6 +4,14 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.7.5] - 2026-12-10
+
+### Fixed
+- **Eliminated `FleetSyncGuard` Self-Deadlock on Settings Save (`core/fleet_sync.py`)**: Fixed a critical deadlock where saving Settings while Multi-Device Sync (`fleet_sync_enabled`) was active re-entered `start_background_beacon()` and called `persist_fleet_state()` while holding a non-reentrant `threading.Lock`, which recursively re-acquired `self._lock` via `_get_fp_to_email_map()`. This deadlock froze auto-rotation, LAN peer sync on port `18089`, and dashboard HTTP handlers on port `18088`, eventually exhausting the macOS 256-FD limit (`Errno 24: Too many open files`). Moved `persist_fleet_state()` outside the lock, upgraded `self._lock` to `threading.RLock`, and added a `10.0s` client socket timeout on `_FleetHandler`.
+- **HTTP Server Thread/Socket & File Descriptor Resilience (`hub/server.py`, `start_hub.py`)**: Added `allow_reuse_address = True` and `daemon_threads = True` to `ThreadingHTTPServer`, set a `30.0s` socket timeout on `HubHTTPRequestHandler` with clean `TimeoutError`/`socket.timeout` handling, and raised the POSIX `RLIMIT_NOFILE` soft limit to `8192` at daemon startup so macOS LaunchAgent's default 256-FD cap cannot starve the server.
+- **macOS Port 18088 Unresponsive Hub Detection & 1-Click Recovery (`deploy/macos/AntigravityHub.swift`)**: Added `SoftResourceLimits` (`NumberOfFiles: 8192`) to the generated LaunchAgent plist, distinguished an unresponsive Antigravity Hub daemon (`start_hub.py --port 18088`) from truly foreign port occupants via PID command-line verification, enabled automatic LaunchAgent recovery for managed installs, and added a safe `Restart Hub Daemon` action on the diagnostics page for unmanaged instances.
+- **Exhausted-Pool Log Spam Folding (`core/rotator.py`)**: Rate-limited repeated identical `(active_email, rot_mode)` exhausted-pool warning/error messages to once every 5 minutes instead of every 10 seconds, keeping `antigravity-hub.log` clean without delaying immediate rotation when a standby account recovers.
+
 ## [5.7.4] - 2026-12-09
 
 ### Fixed
