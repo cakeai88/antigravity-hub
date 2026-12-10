@@ -4,6 +4,11 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.8.4] - 2026-12-10
+
+### Improved
+- **Burn-Velocity (TTE) Dynamic Local Loopback Polling (`core/rotator.py`)**: Replaced fixed tier intervals with EMA burn-velocity estimation (`TTE = (5H - 0.9%) / v`, polling at `TTE / 3`): relaxes up to `20s` when idle or burning slowly, tightens smoothly when burning fast, caps `< 5%` low-quota polling at `2.5s` to `5.0s` (with a strict `2.5s` floor, never 1-second hammering), and maintains zero external Google HTTP polling.
+
 ## [5.8.3] - 2026-12-10
 
 ### Improved

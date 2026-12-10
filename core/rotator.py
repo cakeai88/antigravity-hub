@@ -37,10 +37,12 @@ MIN_USABLE_WEEKLY = 0.01        # 备用选号池最低可见周额度 (UI < 1% 
 LOW_WEEKLY_SWEEP_MAX = 0.025    # 1% 至 2% 周残余清零优先阈值 (< 2.5% 即 UI 显示 <= 2%)
 SWEEP_MIN_5H = 0.15             # 扫尾清零所需最低 5H (>= 15%)，确保切换过去即可一次烧至 0%
 HEALTHY_5H_MIN = 0.015          # >= 1.5% 避免残丝 5H 抢占健康候选
-MID_5H_FAST_POLL_THRESH = 0.15  # 活跃账号 5H < 15% 时进入 3.0s 本地回环变速巡检 (0 外部 HTTP)
-MID_5H_FAST_POLL_SEC = 3.0      # 中低残量区本地回环巡检间隔 (秒)
-LOW_5H_FAST_POLL_THRESH = 0.05  # 活跃账号 5H < 5% 时进入 1.5s 本地回环高敏巡检 (0 外部 HTTP)，精准在 0.9% 预切避开 429
-LOW_5H_FAST_POLL_SEC = 1.5      # 危险区本地回环巡检间隔 (秒)
+MID_5H_FAST_POLL_THRESH = 0.15  # 活跃账号 5H < 15% 时温和收紧上限至 10s (0 外部 HTTP)
+LOW_5H_FAST_POLL_THRESH = 0.05  # 活跃账号 5H < 5% 时进入低残量区 (2.5s 至 5.0s 本地回环，绝不每秒狂刷)
+POLL_IDLE_MAX_SEC = 20.0        # 高余量/慢速消耗/空闲时本地回环上限 (秒)
+POLL_MID_MAX_SEC = 10.0         # 中低残量区 (5% 至 15%) 本地回环上限 (秒)
+POLL_LOW_MAX_SEC = 5.0          # 低残量区 (< 5%) 空闲/慢速上限 (秒)
+POLL_MIN_SEC = 2.5              # 全局本地回环最短间隔地板 (秒，杜绝 1s 高频狂刷)
 TRANSIENT_429_HEALTHY_5H_FLOOR = 0.05  # 429 核验安全底线：本地 LS 实证 5H >= 5% 且周额 >= 1% 时判定为瞬时并发/容量 429，拒绝误切
 MAX_COOLDOWN_SEC = 7 * 86400 + 300  # 冷却上限（7 天 + 5 分钟），防止异常大值永久拉黑账号
 
@@ -372,6 +374,9 @@ class AntigravityQuotaRotator:
         self._last_seen_bucket: Dict[Tuple[str, str], Tuple[float, float]] = {}
         self._cliff_zero_streak: Dict[Tuple[str, str], int] = {}
         self._last_active_5h: float = 1.0
+        self._last_active_email: str = ""
+        self._last_active_5h_ts: float = 0.0
+        self._burn_rate_5h_per_sec: float = 0.0
         self._last_no_standby_log: Tuple[Tuple[str, str], float] = (("", ""), 0.0)
 
     def _load_runtime_settings(self) -> Tuple[str, float, str]:
@@ -915,7 +920,7 @@ class AntigravityQuotaRotator:
                 check_5h = 1.0
         if check_wk <= EXHAUSTED_EPS:
             check_5h = 0.0
-        self._last_active_5h = check_5h
+        self._update_5h_burn_velocity(active_email, check_5h, now_ts)
 
         # 2. 防 429 分层门禁：
         #    - 5H 触及 <= 0.5% (H5_PREEMPTIVE_CUT_THRESH，Hub 界面显示 0%) 即预切，零 429 避开高峰期中转风控；
@@ -1088,20 +1093,59 @@ class AntigravityQuotaRotator:
             logger.error(f"❌ 切换账号失败: {msg}")
             return False
 
+    def _update_5h_burn_velocity(self, active_email: str, cur_5h: float, now_ts: float) -> None:
+        """按连续本地 language_server 采样更新 5H 消耗速率 (EMA，空闲自动衰减归零)。"""
+        prev_em = self._last_active_email
+        prev_5h = self._last_active_5h
+        prev_ts = self._last_active_5h_ts
+        if active_email != prev_em or prev_ts <= 0.0 or cur_5h > prev_5h + 0.01:
+            # 切号、首次采样或 5H 重置回满：清空历史速率
+            self._burn_rate_5h_per_sec = 0.0
+        else:
+            dt = now_ts - prev_ts
+            if dt >= 0.5:
+                dq = prev_5h - cur_5h
+                if dq > 1e-6:
+                    inst_rate = dq / dt
+                    if self._burn_rate_5h_per_sec <= 0.0:
+                        self._burn_rate_5h_per_sec = inst_rate
+                    else:
+                        self._burn_rate_5h_per_sec = 0.6 * inst_rate + 0.4 * self._burn_rate_5h_per_sec
+                else:
+                    # 无消耗时逐轮指数衰减，空闲迅速回落到慢速轮询
+                    self._burn_rate_5h_per_sec *= 0.5
+                    if self._burn_rate_5h_per_sec < 1e-6:
+                        self._burn_rate_5h_per_sec = 0.0
+        self._last_active_email = active_email
+        self._last_active_5h = cur_5h
+        self._last_active_5h_ts = now_ts
+
     def _compute_next_poll_sleep(self) -> float:
-        """零外网轮询三档本地回环自适应变速间隔：
-        - 断崖复核等待中或 5H < 5% -> 1.5s
-        - 5% <= 5H < 15% -> 3.0s
-        - 5H >= 15% -> check_interval (默认 10s)
+        """零外网轮询·用量速率自适应 (TTE) 本地回环间隔：
+        - 用的快 -> 依据预计触底时间 TTE = (5H - 0.9%) / v 取 TTE / 3 自动提速；
+        - 用的慢/空闲 -> 自动放缓至 10s 至 20s；
+        - 5H < 5% 低残量区收紧至 2.5s 至 5.0s，全局地板 2.5s 绝不每秒狂刷。
         """
         if getattr(self, "_cliff_zero_streak", None):
-            return min(float(self.check_interval), LOW_5H_FAST_POLL_SEC)
+            return POLL_MIN_SEC
         cur_5h = float(getattr(self, "_last_active_5h", 1.0))
+        rate = float(getattr(self, "_burn_rate_5h_per_sec", 0.0))
+
         if cur_5h < LOW_5H_FAST_POLL_THRESH:
-            return min(float(self.check_interval), LOW_5H_FAST_POLL_SEC)
-        if cur_5h < MID_5H_FAST_POLL_THRESH:
-            return min(float(self.check_interval), MID_5H_FAST_POLL_SEC)
-        return float(self.check_interval)
+            ceil_sec = POLL_LOW_MAX_SEC
+        elif cur_5h < MID_5H_FAST_POLL_THRESH:
+            ceil_sec = POLL_MID_MAX_SEC
+        else:
+            ceil_sec = max(float(self.check_interval), POLL_IDLE_MAX_SEC)
+
+        if rate > 1e-6:
+            margin = max(0.0, cur_5h - H5_PREEMPTIVE_CUT_THRESH)
+            tte_sec = margin / rate
+            # 预留约 3 次采样机会捕捉 0.9% 切点
+            target_sec = tte_sec / 3.0
+            return round(max(POLL_MIN_SEC, min(ceil_sec, target_sec)), 2)
+
+        return round(max(POLL_MIN_SEC, ceil_sec), 2)
 
     def run_daemon(self):
         """常驻守护进程循环"""
