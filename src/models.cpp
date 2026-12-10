@@ -1606,7 +1606,7 @@ bool AccountFilterProxyModel::lessThan(const QModelIndex &sourceLeft, const QMod
             const double eff5h = (has5h && h5 >= 0.0) ? std::min(h5, w) : w;
             const double primary = is5h ? eff5h : w;
             const double secondary = is5h ? w : (has5h && h5 >= 0.0 ? h5 : w);
-            return std::make_tuple(-band, -tierRank, primary, secondary);
+            return std::make_tuple(-tierRank, -band, primary, secondary);
         };
         const auto sa = quotaScore(sourceLeft);
         const auto sb = quotaScore(sourceRight);

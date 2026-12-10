@@ -7,7 +7,7 @@
   </p>
   <p>
     <a href="https://github.com/dunova/antigravity-hub/actions/workflows/ci.yml"><img src="https://github.com/dunova/antigravity-hub/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-    <a href="https://github.com/dunova/antigravity-hub/releases/latest"><img src="https://img.shields.io/github/v/release/dunova/antigravity-hub?style=flat-square&color=1B4D3E" alt="Latest Release v5.8.0" /></a>
+    <a href="https://github.com/dunova/antigravity-hub/releases/latest"><img src="https://img.shields.io/github/v/release/dunova/antigravity-hub?style=flat-square&color=1B4D3E" alt="Latest Release v5.8.1" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4A5550?style=flat-square" alt="MIT License" /></a>
   </p>
   <p>
@@ -45,8 +45,8 @@
 
 Download from [GitHub Releases](https://github.com/dunova/antigravity-hub/releases/latest), drag **Antigravity Hub.app** to **Applications**, and launch (self-contained, no Homebrew or Python setup required):
 
-- **Apple Silicon**: [`Antigravity-Hub-v5.8.0-macos-arm64.dmg`](https://github.com/dunova/antigravity-hub/releases/download/v5.8.0/Antigravity-Hub-v5.8.0-macos-arm64.dmg)
-- **Intel**: [`Antigravity-Hub-v5.8.0-macos-x86_64.dmg`](https://github.com/dunova/antigravity-hub/releases/download/v5.8.0/Antigravity-Hub-v5.8.0-macos-x86_64.dmg)
+- **Apple Silicon**: [`Antigravity-Hub-v5.8.1-macos-arm64.dmg`](https://github.com/dunova/antigravity-hub/releases/download/v5.8.1/Antigravity-Hub-v5.8.1-macos-arm64.dmg)
+- **Intel**: [`Antigravity-Hub-v5.8.1-macos-x86_64.dmg`](https://github.com/dunova/antigravity-hub/releases/download/v5.8.1/Antigravity-Hub-v5.8.1-macos-x86_64.dmg)
 
 <details>
 <summary>First launch on macOS Sequoia / Gatekeeper note</summary>
@@ -66,10 +66,10 @@ See the [macOS Guide](docs/macos-guide.md) for login daemon setup and Homebrew C
 Run the tag-pinned installer (verifies `SHA256SUMS.txt` and sets up desktop entry, icons, and optional `systemd --user` service):
 
 ```bash
-curl -fsSL https://github.com/dunova/antigravity-hub/releases/download/v5.8.0/install.sh | bash
+curl -fsSL https://github.com/dunova/antigravity-hub/releases/download/v5.8.1/install.sh | bash
 ```
 
-Or download the portable AppImage directly: [`Antigravity-Hub-v5.8.0-linux-x86_64.AppImage`](https://github.com/dunova/antigravity-hub/releases/download/v5.8.0/Antigravity-Hub-v5.8.0-linux-x86_64.AppImage).
+Or download the portable AppImage directly: [`Antigravity-Hub-v5.8.1-linux-x86_64.AppImage`](https://github.com/dunova/antigravity-hub/releases/download/v5.8.1/Antigravity-Hub-v5.8.1-linux-x86_64.AppImage).
 
 <details>
 <summary>Arch Linux package &amp; building from source</summary>

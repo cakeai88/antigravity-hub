@@ -1138,10 +1138,10 @@
         if (mode.startsWith('gemini_') || mode.startsWith('claude_')) {
             const ka = computeQuotaSortTuple(a, mode);
             const kb = computeQuotaSortTuple(b, mode);
-            // Layer 1: Usable always before cooling/exhausted/blocked
-            if (ka.band !== kb.band) return ka.band - kb.band;
-            // Layer 2: Strict Tier-First (Option B: ULTRA > PRO > FREE)
+            // Layer 1: Strict Tier-First (Option B: ALL ULTRA > ALL PRO > ALL FREE, never interleave FREE between PRO)
             if (ka.tierRank !== kb.tierRank) return ka.tierRank - kb.tierRank;
+            // Layer 2: Availability Band within tier (Usable > 5H Cooling > Weekly Exhausted > Blocked/Disabled)
+            if (ka.band !== kb.band) return ka.band - kb.band;
             // Layer 3: Effective quota (asc or desc)
             const isAsc = mode.endsWith('_asc');
             if (Math.abs(ka.primary - kb.primary) > 1e-6) {
@@ -3067,16 +3067,20 @@
         state.tosRiskAcknowledged = hasRisky && ackChecked;
 
         state.defaultSort = defaultSort;
+        state.currentSortMode = defaultSort;
         lsSet('hub_default_sort', defaultSort);
+        updateSortHeaders();
         state.refreshSec = Number.isFinite(refreshVal) && refreshVal >= 0 ? refreshVal : 5;
         lsSet('hub_refresh_sec', String(state.refreshSec));
         setupAutoRefreshTimer();
         state.isMasked = maskChecked;
         lsSet('hub_account_mask', maskChecked ? '1' : '0');
+        applyMask();
         state.hideExhausted = hideEx;
         lsSet('hub_hide_exhausted', hideEx ? '1' : '0');
         applyTheme(themeVal);
         applyLanguage(langPref, true);
+        filterTable();
 
         try {
             const resp = await fetch('/api/settings', {

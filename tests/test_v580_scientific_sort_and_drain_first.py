@@ -98,9 +98,18 @@ class TestOptionBSortContracts(unittest.TestCase):
         self.assertIn("function computeQuotaSortTuple", js_src)
         self.assertIn("function compareRowsForSort", js_src)
         self.assertIn("'drain-first'", js_src)
-        self.assertIn("std::make_tuple(-band, -tierRank, primary, secondary)", cpp_src)
+        self.assertIn("std::make_tuple(-tierRank, -band, primary, secondary)", cpp_src)
         self.assertIn('value="drain-first"', srv_src)
         self.assertIn('value: "drain-first"', qml_src)
+        # Ensure tierRank precedes band in JS compareRowsForSort so FREE never interleaves between PROs
+        idx_tier = js_src.find("if (ka.tierRank !== kb.tierRank)")
+        idx_band = js_src.find("if (ka.band !== kb.band)")
+        self.assertGreater(idx_tier, -1)
+        self.assertLess(idx_tier, idx_band)
+        # Ensure saveSettings immediately re-filters table when toggling hide_exhausted
+        save_fn = js_src[js_src.find("async function saveSettings()"):js_src.find("function openImportModal()")]
+        self.assertIn("filterTable();", save_fn)
+        self.assertIn("applyMask();", save_fn)
 
 
 if __name__ == "__main__":

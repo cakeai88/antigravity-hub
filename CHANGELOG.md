@@ -4,6 +4,12 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.8.1] - 2026-12-10
+
+### Fixed
+- **Strict Tier Grouping (`ULTRA > PRO > FREE`) Without Interleaving (`hub/dashboard.js`, `src/models.cpp`)**: Promoted `tierRank` ahead of `availabilityBand` in the 4-layer quota comparator so 5H-cooling or weekly-exhausted PRO accounts are never pushed below FREE accounts; all `20x ULTRA` accounts stay grouped at the top, followed by all `PRO` accounts, followed by all `FREE` accounts (with `Usable > 5H Cooling > Exhausted > Blocked` inside each tier).
+- **Immediate Table Re-Filter When Toggling `Hide Exhausted Accounts` (`hub/dashboard.js`)**: `saveSettings()` now immediately invokes `filterTable()`, `applyMask()`, and `updateSortHeaders()` so unchecking `Hide Exhausted Accounts` (or changing default sort / privacy mask) restores hidden rows instantaneously without requiring a manual refresh.
+
 ## [5.8.0] - 2026-12-10
 
 ### Added
