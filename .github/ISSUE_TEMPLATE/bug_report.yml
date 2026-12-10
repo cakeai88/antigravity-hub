@@ -26,8 +26,8 @@ body:
     id: version
     attributes:
       label: Version
-      description: App or daemon version shown in the header badge (e.g. v5.7.8)
-      placeholder: "v5.7.8"
+      description: App or daemon version shown in the header badge (e.g. v5.7.9)
+      placeholder: "v5.7.9"
     validations:
       required: true
 

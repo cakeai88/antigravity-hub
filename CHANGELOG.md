@@ -4,6 +4,12 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.7.9] - 2026-12-10
+
+### Fixed
+- **Immediate Post-Unblock Quota & Metadata Refresh (`hub/server.py`, `hub/dashboard.js`)**: After an account passes Google verification and unlocks (via either manual probe or background watcher), Hub now immediately triggers a full single-account quota + metadata refresh (`probe_meta=True`, bypassing validation cooldown) and refreshes the table row so live quotas and tier badges appear immediately.
+- **Persistent Manual Account Ordering Across Restarts (`hub/server.py`, `hub/dashboard.js`)**: Drag-reordering or pinning accounts now persists `default_sort = "default"` in both `hub_settings.json` and `localStorage`, and `render_table_rows()` strictly honors `accounts_order`, preventing restarts from re-sorting the list back to `gemini_5h_desc`.
+
 ## [5.7.8] - 2026-12-10
 
 ### Changed

@@ -2195,6 +2195,7 @@
                         needTableReload = true;
                         const label = em.split('@')[0];
                         showToast(`🎉 ${label} ${t('unblockRecoveredToast')}`, 'success', 4800);
+                        setTimeout(() => { reloadTableNow(); }, 2200);
                     } else if (st.status === 'timeout') {
                         state.watchedUnblockEmails.delete(em);
                         showToast(`${em.split('@')[0]}: ${t('unblockTimeoutToast')}`, 'error', 4800);
@@ -2238,6 +2239,7 @@
             if (st === 'unblocked') {
                 state.watchedUnblockEmails.delete(email);
                 showToast(`🎉 ${email.split('@')[0]}: ${t('unblockAlreadyOk')}`, 'success', 4200);
+                setTimeout(() => { reloadTableNow(); }, 2200);
             } else if (st === 'tos_banned' || st === 'region_restricted') {
                 const reason = decodeURIComponent(resp.headers.get('X-Unblock-Reason') || st);
                 showToast(`${email.split('@')[0]}: ${reason}`, 'error', 5200);
@@ -2495,6 +2497,10 @@
             if (numEl) numEl.textContent = String(idx + 1);
         });
         const body = rows.map(r => 'order[]=' + encodeURIComponent(r.getAttribute('data-email') || '')).join('&');
+        state.defaultSort = 'default';
+        state.currentSortMode = 'default';
+        lsSet('hub_default_sort', 'default');
+        updateSortHeaders();
         try {
             const resp = await fetch('/api/reorder', {
                 method: 'POST',

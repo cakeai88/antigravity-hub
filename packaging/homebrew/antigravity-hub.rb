@@ -1,7 +1,7 @@
 cask "antigravity-hub" do
   arch arm: "arm64", intel: "x86_64"
 
-  version "5.7.8"
+  version "5.7.9"
   sha256 arm:   :no_check,
          intel: :no_check
 

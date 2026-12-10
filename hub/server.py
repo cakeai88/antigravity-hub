@@ -38,7 +38,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-def _load_repo_version(default: str = "5.7.8") -> str:
+def _load_repo_version(default: str = "5.7.9") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -50,7 +50,7 @@ def _load_repo_version(default: str = "5.7.8") -> str:
     return default
 
 
-__version__ = "5.7.8"
+__version__ = "5.7.9"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -2809,6 +2809,37 @@ class HubEngine:
                 c_obj["reset_time"] = rst["3p-weekly"]
         acc["last_refreshed_ts"] = now_ts
 
+    def _trigger_post_unblock_quota_refresh(self, email: str) -> None:
+        """解封复权后立刻在后台触发一次完整单号额度与元数据刷新，确保界面额度/套餐立即最新。"""
+        em = str(email or "").strip()
+        if not em:
+            return
+
+        def _worker() -> None:
+            try:
+                data = self.load_accounts()
+                acc = (data.get("accounts") or {}).get(em)
+                if not isinstance(acc, dict):
+                    return
+                ok = self.refresh_single_account_quota(
+                    em,
+                    acc,
+                    probe_meta=True,
+                    ignore_validation_cooldown=True,
+                )
+                if ok:
+                    with self.lock:
+                        latest = self.load_accounts()
+                        target = (latest.get("accounts") or {}).get(em)
+                        if isinstance(target, dict):
+                            target.update(acc)
+                            self.save_accounts(latest)
+                    logger.info(f"🔄 [解封后即时刷新] 账号 {em} 最新配额与套餐元数据已刷新落盘！")
+            except Exception as exc:
+                logger.debug(f"解封后即时额度刷新跳过 ({em}): {exc}")
+
+        threading.Thread(target=_worker, daemon=True, name=f"PostUnblockRefresh-{em[:16]}").start()
+
     def _set_unblock_state(self, email: str, **fields: Any) -> Dict[str, Any]:
         with self.lock:
             store = getattr(self, "_unblock_states", None)
@@ -2947,6 +2978,7 @@ class HubEngine:
                     self._hydrate_recovered_quotas(target, quotas, resets)
                     self.save_accounts(latest_data)
             self._sync_antigravity_tools_cache(acc_id, validation_blocked=False)
+            self._trigger_post_unblock_quota_refresh(email)
             self._set_unblock_state(
                 email,
                 status="unblocked",
@@ -3189,6 +3221,8 @@ class HubEngine:
                             self._hydrate_recovered_quotas(target, q_res, r_res)
                             self.save_accounts(latest_data)
                     self._sync_antigravity_tools_cache(acc_id, validation_blocked=False)
+                    if not fixed_mode:
+                        self._trigger_post_unblock_quota_refresh(email)
                     self._set_unblock_state(
                         email,
                         status="unblocked",
@@ -5189,7 +5223,20 @@ def render_table_rows(include_oob: bool = False, lang: Optional[str] = None) -> 
     except Exception:
         pass
 
-    for idx, (email, acc) in enumerate(accounts.items(), start=1):
+    ordered_items: List[Tuple[str, Dict[str, Any]]] = []
+    seen_emails: Set[str] = set()
+    saved_order = data.get("accounts_order")
+    if isinstance(saved_order, list):
+        for em in saved_order:
+            if em in accounts and em not in seen_emails:
+                ordered_items.append((em, accounts[em]))
+                seen_emails.add(em)
+    for em, acc in accounts.items():
+        if em not in seen_emails:
+            ordered_items.append((em, acc))
+            seen_emails.add(em)
+
+    for idx, (email, acc) in enumerate(ordered_items, start=1):
         is_active = (email == active_email)
         acc_tier, acc_tier_display, _is_pro, acc_has_5h = classify_account_tier(acc)
         is_ultra = detect_account_is_ultra(acc) and (acc_tier == "PRO")
@@ -6688,6 +6735,7 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                     data["accounts"] = reordered
                     data["accounts_order"] = list(reordered.keys())
                     ENGINE.save_accounts(data)
+                    save_hub_settings({"default_sort": "default"})
                     logger.info(f"✅ 账号顺序已持久化保存: {list(reordered.keys())}")
                 html = render_table_rows(include_oob=True, lang=req_lang)
                 self.send_response(200)
