@@ -370,9 +370,9 @@ class FleetSyncGuard:
         if self._active_email_fn is not None:
             try:
                 cur = str(self._active_email_fn() or "").strip().lower()
-                if cur:
-                    with self._lock:
-                        self._active_email = cur
+                with self._lock:
+                    self._active_email = cur
+                    if cur:
                         self._pool_emails.add(cur)
             except Exception:
                 pass

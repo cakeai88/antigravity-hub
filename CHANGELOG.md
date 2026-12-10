@@ -4,6 +4,11 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.8.2] - 2026-12-10
+
+### Fixed
+- **Idle-Host Fleet Lease Release (`core/fleet_sync.py`, `hub/server.py`)**: Background Hub daemons on idle machines where Antigravity IDE / `language_server` is not running now release their active account lease (`active_fp = ""`) instead of holding stale account badges and blocking other LAN machines from using that account; as soon as the IDE starts, the active lease resumes automatically.
+
 ## [5.8.1] - 2026-12-10
 
 ### Fixed

@@ -8,7 +8,7 @@ QT += core gui qml quick quickcontrols2 dbus network svg
 CONFIG += c++17 release
 CONFIG -= debug
 TARGET = antigravity-hub
-VERSION = 5.8.1
+VERSION = 5.8.2
 TEMPLATE = app
 
 # Strict compiler hygiene & warning flags

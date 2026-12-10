@@ -38,7 +38,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-def _load_repo_version(default: str = "5.8.1") -> str:
+def _load_repo_version(default: str = "5.8.2") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -50,7 +50,7 @@ def _load_repo_version(default: str = "5.8.1") -> str:
     return default
 
 
-__version__ = "5.8.1"
+__version__ = "5.8.2"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -776,6 +776,40 @@ def save_hub_settings(new_cfg: Dict[str, Any]) -> Dict[str, Any]:
     return cfg
 
 
+_IDE_LIVENESS_CACHE: Tuple[float, bool] = (0.0, False)
+
+
+def _is_local_ide_running(cache_ttl_sec: float = 5.0) -> bool:
+    """轻量检测本机是否正在运行 Antigravity IDE / language_server（5 秒结果缓存，零外部网络开销）。
+    未运行 IDE 的空闲机器不应在局域网多机防撞号中继续占据活跃账号徽标。"""
+    global _IDE_LIVENESS_CACHE
+    now = time.time()
+    ts, val = _IDE_LIVENESS_CACHE
+    if (now - ts) < cache_ttl_sec:
+        return val
+    running = False
+    try:
+        res = subprocess.run(
+            ["pgrep", "-f", "language_server.*antigravity"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=1.5,
+        )
+        running = (res.returncode == 0)
+    except Exception:
+        # 无法执行 pgrep 时保守视作活跃，避免误释放
+        running = True
+    _IDE_LIVENESS_CACHE = (now, running)
+    return running
+
+
+def _fleet_live_active_email() -> str:
+    """返回本机局域网多机防撞号应广播的活跃账号：仅当本机 IDE/language_server 实际在运行时才占坑。"""
+    if not _is_local_ide_running():
+        return ""
+    return str((ENGINE.load_accounts() or {}).get("active_email") or "")
+
+
 def sync_fleet_runtime_from_settings(cfg: Optional[Dict[str, Any]] = None) -> None:
     """Apply Multi-Device Sync (LAN/VLAN-only) settings live without restarting daemon."""
     try:
@@ -788,7 +822,7 @@ def sync_fleet_runtime_from_settings(cfg: Optional[Dict[str, Any]] = None) -> No
             fg.set_preferred_slot(slot)
         if enabled:
             fg.start_background_beacon(
-                active_email_fn=lambda: str((ENGINE.load_accounts() or {}).get("active_email") or ""),
+                active_email_fn=_fleet_live_active_email,
                 pool_emails_fn=lambda: list(((ENGINE.load_accounts() or {}).get("accounts") or {}).keys()),
             )
         else:
