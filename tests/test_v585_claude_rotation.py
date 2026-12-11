@@ -181,6 +181,35 @@ class TestV585ClaudeRotation(unittest.TestCase):
                     "pro_beta@example.com", force_hot_switch=True, inject_recovery=True
                 )
 
+    def test_deleted_account_tombstone_blocks_stale_snapshot_resurrection(self):
+        with tempfile.TemporaryDirectory() as td:
+            self._setup_opus55_env(td, active_c5=1.0, active_cw=1.0)
+            eng = server.HubEngine()
+            hub_file = os.path.join(td, "data", "accounts_hub.json")
+            stale_snapshot = json.load(open(hub_file, encoding="utf-8"))
+            self.assertIn("pro_beta@example.com", stale_snapshot["accounts"])
+
+            with patch.object(server, "BASE_DATA_DIR", td), \
+                 patch.object(server, "ACCOUNTS_HUB_FILE", hub_file), \
+                 patch.object(eng, "sync_external_pools"):
+                eng.mark_accounts_deleted(["pro_beta@example.com"])
+                # Stale background thread attempts to save snapshot still containing deleted account
+                eng.save_accounts(stale_snapshot)
+                saved_doc = json.load(open(hub_file, encoding="utf-8"))
+                self.assertNotIn("pro_beta@example.com", saved_doc["accounts"])
+                self.assertNotIn("pro_beta@example.com", saved_doc.get("accounts_order", []))
+
+                # Re-importing explicitly clears tombstone and allows saving again
+                eng.clear_deleted_tombstones(["pro_beta@example.com"])
+                stale_snapshot["accounts"]["pro_beta@example.com"] = {
+                    "email": "pro_beta@example.com",
+                    "tier": "PAID_PRO",
+                    "is_pro": True,
+                }
+                eng.save_accounts(stale_snapshot)
+                reimported = json.load(open(hub_file, encoding="utf-8"))
+                self.assertIn("pro_beta@example.com", reimported["accounts"])
+
 
 if __name__ == "__main__":
     unittest.main()

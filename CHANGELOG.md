@@ -4,6 +4,11 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.8.6] - 2026-12-11
+
+### Fixed
+- **Deleted-Account Resurrection Guard (`hub/server.py`)**: Wrapped `POST /api/delete_accounts` in `ENGINE.lock` and added an in-memory `_deleted_tombstones` guard enforced inside `HubEngine.save_accounts()`. Concurrent background threads (`rotator`, `quota_worker`, `sync_from_local_language_server`) holding a pre-deletion snapshot can no longer overwrite `accounts_hub.json` and resurrect a deleted account; explicit re-import or OAuth login clears the tombstone cleanly.
+
 ## [5.8.5] - 2026-12-11
 
 ### Fixed

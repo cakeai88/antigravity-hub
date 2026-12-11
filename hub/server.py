@@ -38,7 +38,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-def _load_repo_version(default: str = "5.8.5") -> str:
+def _load_repo_version(default: str = "5.8.6") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -50,7 +50,7 @@ def _load_repo_version(default: str = "5.8.5") -> str:
     return default
 
 
-__version__ = "5.8.5"
+__version__ = "5.8.6"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -1030,6 +1030,7 @@ class HubEngine:
         self._expired_probe_backoff: Dict[str, float] = {}
         self._last_aicode_scope_missing: Dict[str, bool] = {}
         self._cached_accounts_data: Dict[str, Any] = {}
+        self._deleted_tombstones: set = set()
         self._5h_clock_obs: Dict[Tuple[str, str], Tuple[float, int]] = {}
         self._triage_local = threading.local()
         self._last_429_rotate_ts: float = 0.0
@@ -1396,10 +1397,40 @@ class HubEngine:
                 self._cached_accounts_data = data
             return data
 
+    def mark_accounts_deleted(self, emails: List[str]) -> None:
+        with self.lock:
+            for em in emails or []:
+                s = str(em or "").strip().lower()
+                if s:
+                    self._deleted_tombstones.add(s)
+
+    def clear_deleted_tombstones(self, emails: Optional[List[str]] = None) -> None:
+        with self.lock:
+            if emails is None:
+                self._deleted_tombstones.clear()
+                return
+            for em in emails:
+                s = str(em or "").strip().lower()
+                if s:
+                    self._deleted_tombstones.discard(s)
+
     def save_accounts(self, data: Dict[str, Any]) -> bool:
         with self.lock:
-            # 🛑 【零账号冲刷物理阻断门禁 (Anti-Zero-Wipe Guard)】
+            # 🛑 【已删账号墓碑防复活门禁】防止并发后台线程持有的旧快照覆盖写回刚删除的账号
             incoming_accounts = data.get("accounts", {})
+            if self._deleted_tombstones and isinstance(incoming_accounts, dict):
+                resurrected = [k for k in list(incoming_accounts.keys()) if str(k).strip().lower() in self._deleted_tombstones]
+                for rk in resurrected:
+                    incoming_accounts.pop(rk, None)
+                if resurrected and isinstance(data.get("accounts_order"), list):
+                    data["accounts_order"] = [
+                        x for x in data["accounts_order"]
+                        if str(x).strip().lower() not in self._deleted_tombstones
+                    ]
+                if resurrected:
+                    logger.info(f"🛡️ [已删账号防复活] 拦截并发旧快照写回已删账号: {resurrected}")
+
+            # 🛑 【零账号冲刷物理阻断门禁 (Anti-Zero-Wipe Guard)】
             if len(incoming_accounts) == 0:
                 cached_count = len(self._cached_accounts_data.get("accounts", {})) if self._cached_accounts_data else 0
                 if cached_count > 0:
@@ -6483,6 +6514,8 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
                     "message": msg,
                 }
                 if ok:
+                    if email:
+                        ENGINE.clear_deleted_tombstones([email])
                     threading.Thread(target=ENGINE.refresh_all_quotas, daemon=True).start()
 
             bg_color = "#10B981" if ok else "#EF4444"
@@ -7090,6 +7123,8 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             redirect_uri = f"http://127.0.0.1:{SERVER_PORT}/oauth-callback"
             ok, email, msg = exchange_oauth_code_and_ingest(code_or_url, redirect_uri, accounts_file=ACCOUNTS_HUB_FILE)
             if ok:
+                if email:
+                    ENGINE.clear_deleted_tombstones([email])
                 threading.Thread(target=ENGINE.refresh_all_quotas, daemon=True).start()
             self.send_response(200 if ok else 400)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -7101,6 +7136,8 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             from hub.importer import ingest_system_keychain_or_creds
             ok, email, msg = ingest_system_keychain_or_creds(ACCOUNTS_HUB_FILE)
             if ok:
+                if email:
+                    ENGINE.clear_deleted_tombstones([email])
                 threading.Thread(target=ENGINE.refresh_all_quotas, daemon=True).start()
             self.send_response(200 if ok else 400)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -7122,6 +7159,7 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
 
             ok, added, updated, msg = import_accounts_payload(payload_str, accounts_file=ACCOUNTS_HUB_FILE)
             if ok:
+                ENGINE.clear_deleted_tombstones()
                 threading.Thread(target=ENGINE.refresh_all_quotas, daemon=True).start()
             self.send_response(200 if ok else 400)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -7190,54 +7228,60 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             except Exception as e:
                 logger.error(f"解析 delete_accounts 请求异常: {e}")
 
-            data = ENGINE.load_accounts()
-            active_email = data.get("active_email", "")
-            accounts = data.get("accounts", {})
+            with ENGINE.lock:
+                data = ENGINE.load_accounts()
+                active_email = data.get("active_email", "")
+                accounts = data.get("accounts", {})
 
-            # 🛡️ 物理最高门禁：拦截当前正在使用的护航活跃账号
-            deletable_emails = [e for e in target_emails if e in accounts and e != active_email]
+                # 🛡️ 物理最高门禁：拦截当前正在使用的护航活跃账号
+                deletable_emails = [e for e in target_emails if e in accounts and e != active_email]
 
-            if deletable_emails:
-                # 自动灾备归档留痕
-                archive_file = os.path.join(os.path.dirname(ACCOUNTS_HUB_FILE), "deleted_accounts_archive.json")
-                archived_data = {}
-                if os.path.exists(archive_file):
+                if deletable_emails:
+                    # 先登记墓碑锁，杜绝任何在途后台线程旧快照将刚删除账号写回复活
+                    ENGINE.mark_accounts_deleted(deletable_emails)
+                    # 自动灾备归档留痕
+                    archive_file = os.path.join(os.path.dirname(ACCOUNTS_HUB_FILE), "deleted_accounts_archive.json")
+                    archived_data = {}
+                    if os.path.exists(archive_file):
+                        try:
+                            with open(archive_file, "r", encoding="utf-8") as af:
+                                archived_data = json.load(af)
+                        except Exception:
+                            archived_data = {}
+
+                    now_iso = datetime.datetime.now().isoformat()
+                    for e in deletable_emails:
+                        rec = accounts.pop(e)
+                        rec["deleted_at"] = now_iso
+                        archived_data[e] = rec
+
                     try:
-                        with open(archive_file, "r", encoding="utf-8") as af:
-                            archived_data = json.load(af)
-                    except Exception:
-                        archived_data = {}
+                        with open(archive_file, "w", encoding="utf-8") as af:
+                            json.dump(archived_data, af, ensure_ascii=False, indent=2)
+                    except Exception as e:
+                        logger.error(f"归档已删除账号数据异常: {e}")
 
-                now_iso = datetime.datetime.now().isoformat()
-                for e in deletable_emails:
-                    rec = accounts.pop(e)
-                    rec["deleted_at"] = now_iso
-                    archived_data[e] = rec
+                    # 保存更新后的账号池
+                    data["accounts"] = accounts
+                    if isinstance(data.get("accounts_order"), list):
+                        del_set = {e.lower() for e in deletable_emails}
+                        data["accounts_order"] = [x for x in data["accounts_order"] if str(x).lower() not in del_set]
+                    ENGINE.save_accounts(data)
 
-                try:
-                    with open(archive_file, "w", encoding="utf-8") as af:
-                        json.dump(archived_data, af, ensure_ascii=False, indent=2)
-                except Exception as e:
-                    logger.error(f"归档已删除账号数据异常: {e}")
+                    # 同步清理持久化顺序列表 (若存在)
+                    order_file = os.path.join(os.path.dirname(ACCOUNTS_HUB_FILE), "accounts_order.json")
+                    if os.path.exists(order_file):
+                        try:
+                            with open(order_file, "r", encoding="utf-8") as of:
+                                cur_order = json.load(of)
+                            if isinstance(cur_order, list):
+                                new_order = [x for x in cur_order if x not in deletable_emails]
+                                with open(order_file, "w", encoding="utf-8") as of:
+                                    json.dump(new_order, of, ensure_ascii=False, indent=2)
+                        except Exception:
+                            pass
 
-                # 保存更新后的账号池
-                data["accounts"] = accounts
-                ENGINE.save_accounts(data)
-
-                # 同步清理持久化顺序列表 (若存在)
-                order_file = os.path.join(os.path.dirname(ACCOUNTS_HUB_FILE), "accounts_order.json")
-                if os.path.exists(order_file):
-                    try:
-                        with open(order_file, "r", encoding="utf-8") as of:
-                            cur_order = json.load(of)
-                        if isinstance(cur_order, list):
-                            new_order = [x for x in cur_order if x not in deletable_emails]
-                            with open(order_file, "w", encoding="utf-8") as of:
-                                json.dump(new_order, of, ensure_ascii=False, indent=2)
-                    except Exception:
-                        pass
-
-                logger.info(f"🗑️ [批量安全删除] 成功从账号池切除并归档 {len(deletable_emails)} 个账号: {deletable_emails}")
+                    logger.info(f"🗑️ [批量安全删除] 成功从账号池切除并归档 {len(deletable_emails)} 个账号: {deletable_emails}")
 
             html = render_table_rows(include_oob=True, lang=req_lang)
             self.send_response(200)

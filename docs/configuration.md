@@ -79,7 +79,7 @@ antigravity-hub [OPTIONS]
 | Flag | Description |
 | :--- | :--- |
 | `-h`, `--help` | Show CLI help and exit. |
-| `-v`, `--version` | Show application version (`5.8.5`) and exit. |
+| `-v`, `--version` | Show application version (`5.8.6`) and exit. |
 | `--theme <auto\|dark\|light>` | Override initial color theme. |
 | `--lang <zh-CN\|en>` | Override initial UI language. |
 | `--masked` | Start with privacy masking (`******`) enabled. |
