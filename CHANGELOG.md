@@ -4,6 +4,12 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.8.5] - 2026-12-11
+
+### Fixed
+- **Claude (`opus_55`) 429 Bucket Routing (`core/rotator.py`, `hub/server.py`)**: `PassiveLog429Watcher` now emits `bucket_explicit` to distinguish explicit bucket mentions from generic `errorreport.go` 429 transport errors. In `opus_55` mode, generic 429 events route to the active `claude` bucket instead of defaulting to `gemini` and being falsely blocked by healthy Gemini quota.
+- **Claude (`opus_55`) Real-Consumption Cliff-Zero Bypass (`core/rotator.py`)**: When 5H drops to `0%` alongside a real weekly quota decrease (`prev_wk - check_wk >= 1%`, e.g. Opus 5.5 `5H 100% -> 0%` with `Weekly 100% -> 50%`), `is_5h_cliff` now recognizes proven consumption and rotates immediately instead of stalling in repeated `(1/2)` debounce loops. Also retains confirmed debounce streak (`2`) until rotation succeeds or quota recovers.
+
 ## [5.8.4] - 2026-12-10
 
 ### Improved

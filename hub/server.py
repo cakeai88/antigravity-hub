@@ -38,7 +38,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-def _load_repo_version(default: str = "5.8.4") -> str:
+def _load_repo_version(default: str = "5.8.5") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -50,7 +50,7 @@ def _load_repo_version(default: str = "5.8.4") -> str:
     return default
 
 
-__version__ = "5.8.4"
+__version__ = "5.8.5"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -4293,6 +4293,7 @@ class HubEngine:
         reset_sec: int = 0,
         quota_confirmed: bool = False,
         raw_line: str = "",
+        bucket_explicit: bool = True,
     ) -> Dict[str, Any]:
         """
         无额外外部 usage checking HTTP 的 429 事件被动切号入口：
@@ -4345,6 +4346,10 @@ class HubEngine:
         rotator = AntigravityQuotaRotator(data_dir=BASE_DATA_DIR)
         rot_mode, depletion_thresh, rot_strategy = rotator._load_runtime_settings()
         primary_bkt = "claude" if rot_mode == "opus_55" else "gemini"
+        if not bucket_explicit or not str(bucket or "").strip():
+            # 无明确桶名标注的通用 429 日志（如 errorreport.go transport 错误）归属当前轮换主桶，
+            # 防止 opus_55 模式下因误判为 gemini 且 Gemini 配额充沛而被瞬时限流门禁误拦截
+            bkt = primary_bkt
         is_cross_bucket = (bkt != primary_bkt)
 
         pre_bkt_5h = 1.0

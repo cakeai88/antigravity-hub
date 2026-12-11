@@ -108,6 +108,12 @@ _CLAUDE_429_HINT_RE = re.compile(
 )
 
 
+_GEMINI_429_HINT_RE = re.compile(
+    r"(?:\bgemini\b|\bhydrogen\b|\bargon\b|\bneon\b|\bcarbon\b)",
+    re.I,
+)
+
+
 def get_language_server_log_path() -> str:
     """返回跨平台 Antigravity IDE language_server.log 路径"""
     if sys.platform == "darwin":
@@ -205,11 +211,16 @@ class PassiveLog429Watcher:
             return None
 
         self._last_trigger_ts = now
-        bucket = "claude" if _CLAUDE_429_HINT_RE.search(context_block or matched_line) else "gemini"
-        reset_sec = parse_reset_duration_sec(context_block or matched_line)
-        quota_confirmed = bool(_LOG_429_QUOTA_CONFIRMED_RE.search(context_block or matched_line)) or (reset_sec >= 60)
+        ctx_text = context_block or matched_line
+        has_claude_hint = bool(_CLAUDE_429_HINT_RE.search(ctx_text))
+        has_gemini_hint = bool(_GEMINI_429_HINT_RE.search(ctx_text))
+        bucket = "claude" if has_claude_hint else "gemini"
+        bucket_explicit = bool(has_claude_hint or has_gemini_hint)
+        reset_sec = parse_reset_duration_sec(ctx_text)
+        quota_confirmed = bool(_LOG_429_QUOTA_CONFIRMED_RE.search(ctx_text)) or (reset_sec >= 60)
         return {
             "bucket": bucket,
+            "bucket_explicit": bucket_explicit,
             "reset_sec": reset_sec,
             "quota_confirmed": quota_confirmed,
             "line": matched_line[:240],
@@ -774,6 +785,7 @@ class AntigravityQuotaRotator:
             ev429 = self.log_watcher.poll(now_ts=time.time())
             if ev429:
                 ev_bkt = ev429["bucket"]
+                ev_bkt_explicit = bool(ev429.get("bucket_explicit", True))
                 ev_rst = int(ev429.get("reset_sec") or 0)
                 ev_confirmed = bool(ev429.get("quota_confirmed", False))
                 ev_line = str(ev429.get("line") or "")
@@ -784,6 +796,7 @@ class AntigravityQuotaRotator:
                         reset_sec=ev_rst,
                         quota_confirmed=ev_confirmed,
                         raw_line=ev_line,
+                        bucket_explicit=ev_bkt_explicit,
                     )
                     if res429.get("rotated"):
                         self.log_watcher.anchor_eof()
@@ -791,8 +804,10 @@ class AntigravityQuotaRotator:
                 else:
                     # 独立运行模式：先检查最近缓存是否明确健康且无配额耗尽证据，拦截瞬时并发 429
                     now_ev = time.time()
-                    bkt_obj = accounts[active_email].setdefault(ev_bkt, {})
                     primary_bkt = "claude" if rot_mode == "opus_55" else "gemini"
+                    if not ev_bkt_explicit:
+                        ev_bkt = primary_bkt
+                    bkt_obj = accounts[active_email].setdefault(ev_bkt, {})
                     prev_5h_ev = _safe_float(bkt_obj.get("quota_5h", 1.0), 1.0)
                     prev_wk_ev = _safe_float(bkt_obj.get("quota_weekly", 1.0), 1.0)
                     has_5h_ev = bool(accounts[active_email].get("has_5h", True))
@@ -964,10 +979,17 @@ class AntigravityQuotaRotator:
         ):
             prev_5h, prev_wk = prev_seen
             is_wk_cliff = (prev_wk >= 0.05 and check_wk <= EXHAUSTED_EPS)
-            is_5h_cliff = (check_wk > EXHAUSTED_EPS and prev_5h >= 0.25 and check_5h <= EXHAUSTED_EPS)
+            # 若周额度同期出现真实扣减（如 Opus 5.5 5H 100% -> 0% 同时周 100% -> 50%），证明为真实消耗而非单帧假零毛刺，直接放行切号
+            wk_dropped_with_consumption = (check_wk > EXHAUSTED_EPS and (prev_wk - check_wk) >= 0.01)
+            is_5h_cliff = (
+                check_wk > EXHAUSTED_EPS
+                and not wk_dropped_with_consumption
+                and prev_5h >= 0.25
+                and check_5h <= EXHAUSTED_EPS
+            )
             if is_wk_cliff or is_5h_cliff:
                 streak = int(self._cliff_zero_streak.get(bkt_track_key, 0)) + 1
-                self._cliff_zero_streak[bkt_track_key] = streak
+                self._cliff_zero_streak[bkt_track_key] = min(streak, 2)
                 if streak < 2:
                     logger.warning(
                         f"🛡️ [断崖假零防抖拦截] 账号 {active_email} ({bucket_label}) 单帧由 "
@@ -975,7 +997,6 @@ class AntigravityQuotaRotator:
                         f"5h={round(check_5h * 100, 1)}%/周={round(check_wk * 100, 1)}%，暂缓切号等待下一轮复核 (1/2)"
                     )
                     return False
-                self._cliff_zero_streak.pop(bkt_track_key, None)
 
         # 3. 检查人工干预保护锁：若配额尚未彻底枯竭且人工锁针对当前账号仍有效，暂缓切号；彻底耗尽 (<=0.0001) 时强制接管轮换
         lock = self.get_manual_lock()

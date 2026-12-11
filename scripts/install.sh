@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Antigravity Hub tag-pinned Linux installer with strict SHA-256 verification.
 # Usage:
-#   curl -fsSL https://github.com/dunova/antigravity-hub/releases/download/v5.8.4/install.sh | bash
+#   curl -fsSL https://github.com/dunova/antigravity-hub/releases/download/v5.8.5/install.sh | bash
 set -euo pipefail
 
 REPO="dunova/antigravity-hub"
-TAG="${ANTIGRAVITY_HUB_VERSION:-v5.8.4}"
+TAG="${ANTIGRAVITY_HUB_VERSION:-v5.8.5}"
 INSTALL_ROOT="${HOME}/.local/share/antigravity-hub"
 BIN_DIR="${HOME}/.local/bin"
 APP_DIR="${HOME}/.local/share/applications"
