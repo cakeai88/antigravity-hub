@@ -654,7 +654,7 @@ Dialog {
 
                         Text {
                             id: settingsVerText
-                            text: qsTr("v%1").arg(Qt.application.version || "5.9.1")
+                            text: qsTr("v%1").arg(Qt.application.version || "5.9.2")
                             font.family: root.monoFontFamily
                             font.pixelSize: 10
                             renderType: Text.NativeRendering
@@ -771,7 +771,7 @@ Dialog {
                     anchors.right: parent.right
                     anchors.leftMargin: 16
                     anchors.rightMargin: 16
-                    spacing: 7
+                    spacing: 5
 
                     Item { Layout.preferredHeight: 1 }
 
@@ -1274,9 +1274,9 @@ Dialog {
                             anchors.fill: parent
                             anchors.leftMargin: 12
                             anchors.rightMargin: 12
-                            anchors.topMargin: 7
-                            anchors.bottomMargin: 7
-                            spacing: 6
+                            anchors.topMargin: 5
+                            anchors.bottomMargin: 5
+                            spacing: 4
 
                             // 2a. Auto Random Prewarm
                             RowLayout {
@@ -1494,9 +1494,9 @@ Dialog {
                             anchors.fill: parent
                             anchors.leftMargin: 12
                             anchors.rightMargin: 12
-                            anchors.topMargin: 7
-                            anchors.bottomMargin: 7
-                            spacing: 7
+                            anchors.topMargin: 6
+                            anchors.bottomMargin: 6
+                            spacing: 5
 
                             RowLayout {
                                 id: appearanceRow
@@ -1682,68 +1682,76 @@ Dialog {
                                             root.text3Col)
                                 }
 
-                                Button {
+                                Rectangle {
+                                    id: checkUpdateBtnRect
                                     objectName: "checkUpdateButton"
-                                    text: qsTr("Check")
-                                    enabled: !updateControlRow.isUpdating && !updateControlRow.isChecking
-                                    Layout.preferredHeight: 22
-                                    padding: 0
-                                    leftPadding: 8
-                                    rightPadding: 8
-                                    flat: true
-                                    background: Rectangle {
-                                        color: parent.hovered ? root.hoverCol : root.fieldCol
-                                        radius: 0
-                                        border.color: parent.hovered ? root.accentCol : root.controlBorderCol
-                                        border.width: 1
-                                    }
-                                    contentItem: Text {
-                                        text: parent.text
-                                        color: root.text2Col
+                                    readonly property bool btnEnabled: !updateControlRow.isUpdating && !updateControlRow.isChecking
+                                    Layout.preferredHeight: 20
+                                    Layout.preferredWidth: checkUpdBtnText.implicitWidth + 14
+                                    radius: 0
+                                    opacity: btnEnabled ? 1.0 : 0.55
+                                    color: (btnEnabled && checkUpdMouse.containsMouse) ? root.hoverCol : root.fieldCol
+                                    border.color: (btnEnabled && checkUpdMouse.containsMouse) ? root.accentCol : root.controlBorderCol
+                                    border.width: 1
+
+                                    Text {
+                                        id: checkUpdBtnText
+                                        anchors.centerIn: parent
+                                        text: qsTr("Check")
+                                        color: (checkUpdateBtnRect.btnEnabled && checkUpdMouse.containsMouse) ? root.text1Col : root.text2Col
                                         font.family: root.uiFontFamily
                                         font.pixelSize: 10
                                         font.weight: Font.Medium
                                         renderType: Text.NativeRendering
-                                        horizontalAlignment: Text.AlignHCenter
-                                        verticalAlignment: Text.AlignVCenter
                                     }
-                                    onClicked: {
-                                        if (backend && typeof backend.checkForUpdates === "function") {
-                                            backend.checkForUpdates(true);
+
+                                    MouseArea {
+                                        id: checkUpdMouse
+                                        anchors.fill: parent
+                                        enabled: checkUpdateBtnRect.btnEnabled
+                                        hoverEnabled: true
+                                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                        onClicked: {
+                                            if (backend && typeof backend.checkForUpdates === "function") {
+                                                backend.checkForUpdates(true);
+                                            }
                                         }
                                     }
                                 }
 
-                                Button {
+                                Rectangle {
+                                    id: applyUpdateBtnRect
                                     objectName: "applyUpdateSettingsButton"
                                     visible: updateControlRow.avail && !updateControlRow.isUpdating
-                                    text: updateControlRow.canSelf ? qsTr("Update Now") : qsTr("Download")
-                                    Layout.preferredHeight: 22
-                                    padding: 0
-                                    leftPadding: 8
-                                    rightPadding: 8
-                                    flat: true
-                                    background: Rectangle {
-                                        color: parent.hovered ?
-                                               Qt.alpha(root.accentCol, 0.28) :
-                                               Qt.alpha(root.accentCol, 0.16)
-                                        radius: 0
-                                        border.color: root.accentCol
-                                        border.width: 1
-                                    }
-                                    contentItem: Text {
-                                        text: parent.text
+                                    Layout.preferredHeight: 20
+                                    Layout.preferredWidth: applyUpdBtnText.implicitWidth + 14
+                                    radius: 0
+                                    color: applyUpdMouse.containsMouse ?
+                                           Qt.alpha(root.accentCol, 0.28) :
+                                           Qt.alpha(root.accentCol, 0.16)
+                                    border.color: root.accentCol
+                                    border.width: 1
+
+                                    Text {
+                                        id: applyUpdBtnText
+                                        anchors.centerIn: parent
+                                        text: updateControlRow.canSelf ? qsTr("Update Now") : qsTr("Download")
                                         color: root.accentTextCol
                                         font.family: root.uiFontFamily
                                         font.pixelSize: 10
                                         font.weight: Font.DemiBold
                                         renderType: Text.NativeRendering
-                                        horizontalAlignment: Text.AlignHCenter
-                                        verticalAlignment: Text.AlignVCenter
                                     }
-                                    onClicked: {
-                                        if (backend && typeof backend.applyUpdate === "function") {
-                                            backend.applyUpdate();
+
+                                    MouseArea {
+                                        id: applyUpdMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            if (backend && typeof backend.applyUpdate === "function") {
+                                                backend.applyUpdate();
+                                            }
                                         }
                                     }
                                 }
@@ -1806,7 +1814,7 @@ Dialog {
                         }
                     }
 
-                    Item { Layout.preferredHeight: 6 }
+                    Item { Layout.preferredHeight: 2 }
                 }
             }
         }
