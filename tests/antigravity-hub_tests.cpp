@@ -4374,11 +4374,13 @@ void AntigravityHubTests::v590ConfigurablePageSizeAndAdaptiveHeightInvariants() 
     QObject *dlg = rootObj->findChild<QObject *>(QStringLiteral("settingsDialog"));
     QVERIFY(listView && dlg);
 
-    // 1. Persisted cold-start page_size=15 -> 15 visible rows, 2 pages, baseChromeHeight(154) + 15*38 = 724
+    // 1. Persisted cold-start page_size=15 -> 15 visible rows, 2 pages, adaptive height respects extraChromeHeight & screenMaxContentHeight
+    const int maxScreenH = rootObj->property("screenMaxContentHeight").toInt();
+    const int extraH1 = rootObj->property("extraChromeHeight").toInt();
     QCOMPARE(listView->property("pageSize").toInt(), 15);
     QCOMPARE(listView->property("pageCount").toInt(), 2);
     QCOMPARE(rootObj->property("adaptiveVisibleRows").toInt(), 15);
-    QCOMPARE(rootObj->property("adaptiveWindowHeight").toInt(), 154 + 15 * 38);
+    QCOMPARE(rootObj->property("adaptiveWindowHeight").toInt(), qMin(maxScreenH, 154 + 15 * 38 + extraH1));
 
     // 2. Open SettingsDialog -> pageSizeCombo matches 15 -> switch via activated(idx) to 10 (index 0) and Save
     QVERIFY(QMetaObject::invokeMethod(dlg, "open"));
@@ -4392,10 +4394,11 @@ void AntigravityHubTests::v590ConfigurablePageSizeAndAdaptiveHeightInvariants() 
 
     QVERIFY(QMetaObject::invokeMethod(dlg, "saveAndApply"));
     QCoreApplication::processEvents();
+    const int extraH2 = rootObj->property("extraChromeHeight").toInt();
     QCOMPARE(listView->property("pageSize").toInt(), 10);
     QCOMPARE(listView->property("pageCount").toInt(), 2);
     QCOMPARE(rootObj->property("adaptiveVisibleRows").toInt(), 10);
-    QCOMPARE(rootObj->property("adaptiveWindowHeight").toInt(), 154 + 10 * 38);
+    QCOMPARE(rootObj->property("adaptiveWindowHeight").toInt(), qMin(maxScreenH, 154 + 10 * 38 + extraH2));
 
     // 3. Switch via SettingsDialog to 20 (default, index 2) -> all 16 rows fit on 1 page cleanly
     QVERIFY(QMetaObject::invokeMethod(dlg, "open"));
@@ -4404,11 +4407,11 @@ void AntigravityHubTests::v590ConfigurablePageSizeAndAdaptiveHeightInvariants() 
     QCoreApplication::processEvents();
     QVERIFY(QMetaObject::invokeMethod(dlg, "saveAndApply"));
     QCoreApplication::processEvents();
+    const int extraH3 = rootObj->property("extraChromeHeight").toInt();
     QCOMPARE(listView->property("pageSize").toInt(), 20);
     QCOMPARE(listView->property("pageCount").toInt(), 1);
     QCOMPARE(rootObj->property("adaptiveVisibleRows").toInt(), 16);
-    const int maxScreenH = rootObj->property("screenMaxContentHeight").toInt();
-    QCOMPARE(rootObj->property("adaptiveWindowHeight").toInt(), qMin(maxScreenH, 154 + 16 * 38));
+    QCOMPARE(rootObj->property("adaptiveWindowHeight").toInt(), qMin(maxScreenH, 154 + 16 * 38 + extraH3));
 }
 
 void AntigravityHubTests::cleanupTestCase() {

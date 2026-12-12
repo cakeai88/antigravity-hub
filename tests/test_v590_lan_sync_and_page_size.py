@@ -43,7 +43,9 @@ def _find_free_port() -> int:
 
 def _find_obscura():
     return shutil.which("obscura") or (
-        "/home/dunova/.local/bin/obscura" if os.path.exists("/home/dunova/.local/bin/obscura") else None
+        os.path.expanduser("~/.local/bin/obscura")
+        if os.path.exists(os.path.expanduser("~/.local/bin/obscura"))
+        else None
     )
 
 
@@ -57,27 +59,27 @@ class TestV590LanSyncAndPageSize(unittest.TestCase):
             "access_token": "ya29.secret_at",
             "last_refreshed_ts": 1797050000,
         }
-        blob = encrypt_account_sync_record("novadu99@gmail.com", sample_state)
+        blob = encrypt_account_sync_record("alpha.user@example.com", sample_state)
         self.assertTrue(blob)
-        self.assertNotIn("novadu99", blob)
+        self.assertNotIn("alpha.user", blob)
         self.assertNotIn("secret_rt_token_value", blob)
         self.assertNotIn("secret_at", blob)
 
         # Matching email decrypts cleanly
-        dec = decrypt_account_sync_record("NOVADU99@gmail.com", blob)
+        dec = decrypt_account_sync_record("ALPHA.USER@example.com", blob)
         self.assertIsNotNone(dec)
         self.assertFalse(dec["validation_blocked"])
         self.assertEqual(dec["refresh_token"], "1//secret_rt_token_value")
 
         # Stranger holding a different email cannot decrypt
-        self.assertIsNone(decrypt_account_sync_record("stranger@gmail.com", blob))
+        self.assertIsNone(decrypt_account_sync_record("stranger@example.com", blob))
 
         # Bit flip / HMAC tamper rejected
         tampered = ("A" if blob[0] != "A" else "B") + blob[1:]
-        self.assertIsNone(decrypt_account_sync_record("novadu99@gmail.com", tampered))
+        self.assertIsNone(decrypt_account_sync_record("alpha.user@example.com", tampered))
 
     def test_two_peer_unblock_sync_heals_blocked_host_and_respects_tombstones(self):
-        """When Host 01 unblocks novadu99/cakeid66, Host 03 auto-heals over LAN while preserving local device_profile and tombstones."""
+        """When Host 01 unblocks alpha/beta, Host 03 auto-heals over LAN while preserving local device_profile and tombstones."""
         with tempfile.TemporaryDirectory() as td:
             dir_03 = os.path.join(td, "host03")
             dir_01 = os.path.join(td, "host01")
@@ -85,10 +87,10 @@ class TestV590LanSyncAndPageSize(unittest.TestCase):
             os.makedirs(os.path.join(dir_01, "data"), exist_ok=True)
 
             host03_state = {
-                "active_email": "cakeai88@gmail.com",
+                "active_email": "active_a@example.com",
                 "accounts": {
-                    "novadu99@gmail.com": {
-                        "email": "novadu99@gmail.com",
+                    "alpha.user@example.com": {
+                        "email": "alpha.user@example.com",
                         "refresh_token": "1//old_rt_103",
                         "access_token": "ya29.old",
                         "aicode_scope_missing": True,
@@ -101,23 +103,23 @@ class TestV590LanSyncAndPageSize(unittest.TestCase):
                         "device_profile": {"machineId": "linux_03_keep_me"},
                         "gemini": {"quota_5h": 1.0, "quota_weekly": 0.99},
                     },
-                    "cakeid66@gmail.com": {
-                        "email": "cakeid66@gmail.com",
-                        "refresh_token": "1//cake_rt",
+                    "beta.user@example.com": {
+                        "email": "beta.user@example.com",
+                        "refresh_token": "1//beta_rt",
                         "validation_blocked": True,
                         "validation_blocked_reason": "VALIDATION_REQUIRED",
-                        "validation_url": "https://accounts.google.com/v3/signin/continue?cake",
+                        "validation_url": "https://accounts.google.com/v3/signin/continue?beta",
                         "last_refreshed_ts": 1796841449,
                         "tier": "PRO",
-                        "device_profile": {"machineId": "linux_03_cake_profile"},
+                        "device_profile": {"machineId": "linux_03_beta_profile"},
                     },
                 },
             }
             host01_state = {
-                "active_email": "aicake88@gmail.com",
+                "active_email": "active_b@example.com",
                 "accounts": {
-                    "novadu99@gmail.com": {
-                        "email": "novadu99@gmail.com",
+                    "alpha.user@example.com": {
+                        "email": "alpha.user@example.com",
                         "refresh_token": "1//fresh_rt_127_reauthed",
                         "access_token": "ya29.fresh_01",
                         "aicode_scope_missing": False,
@@ -131,9 +133,9 @@ class TestV590LanSyncAndPageSize(unittest.TestCase):
                         "device_profile": {"machineId": "mac_01_do_not_overwrite"},
                         "gemini": {"quota_5h": 1.0, "quota_weekly": 0.88},
                     },
-                    "cakeid66@gmail.com": {
-                        "email": "cakeid66@gmail.com",
-                        "refresh_token": "1//cake_rt",
+                    "beta.user@example.com": {
+                        "email": "beta.user@example.com",
+                        "refresh_token": "1//beta_rt",
                         "validation_blocked": False,
                         "validation_blocked_reason": None,
                         "validation_url": None,
@@ -141,10 +143,10 @@ class TestV590LanSyncAndPageSize(unittest.TestCase):
                         "validation_updated_ts": 1797048706,
                         "last_refreshed_ts": 1797048706,
                         "tier": "PRO",
-                        "device_profile": {"machineId": "mac_01_cake_profile"},
+                        "device_profile": {"machineId": "mac_01_beta_profile"},
                     },
-                    "deleted_on_03@gmail.com": {
-                        "email": "deleted_on_03@gmail.com",
+                    "deleted_on_03@example.com": {
+                        "email": "deleted_on_03@example.com",
                         "refresh_token": "1//zombie_rt",
                         "validation_blocked": False,
                         "last_refreshed_ts": 1797049999,
@@ -157,7 +159,7 @@ class TestV590LanSyncAndPageSize(unittest.TestCase):
             def apply_03(peer_recs):
                 cnt = 0
                 for em_l, rem_st in peer_recs.items():
-                    if em_l == "deleted_on_03@gmail.com":
+                    if em_l == "deleted_on_03@example.com":
                         continue
                     acc = host03_state["accounts"].get(em_l)
                     if acc is not None:
@@ -170,9 +172,9 @@ class TestV590LanSyncAndPageSize(unittest.TestCase):
             g03 = FleetSyncGuard(node_uid="pc_03", preferred_slot="3", static_peers={}, port=0, base_dir=dir_03, enable_udp_broadcast=False)
             try:
                 g01.set_pool_emails(host01_state["accounts"].keys())
-                g01.set_local_active("aicake88@gmail.com")
+                g01.set_local_active("active_b@example.com")
                 g03.set_pool_emails(host03_state["accounts"].keys())
-                g03.set_local_active("cakeai88@gmail.com")
+                g03.set_local_active("active_a@example.com")
 
                 g01.start_background_beacon(
                     bind_host="127.0.0.1",
@@ -191,14 +193,14 @@ class TestV590LanSyncAndPageSize(unittest.TestCase):
                 g03.static_peers = {"mac_01": f"127.0.0.1:{g01.port}"}
                 g01.static_peers = {"pc_03": f"127.0.0.1:{g03.port}"}
                 lease_str = json.dumps(g01.get_self_payload())
-                self.assertNotIn("novadu99@gmail.com", lease_str)
+                self.assertNotIn("alpha.user@example.com", lease_str)
                 self.assertNotIn("1//fresh_rt_127_reauthed", lease_str)
 
                 updated = g03.sync_account_states_with_peers(force=True, timeout_sec=1.5)
                 self.assertEqual(updated, 2)
 
-                n99 = host03_state["accounts"]["novadu99@gmail.com"]
-                c66 = host03_state["accounts"]["cakeid66@gmail.com"]
+                n99 = host03_state["accounts"]["alpha.user@example.com"]
+                c66 = host03_state["accounts"]["beta.user@example.com"]
                 self.assertFalse(n99["validation_blocked"])
                 self.assertIsNone(n99["validation_url"])
                 self.assertEqual(n99["validation_cooldown_until"], 0)
@@ -206,8 +208,8 @@ class TestV590LanSyncAndPageSize(unittest.TestCase):
                 self.assertEqual(n99["refresh_token"], "1//fresh_rt_127_reauthed")
                 self.assertEqual(n99["device_profile"]["machineId"], "linux_03_keep_me")
                 self.assertFalse(c66["validation_blocked"])
-                self.assertEqual(c66["device_profile"]["machineId"], "linux_03_cake_profile")
-                self.assertNotIn("deleted_on_03@gmail.com", host03_state["accounts"])
+                self.assertEqual(c66["device_profile"]["machineId"], "linux_03_beta_profile")
+                self.assertNotIn("deleted_on_03@example.com", host03_state["accounts"])
 
                 # Now Host 03 discovers a NEW block later (T=1797059999 > 1797048709) -> propagates back cleanly
                 c66["validation_blocked"] = True
@@ -215,13 +217,13 @@ class TestV590LanSyncAndPageSize(unittest.TestCase):
                 c66["validation_updated_ts"] = 1797059999
                 peer_bundle_from_03 = g03.build_account_sync_bundle()
                 for item in peer_bundle_from_03["items"]:
-                    if item["fp"] == email_fingerprint("cakeid66@gmail.com"):
-                        dec = decrypt_account_sync_record("cakeid66@gmail.com", item["blob"])
+                    if item["fp"] == email_fingerprint("beta.user@example.com"):
+                        dec = decrypt_account_sync_record("beta.user@example.com", item["blob"])
                         self.assertTrue(dec["validation_blocked"])
-                        changed, tags = merge_synced_account_state(host01_state["accounts"]["cakeid66@gmail.com"], dec)
+                        changed, tags = merge_synced_account_state(host01_state["accounts"]["beta.user@example.com"], dec)
                         self.assertTrue(changed)
                         self.assertIn("validation", tags)
-                        self.assertTrue(host01_state["accounts"]["cakeid66@gmail.com"]["validation_blocked"])
+                        self.assertTrue(host01_state["accounts"]["beta.user@example.com"]["validation_blocked"])
             finally:
                 g01.stop()
                 g03.stop()
