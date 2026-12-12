@@ -1,7 +1,9 @@
 #include "backend.h"
 #include "models.h"
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QDateTime>
 #include <QDebug>
 #include <QGuiApplication>
@@ -84,12 +86,30 @@ BackendController::BackendController(QObject *parent)
     m_refreshWatchdogTimer->setInterval(90000);
     connect(m_refreshWatchdogTimer, &QTimer::timeout, this, &BackendController::onRefreshWatchdogTimeout);
 
+    m_updatePollTimer = new QTimer(this);
+    m_updatePollTimer->setInterval(900);
+    connect(m_updatePollTimer, &QTimer::timeout, this, &BackendController::onUpdatePollTick);
+
+    m_restartPollTimer = new QTimer(this);
+    m_restartPollTimer->setInterval(1200);
+    connect(m_restartPollTimer, &QTimer::timeout, this, &BackendController::onRestartPollTick);
+
+    m_updatePeriodicTimer = new QTimer(this);
+    m_updatePeriodicTimer->setInterval(1800000);
+    connect(m_updatePeriodicTimer, &QTimer::timeout, this, [this]() {
+        checkForUpdates(false);
+    });
+    m_updatePeriodicTimer->start();
+
     // 初始化状态与数据
     loadInitialState();
     checkManualLockState();
     checkDaemonLiveness();
     fetchSettings();
     fetchRotationStatus();
+    QTimer::singleShot(1500, this, [this]() {
+        checkForUpdates(false);
+    });
 }
 
 BackendController::~BackendController()
@@ -789,6 +809,34 @@ void BackendController::applySettingsObject(const QJsonObject &obj, bool emitSig
     if (emitSignals) {
         emit settingsChanged();
     }
+    if (!m_updateInfo.isEmpty()) {
+        QJsonObject patched = m_updateInfo;
+        bool touched = false;
+        if (m_settings.contains(QStringLiteral("update_notify_enabled"))) {
+            const bool nv = m_settings.value(QStringLiteral("update_notify_enabled")).toBool(true);
+            if (patched.value(QStringLiteral("update_notify_enabled")).toBool(true) != nv) {
+                patched.insert(QStringLiteral("update_notify_enabled"), nv);
+                touched = true;
+            }
+        }
+        if (m_settings.contains(QStringLiteral("auto_update_enabled"))) {
+            const bool av = m_settings.value(QStringLiteral("auto_update_enabled")).toBool(false);
+            if (patched.value(QStringLiteral("auto_update_enabled")).toBool(false) != av) {
+                patched.insert(QStringLiteral("auto_update_enabled"), av);
+                touched = true;
+            }
+        }
+        if (m_settings.contains(QStringLiteral("dismissed_update_version"))) {
+            const QString dv = m_settings.value(QStringLiteral("dismissed_update_version")).toString();
+            if (patched.value(QStringLiteral("dismissed_update_version")).toString() != dv) {
+                patched.insert(QStringLiteral("dismissed_update_version"), dv);
+                touched = true;
+            }
+        }
+        if (touched) {
+            setUpdateInfoInternal(patched);
+        }
+    }
 }
 
 void BackendController::saveSettings(const QJsonObject &settings)
@@ -1425,4 +1473,290 @@ void BackendController::reorderAccounts(const QStringList &orderedEmails)
             }
         }
     }
+}
+
+bool BackendController::updateApplying() const
+{
+    const QJsonObject applyObj = m_updateInfo.value(QStringLiteral("apply")).toObject();
+    const QString st = applyObj.value(QStringLiteral("state")).toString().trimmed().toLower();
+    return st == QLatin1String("checking") ||
+           st == QLatin1String("downloading") ||
+           st == QLatin1String("verifying") ||
+           st == QLatin1String("installing") ||
+           st == QLatin1String("restarting");
+}
+
+bool BackendController::updateBannerVisible() const
+{
+    if (updateApplying()) {
+        return true;
+    }
+    if (!m_updateInfo.value(QStringLiteral("update_available")).toBool(false)) {
+        return false;
+    }
+    const bool notifyEnabled = m_updateInfo.contains(QStringLiteral("update_notify_enabled"))
+        ? m_updateInfo.value(QStringLiteral("update_notify_enabled")).toBool(true)
+        : (m_settings.contains(QStringLiteral("update_notify_enabled"))
+            ? m_settings.value(QStringLiteral("update_notify_enabled")).toBool(true)
+            : true);
+    if (!notifyEnabled) {
+        return false;
+    }
+    const QString latestVer = m_updateInfo.value(QStringLiteral("latest_version")).toString().trimmed();
+    QString dismissedVer = m_updateInfo.value(QStringLiteral("dismissed_update_version")).toString().trimmed();
+    if (dismissedVer.isEmpty() && m_settings.contains(QStringLiteral("dismissed_update_version"))) {
+        dismissedVer = m_settings.value(QStringLiteral("dismissed_update_version")).toString().trimmed();
+    }
+    return !latestVer.isEmpty() && dismissedVer != latestVer;
+}
+
+void BackendController::setUpdateInfoInternal(const QJsonObject &obj)
+{
+    if (m_updateInfo != obj) {
+        m_updateInfo = obj;
+        emit updateInfoChanged();
+    }
+}
+
+void BackendController::checkForUpdates(bool force)
+{
+    if (!force) {
+        executeGet(QStringLiteral("/api/update/status"), QStringLiteral("Update Status"),
+                   [this](const QByteArray &respBody, int) {
+            QJsonParseError err;
+            const QJsonDocument doc = QJsonDocument::fromJson(respBody, &err);
+            if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+                return;
+            }
+            const QJsonObject obj = doc.object();
+            setUpdateInfoInternal(obj);
+            if (updateApplying() && m_updatePollTimer && !m_updatePollTimer->isActive()) {
+                m_updateTargetVersion = obj.value(QStringLiteral("latest_version")).toString();
+                startUpdateProgressPoll(m_updateTargetVersion);
+            } else if (obj.value(QStringLiteral("checked_at")).toInteger(0) == 0 && !m_updateStartupRetryDone) {
+                m_updateStartupRetryDone = true;
+                QTimer::singleShot(3500, this, [this]() {
+                    checkForUpdates(false);
+                });
+            }
+        });
+        return;
+    }
+
+    if (m_updateChecking) {
+        return;
+    }
+    m_updateChecking = true;
+    emit updateInfoChanged();
+
+    QJsonObject reqObj;
+    reqObj.insert(QStringLiteral("force"), true);
+    QNetworkRequest request = createRequest(QStringLiteral("/api/update/check"));
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json; charset=utf-8"));
+    QNetworkReply *reply = m_nam->post(request, QJsonDocument(reqObj).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        m_updateChecking = false;
+        const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray respBody = reply->readAll();
+        if (reply->error() == QNetworkReply::NoError && statusCode >= 200 && statusCode < 300) {
+            QJsonParseError err;
+            const QJsonDocument doc = QJsonDocument::fromJson(respBody, &err);
+            if (err.error == QJsonParseError::NoError && doc.isObject()) {
+                const QJsonObject obj = doc.object();
+                setUpdateInfoInternal(obj);
+                if (obj.value(QStringLiteral("ok")).toBool(false)) {
+                    if (obj.value(QStringLiteral("update_available")).toBool(false)) {
+                        const QString latest = obj.value(QStringLiteral("latest_version")).toString();
+                        emit notificationRequested(tr("Software Update"),
+                                                   tr("New version v%1 available").arg(latest),
+                                                   false);
+                    } else {
+                        emit notificationRequested(tr("Software Update"),
+                                                   tr("Already on the latest version"),
+                                                   false);
+                    }
+                } else {
+                    const QString eMsg = obj.value(QStringLiteral("error")).toString();
+                    emit notificationRequested(tr("Update Check Failed"),
+                                               eMsg.isEmpty() ? tr("Unable to reach GitHub Releases") : eMsg,
+                                               true);
+                }
+            }
+        } else {
+            emit notificationRequested(tr("Update Check Failed"), reply->errorString(), true);
+        }
+        emit updateInfoChanged();
+        reply->deleteLater();
+    });
+}
+
+void BackendController::applyUpdate()
+{
+    if (updateApplying()) {
+        return;
+    }
+    const bool avail = m_updateInfo.value(QStringLiteral("update_available")).toBool(false);
+    const bool canSelf = m_updateInfo.value(QStringLiteral("can_self_update")).toBool(false);
+    const QString relUrl = m_updateInfo.value(QStringLiteral("release_url")).toString().trimmed();
+    if (avail && !canSelf && !relUrl.isEmpty()) {
+        openReleaseUrl(relUrl);
+        return;
+    }
+
+    const QString targetVer = m_updateInfo.value(QStringLiteral("latest_version")).toString().trimmed();
+    executePost(QStringLiteral("/api/update/apply"), QByteArrayLiteral("{}"),
+                QStringLiteral("application/json; charset=utf-8"),
+                tr("Apply Update"),
+                [this, targetVer](const QByteArray &respBody, int) {
+        QJsonParseError err;
+        const QJsonDocument doc = QJsonDocument::fromJson(respBody, &err);
+        if (err.error == QJsonParseError::NoError && doc.isObject()) {
+            const QJsonObject obj = doc.object();
+            if (obj.value(QStringLiteral("status")).isObject()) {
+                setUpdateInfoInternal(obj.value(QStringLiteral("status")).toObject());
+            }
+        }
+        startUpdateProgressPoll(targetVer);
+    });
+}
+
+void BackendController::dismissUpdateBanner(const QString &version)
+{
+    const QString ver = version.trimmed();
+    if (ver.isEmpty()) {
+        return;
+    }
+    m_settings.insert(QStringLiteral("dismissed_update_version"), ver);
+    if (!m_updateInfo.isEmpty()) {
+        QJsonObject updated = m_updateInfo;
+        updated.insert(QStringLiteral("dismissed_update_version"), ver);
+        setUpdateInfoInternal(updated);
+    }
+    emit settingsChanged();
+
+    QJsonObject reqObj;
+    reqObj.insert(QStringLiteral("version"), ver);
+    QNetworkRequest request = createRequest(QStringLiteral("/api/update/dismiss"));
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json; charset=utf-8"));
+    QNetworkReply *reply = m_nam->post(request, QJsonDocument(reqObj).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [reply]() {
+        reply->deleteLater();
+    });
+}
+
+void BackendController::openReleaseUrl(const QString &url)
+{
+    const QUrl parsed(url.trimmed());
+    const QString scheme = parsed.scheme().toLower();
+    const QString host = parsed.host().toLower();
+    if (scheme == QLatin1String("https") &&
+        (host == QLatin1String("github.com") || host.endsWith(QLatin1String(".github.com")))) {
+        QDesktopServices::openUrl(parsed);
+    }
+}
+
+void BackendController::startUpdateProgressPoll(const QString &targetVersion)
+{
+    m_updateTargetVersion = targetVersion.trimmed();
+    if (m_restartPollTimer && m_restartPollTimer->isActive()) {
+        m_restartPollTimer->stop();
+    }
+    if (m_updatePollTimer) {
+        m_updatePollTimer->start();
+    }
+}
+
+void BackendController::startRestartHealthPoll(const QString &targetVersion)
+{
+    m_updateTargetVersion = targetVersion.trimmed();
+    m_restartPollStartMs = QDateTime::currentMSecsSinceEpoch();
+    if (m_updatePollTimer && m_updatePollTimer->isActive()) {
+        m_updatePollTimer->stop();
+    }
+    if (m_restartPollTimer && !m_restartPollTimer->isActive()) {
+        m_restartPollTimer->start();
+    }
+}
+
+void BackendController::onUpdatePollTick()
+{
+    QNetworkRequest request = createRequest(QStringLiteral("/api/update/status"));
+    QNetworkReply *reply = m_nam->get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray respBody = reply->readAll();
+        if (reply->error() != QNetworkReply::NoError || statusCode < 200 || statusCode >= 300) {
+            startRestartHealthPoll(m_updateTargetVersion);
+            reply->deleteLater();
+            return;
+        }
+        QJsonParseError err;
+        const QJsonDocument doc = QJsonDocument::fromJson(respBody, &err);
+        if (err.error == QJsonParseError::NoError && doc.isObject()) {
+            const QJsonObject obj = doc.object();
+            setUpdateInfoInternal(obj);
+            const QJsonObject applyObj = obj.value(QStringLiteral("apply")).toObject();
+            const QString st = applyObj.value(QStringLiteral("state")).toString().trimmed().toLower();
+            if (st == QLatin1String("restarting")) {
+                startRestartHealthPoll(m_updateTargetVersion);
+            } else if (st == QLatin1String("error") || st == QLatin1String("idle")) {
+                if (m_updatePollTimer) {
+                    m_updatePollTimer->stop();
+                }
+                if (st == QLatin1String("error")) {
+                    const QString eMsg = applyObj.value(QStringLiteral("error")).toString();
+                    emit notificationRequested(tr("Update Failed"),
+                                               eMsg.isEmpty() ? tr("Failed to install update") : eMsg,
+                                               true);
+                }
+            }
+        }
+        reply->deleteLater();
+    });
+}
+
+void BackendController::onRestartPollTick()
+{
+    const qint64 elapsedMs = QDateTime::currentMSecsSinceEpoch() - m_restartPollStartMs;
+    if (elapsedMs > 90000) {
+        if (m_restartPollTimer) {
+            m_restartPollTimer->stop();
+        }
+        checkForUpdates(false);
+        return;
+    }
+    QNetworkRequest request = createRequest(QStringLiteral("/api/health"));
+    QNetworkReply *reply = m_nam->get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray respBody = reply->readAll();
+        if (reply->error() == QNetworkReply::NoError && statusCode >= 200 && statusCode < 300) {
+            QJsonParseError err;
+            const QJsonDocument doc = QJsonDocument::fromJson(respBody, &err);
+            if (err.error == QJsonParseError::NoError && doc.isObject()) {
+                const QJsonObject obj = doc.object();
+                const QString runningVer = obj.value(QStringLiteral("version")).toString().trimmed();
+                if (obj.value(QStringLiteral("ok")).toBool(false) &&
+                    (m_updateTargetVersion.isEmpty() || runningVer == m_updateTargetVersion)) {
+                    if (m_restartPollTimer) {
+                        m_restartPollTimer->stop();
+                    }
+                    checkDaemonLiveness();
+                    checkForUpdates(false);
+                    const QString shownVer = runningVer.isEmpty() ? m_updateTargetVersion : runningVer;
+                    emit notificationRequested(tr("Software Update"),
+                                               tr("Updated to v%1").arg(shownVer),
+                                               false);
+                    if (qEnvironmentVariableIsSet("APPIMAGE")) {
+                        const QString launcher = QDir::homePath() + QStringLiteral("/.local/bin/antigravity-hub");
+                        if (QFileInfo::exists(launcher) && QFileInfo(launcher).isExecutable()) {
+                            QProcess::startDetached(launcher, QStringList());
+                            QCoreApplication::quit();
+                        }
+                    }
+                }
+            }
+        }
+        reply->deleteLater();
+    });
 }

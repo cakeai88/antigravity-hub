@@ -675,9 +675,13 @@
         setText('#cfg-tos-ack-label', isEn
             ? 'I understand these features may violate Google Antigravity ToS and assume full responsibility.'
             : '我已知悉上述功能可能违反 Google 服务条款，自愿启用并自行承担全部风险与责任。');
-        setText('#cfg-tos-compact-text', isEn
-            ? 'Opt-in automation active (ToS risk acknowledged; at your own risk)'
-            : '已开启可选自动化（已确认服务条款风险，责任自负）');
+        setText('#cfg-tos-compact-text', isEn ? 'Risk Accepted' : '已确认风险');
+        const compactPill = document.getElementById('cfg-tos-compact-row');
+        if (compactPill) {
+            compactPill.title = isEn
+                ? 'Opt-in automation active (ToS risk acknowledged; at your own risk)'
+                : '已开启可选自动化（已确认服务条款风险，责任自负）';
+        }
         setText('#btn-tos-expand', isEn ? 'Details' : '详情');
         setText('#btn-tos-collapse', isEn ? 'Hide' : '收起');
 
@@ -3618,7 +3622,13 @@
         startCountdownTicker();
         setupAutoRefreshTimer();
         syncScrollbarGutter();
-        setTimeout(() => { fetchUpdateStatus(); }, 1500);
+        setTimeout(async () => {
+            const info = await fetchUpdateStatus();
+            if (!info || !info.checked_at) {
+                setTimeout(() => { fetchUpdateStatus(); }, 3500);
+            }
+        }, 1200);
+        setInterval(() => { fetchUpdateStatus(); }, 1800000);
         try {
             const modalParam = (new URLSearchParams(window.location.search).get('modal') || '').toLowerCase();
             if (modalParam === 'settings') openSettingsModal();

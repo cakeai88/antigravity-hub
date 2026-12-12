@@ -48,6 +48,10 @@ class BackendController : public QObject
     Q_PROPERTY(int refreshTotal READ refreshTotal NOTIFY refreshStateChanged)
     Q_PROPERTY(QString refreshingEmail READ refreshingEmail NOTIFY refreshStateChanged)
     Q_PROPERTY(qint64 lastPoolSyncTs READ lastPoolSyncTs NOTIFY refreshStateChanged)
+    Q_PROPERTY(QJsonObject updateInfo READ updateInfo NOTIFY updateInfoChanged)
+    Q_PROPERTY(bool updateBannerVisible READ updateBannerVisible NOTIFY updateInfoChanged)
+    Q_PROPERTY(bool updateChecking READ updateChecking NOTIFY updateInfoChanged)
+    Q_PROPERTY(bool updateApplying READ updateApplying NOTIFY updateInfoChanged)
 
 public:
     explicit BackendController(QObject *parent = nullptr);
@@ -71,6 +75,10 @@ public:
     int refreshTotal() const { return m_refreshTotal; }
     QString refreshingEmail() const { return m_refreshingEmail; }
     qint64 lastPoolSyncTs() const { return m_lastPoolSyncTs; }
+    QJsonObject updateInfo() const { return m_updateInfo; }
+    bool updateBannerVisible() const;
+    bool updateChecking() const { return m_updateChecking; }
+    bool updateApplying() const;
 
     // 属性写入器
     Q_INVOKABLE void setMasked(bool masked);
@@ -109,6 +117,12 @@ public:
     Q_INVOKABLE void checkDaemonLiveness();
     Q_INVOKABLE void restartDaemon();
 
+    // 自动检查与无缝升级 (Release Updater)
+    Q_INVOKABLE void checkForUpdates(bool force = false);
+    Q_INVOKABLE void applyUpdate();
+    Q_INVOKABLE void dismissUpdateBanner(const QString &version);
+    Q_INVOKABLE void openReleaseUrl(const QString &url);
+
     // 请求构造辅助方法
     QNetworkRequest createRequest(const QString &path) const;
 
@@ -135,6 +149,7 @@ signals:
     void accountsReordered(const QStringList &orderedEmails);
     void accountModelChanged();
     void refreshStateChanged();
+    void updateInfoChanged();
 
 private slots:
     void onLockDirectoryChanged(const QString &path);
@@ -143,6 +158,8 @@ private slots:
     void onLivenessTimerTick();
     void onRefreshPollTick();
     void onRefreshWatchdogTimeout();
+    void onUpdatePollTick();
+    void onRestartPollTick();
 
 private:
     void setBusy(bool busy);
@@ -162,6 +179,9 @@ private:
     void executeGet(const QString &path,
                     const QString &opName,
                     std::function<void(const QByteArray &body, int statusCode)> onSuccess);
+    void startUpdateProgressPoll(const QString &targetVersion);
+    void startRestartHealthPoll(const QString &targetVersion);
+    void setUpdateInfoInternal(const QJsonObject &obj);
 
     // 网络与系统通信组件
     QNetworkAccessManager *m_nam = nullptr;
@@ -170,6 +190,9 @@ private:
     QTimer *m_livenessTimer = nullptr;
     QTimer *m_refreshPollTimer = nullptr;
     QTimer *m_refreshWatchdogTimer = nullptr;
+    QTimer *m_updatePeriodicTimer = nullptr;
+    QTimer *m_updatePollTimer = nullptr;
+    QTimer *m_restartPollTimer = nullptr;
     QProcess *m_livenessProc = nullptr;
 
     // 内部状态字
@@ -203,6 +226,13 @@ private:
     int m_lastRefreshVersion = -1;
     QString m_refreshingEmail;
     qint64 m_lastPoolSyncTs = 0;
+
+    // 版本检查与自动更新状态
+    QJsonObject m_updateInfo;
+    bool m_updateChecking = false;
+    bool m_updateStartupRetryDone = false;
+    QString m_updateTargetVersion;
+    qint64 m_restartPollStartMs = 0;
 };
 
 #endif // BACKEND_H

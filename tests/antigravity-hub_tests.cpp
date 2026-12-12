@@ -19,6 +19,8 @@
 #include <QMetaProperty>
 #include <QScopeGuard>
 #include <QTimeZone>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <cstdio>
 
 #include "theme.h"
@@ -131,6 +133,9 @@ private slots:
 
     // v5.9.0 Configurable Page Size (10/15/20, default 20) & Adaptive Window Height Invariants
     void v590ConfigurablePageSizeAndAdaptiveHeightInvariants();
+
+    // v5.9.1 Linux Qt6 Software Update Reminder Banner, Dismiss & Settings Toggle Invariants
+    void v591QtUpdateBannerAndSettingsInvariants();
 
     void cleanupTestCase();
 
@@ -4271,16 +4276,18 @@ void AntigravityHubTests::v572SafeManualDefaultsAndTosRiskGateInvariants() {
     QCOMPARE(toastSpy.count(), 1);
     QCOMPARE(dlg->property("visible").toBool(), true);
 
-    // 5. Tick tosRiskAckCheck -> full warning card IMMEDIATELY auto-collapses into compact 1-line bar,
-    //    Details/Hide toggles work cleanly, and save succeeds with tos_risk_acknowledged=true!
+    // 5. Tick tosRiskAckCheck -> full warning card IMMEDIATELY auto-collapses out of the form body
+    //    into a neutral compact pill right behind settingsVersionBadge in the header!
     auto *compactBanner = dlg->findChild<QQuickItem *>(QStringLiteral("tosAckCompactBanner"));
-    QVERIFY(compactBanner != nullptr);
+    auto *formScroll = dlg->findChild<QQuickItem *>(QStringLiteral("formScrollView"));
+    QVERIFY(compactBanner != nullptr && formScroll != nullptr);
     QCOMPARE(compactBanner->isVisible(), false);
 
     ackCb->setProperty("checked", true);
     QCoreApplication::processEvents();
     QCOMPARE(warnBanner->isVisible(), false);
     QCOMPARE(compactBanner->isVisible(), true);
+    QVERIFY(compactBanner->mapToScene(QPointF(0, 0)).y() < formScroll->mapToScene(QPointF(0, 0)).y());
 
     dlg->setProperty("tosRiskBannerExpanded", true);
     QCoreApplication::processEvents();
@@ -4412,6 +4419,145 @@ void AntigravityHubTests::v590ConfigurablePageSizeAndAdaptiveHeightInvariants() 
     QCOMPARE(listView->property("pageCount").toInt(), 1);
     QCOMPARE(rootObj->property("adaptiveVisibleRows").toInt(), 16);
     QCOMPARE(rootObj->property("adaptiveWindowHeight").toInt(), qMin(maxScreenH, 154 + 16 * 38 + extraH3));
+}
+
+void AntigravityHubTests::v591QtUpdateBannerAndSettingsInvariants() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    QVERIFY(QDir().mkpath(tempDir.filePath(QStringLiteral("data"))));
+
+    QJsonObject accs;
+    accs.insert(QStringLiteral("acc01@gmail.com"), QJsonObject{
+        {QStringLiteral("tier"), QStringLiteral("PRO")},
+        {QStringLiteral("gemini"), QJsonObject{{QStringLiteral("pct_5h"), 100}, {QStringLiteral("pct_weekly"), 100}}},
+        {QStringLiteral("claude"), QJsonObject{{QStringLiteral("pct_5h"), 100}, {QStringLiteral("pct_weekly"), 100}}}
+    });
+    QFile accFile(tempDir.filePath(QStringLiteral("data/accounts_hub.json")));
+    QVERIFY(accFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    accFile.write(QJsonDocument(QJsonObject{
+        {QStringLiteral("active_email"), QStringLiteral("acc01@gmail.com")},
+        {QStringLiteral("accounts"), accs}
+    }).toJson(QJsonDocument::Compact));
+    accFile.close();
+
+    QFile cfgFile(tempDir.filePath(QStringLiteral("data/hub_settings.json")));
+    QVERIFY(cfgFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    cfgFile.write(QByteArrayLiteral(R"({"language": "en", "update_notify_enabled": true, "auto_update_enabled": false})"));
+    cfgFile.close();
+
+    QTcpServer mockServer;
+    QStringList requestLog;
+    QByteArray lastSettingsPost;
+    QObject::connect(&mockServer, &QTcpServer::newConnection, &mockServer, [&]() {
+        while (QTcpSocket *sock = mockServer.nextPendingConnection()) {
+            QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock]() {
+                const QByteArray raw = sock->readAll();
+                const int lineEnd = raw.indexOf("\r\n");
+                const QString reqLine = QString::fromUtf8(lineEnd > 0 ? raw.left(lineEnd) : raw);
+                requestLog.append(reqLine);
+                const int bodyIdx = raw.indexOf("\r\n\r\n");
+                const QByteArray reqBody = (bodyIdx >= 0) ? raw.mid(bodyIdx + 4) : QByteArray();
+
+                QByteArray jsonResp = R"({"ok": true})";
+                if (reqLine.startsWith(QLatin1String("GET /api/settings"))) {
+                    jsonResp = R"({"language":"en","page_size":20,"update_notify_enabled":true,"auto_update_enabled":false,"dismissed_update_version":""})";
+                } else if (reqLine.startsWith(QLatin1String("GET /api/rotation"))) {
+                    jsonResp = R"({"mode":"off","enabled":false})";
+                } else if (reqLine.startsWith(QLatin1String("GET /api/update/status"))) {
+                    jsonResp = R"({"ok":true,"current_version":"5.9.0","latest_version":"5.9.9","update_available":true,"release_url":"https://github.com/dunova/antigravity-hub/releases/tag/v5.9.9","can_self_update":true,"checked_at":1700000000,"update_notify_enabled":true,"auto_update_enabled":false,"dismissed_update_version":"","apply":{"state":"idle","progress_pct":0}})";
+                } else if (reqLine.startsWith(QLatin1String("POST /api/update/check"))) {
+                    jsonResp = R"({"ok":true,"current_version":"5.9.0","latest_version":"5.9.9","update_available":true,"release_url":"https://github.com/dunova/antigravity-hub/releases/tag/v5.9.9","can_self_update":true,"checked_at":1700000001,"update_notify_enabled":true,"auto_update_enabled":false,"dismissed_update_version":"","apply":{"state":"idle","progress_pct":0}})";
+                } else if (reqLine.startsWith(QLatin1String("POST /api/update/dismiss"))) {
+                    jsonResp = R"({"ok":true,"dismissed_update_version":"5.9.9"})";
+                } else if (reqLine.startsWith(QLatin1String("POST /api/settings"))) {
+                    lastSettingsPost = reqBody;
+                    jsonResp = reqBody;
+                }
+                QByteArray httpResp;
+                httpResp.append("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ");
+                httpResp.append(QByteArray::number(jsonResp.size()));
+                httpResp.append("\r\nConnection: close\r\n\r\n");
+                httpResp.append(jsonResp);
+                sock->write(httpResp);
+                sock->flush();
+                sock->disconnectFromHost();
+            });
+            QObject::connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+        }
+    });
+    QVERIFY(mockServer.listen(QHostAddress::LocalHost, 0));
+
+    const QByteArray prevDir = qgetenv("ANTIGRAVITY_HUB_DIR");
+    const QByteArray prevUrl = qgetenv("ANTIGRAVITY_HUB_BASE_URL");
+    qputenv("ANTIGRAVITY_HUB_DIR", tempDir.path().toUtf8());
+    qputenv("ANTIGRAVITY_HUB_BASE_URL", QStringLiteral("http://127.0.0.1:%1").arg(mockServer.serverPort()).toUtf8());
+    auto restoreEnv = qScopeGuard([&]() {
+        if (prevDir.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_DIR");
+        else qputenv("ANTIGRAVITY_HUB_DIR", prevDir);
+        if (prevUrl.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_BASE_URL");
+        else qputenv("ANTIGRAVITY_HUB_BASE_URL", prevUrl);
+    });
+
+    Theme theme(tempDir.path());
+    Translator translator(tempDir.filePath(QStringLiteral("missing_omarchy_lang")), QStringLiteral(":/i18n"));
+    AccountModel accountModel;
+    AccountFilterProxyModel proxyModel;
+    proxyModel.setSourceModel(&accountModel);
+    BackendController backend;
+    backend.setAccountModel(&accountModel);
+    accountModel.reload();
+
+    QQmlEngine engine;
+    engine.addImageProvider(QStringLiteral("icons"), new IconProvider());
+    engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
+    engine.rootContext()->setContextProperty(QStringLiteral("translator"), &translator);
+    engine.rootContext()->setContextProperty(QStringLiteral("accountModel"), &accountModel);
+    engine.rootContext()->setContextProperty(QStringLiteral("proxyModel"), &proxyModel);
+    engine.rootContext()->setContextProperty(QStringLiteral("accountFilterProxyModel"), &proxyModel);
+    engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+
+    QQmlComponent comp(&engine, QUrl(QStringLiteral("qrc:/Main.qml")));
+    QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+    QScopedPointer<QObject> rootObj(comp.create());
+    QVERIFY(rootObj != nullptr);
+    auto *win = qobject_cast<QQuickWindow *>(rootObj.data());
+    QVERIFY(win != nullptr);
+    win->show();
+    QVERIFY(QTest::qWaitForWindowExposed(win, 2000));
+
+    auto *banner = rootObj->findChild<QQuickItem *>(QStringLiteral("updateBanner"));
+    auto *dlg = rootObj->findChild<QObject *>(QStringLiteral("settingsDialog"));
+    QVERIFY(banner && dlg);
+
+    backend.checkForUpdates(false);
+    QTRY_VERIFY_WITH_TIMEOUT(backend.updateBannerVisible(), 3000);
+    QCOMPARE(banner->isVisible(), true);
+    QVERIFY(rootObj->property("extraChromeHeight").toInt() >= 32);
+
+    backend.dismissUpdateBanner(QStringLiteral("5.9.9"));
+    QCoreApplication::processEvents();
+    QCOMPARE(backend.updateBannerVisible(), false);
+    QCOMPARE(banner->isVisible(), false);
+    QTRY_VERIFY_WITH_TIMEOUT(requestLog.contains(QStringLiteral("POST /api/update/dismiss HTTP/1.1")), 2000);
+
+    // Open SettingsDialog -> verify update toggles & persistence
+    QVERIFY(QMetaObject::invokeMethod(dlg, "open"));
+    QTest::qWait(80);
+    auto *notifySw = dlg->findChild<QQuickItem *>(QStringLiteral("updateNotifySwitch"));
+    auto *autoSw = dlg->findChild<QQuickItem *>(QStringLiteral("autoUpdateSwitch"));
+    auto *chkBtn = dlg->findChild<QQuickItem *>(QStringLiteral("checkUpdateButton"));
+    auto *statusTxt = dlg->findChild<QQuickItem *>(QStringLiteral("settingsUpdateStatusText"));
+    QVERIFY(notifySw && autoSw && chkBtn && statusTxt);
+    QCOMPARE(notifySw->property("checked").toBool(), true);
+    QCOMPARE(autoSw->property("checked").toBool(), false);
+    QVERIFY(statusTxt->property("text").toString().contains(QStringLiteral("5.9.9")));
+
+    autoSw->setProperty("checked", true);
+    QVERIFY(QMetaObject::invokeMethod(dlg, "saveAndApply"));
+    QTRY_VERIFY_WITH_TIMEOUT(!lastSettingsPost.isEmpty(), 2000);
+    const QJsonObject savedObj = QJsonDocument::fromJson(lastSettingsPost).object();
+    QCOMPARE(savedObj.value(QStringLiteral("update_notify_enabled")).toBool(), true);
+    QCOMPARE(savedObj.value(QStringLiteral("auto_update_enabled")).toBool(), true);
 }
 
 void AntigravityHubTests::cleanupTestCase() {

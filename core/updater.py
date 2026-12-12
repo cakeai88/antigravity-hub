@@ -37,6 +37,7 @@ logger = logging.getLogger("HubUpdater")
 GITHUB_REPO = os.environ.get("ANTIGRAVITY_HUB_REPO", "dunova/antigravity-hub").strip()
 DEFAULT_LATEST_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 CHECK_TTL_SEC = 6 * 3600
+ERROR_RETRY_TTL_SEC = 120
 MIN_FORCE_GAP_SEC = 5.0
 SEMVER_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
 
@@ -219,6 +220,7 @@ class HubUpdateManager:
     def __init__(self, current_version: str):
         self.current_version = normalize_version(current_version) or str(current_version or "0.0.0")
         self._lock = threading.RLock()
+        self._check_lock = threading.Lock()
         self._last_check_result: Dict[str, Any] = {
             "ok": True,
             "current_version": self.current_version,
@@ -270,94 +272,96 @@ class HubUpdateManager:
             }
 
     def check_for_updates(self, force: bool = False, timeout_sec: float = 8.0) -> Dict[str, Any]:
-        """Check GitHub Releases for a newer version (cached for 6h unless force=True)."""
-        now = time.time()
-        with self._lock:
-            cached = dict(self._last_check_result)
-            age = now - float(cached.get("checked_at") or 0)
-            if not force and cached.get("checked_at") and age < CHECK_TTL_SEC:
-                cached["apply"] = dict(self._apply_state)
-                return cached
-            if force and (now - self._last_force_check_ts) < MIN_FORCE_GAP_SEC and cached.get("checked_at"):
-                cached["apply"] = dict(self._apply_state)
-                return cached
-            if force:
-                self._last_force_check_ts = now
-
-        api_url = os.environ.get("ANTIGRAVITY_HUB_UPDATE_URL", "").strip() or DEFAULT_LATEST_API_URL
-        if not is_allowed_update_url(api_url):
-            err = f"Blocked disallowed update URL: {api_url}"
+        """Check GitHub Releases for a newer version (cached for 6h on success, 2m on error unless force=True)."""
+        with self._check_lock:
+            now = time.time()
             with self._lock:
-                self._last_check_result["ok"] = False
-                self._last_check_result["error"] = err
-                self._last_check_result["checked_at"] = int(now)
-                out = dict(self._last_check_result)
-                out["apply"] = dict(self._apply_state)
-                return out
+                cached = dict(self._last_check_result)
+                age = now - float(cached.get("checked_at") or 0)
+                ttl = CHECK_TTL_SEC if cached.get("ok") else ERROR_RETRY_TTL_SEC
+                if not force and cached.get("checked_at") and age < ttl:
+                    cached["apply"] = dict(self._apply_state)
+                    return cached
+                if force and (now - self._last_force_check_ts) < MIN_FORCE_GAP_SEC and cached.get("checked_at"):
+                    cached["apply"] = dict(self._apply_state)
+                    return cached
+                if force:
+                    self._last_force_check_ts = now
 
-        headers = {
-            "Accept": "application/vnd.github+json",
-            "User-Agent": f"Antigravity-Hub/{self.current_version}",
-        }
-        req = urllib.request.Request(api_url, headers=headers, method="GET")
-        try:
-            ctx = _build_ssl_context()
-            with urllib.request.urlopen(req, timeout=timeout_sec, context=ctx) as resp:
-                raw = resp.read(512 * 1024).decode("utf-8", errors="replace")
-            payload = json.loads(raw)
-            if not isinstance(payload, dict):
-                raise ValueError("Invalid release metadata payload")
+            api_url = os.environ.get("ANTIGRAVITY_HUB_UPDATE_URL", "").strip() or DEFAULT_LATEST_API_URL
+            if not is_allowed_update_url(api_url):
+                err = f"Blocked disallowed update URL: {api_url}"
+                with self._lock:
+                    self._last_check_result["ok"] = False
+                    self._last_check_result["error"] = err
+                    self._last_check_result["checked_at"] = int(now)
+                    out = dict(self._last_check_result)
+                    out["apply"] = dict(self._apply_state)
+                    return out
 
-            tag = str(payload.get("tag_name") or payload.get("name") or "").strip()
-            latest_ver = normalize_version(tag) or self.current_version
-            update_avail = is_newer_version(latest_ver, self.current_version)
-            rel_url = str(payload.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases").strip()
-            pub_at = str(payload.get("published_at") or "").strip()
-            notes = str(payload.get("body") or "").strip()
-            if len(notes) > 1200:
-                notes = notes[:1200].rstrip() + "..."
-
-            assets = payload.get("assets") if isinstance(payload.get("assets"), list) else []
-            asset_name, asset_url, checksums_url = select_release_asset(assets, latest_ver)
-
-            sys_name, _ = _detect_host_platform()
-            can_self = False
-            if update_avail and asset_url and is_allowed_update_url(asset_url):
-                if sys_name == "darwin":
-                    can_self = detect_macos_app_bundle() is not None
-                elif sys_name == "linux":
-                    can_self = True
-
-            result = {
-                "ok": True,
-                "current_version": self.current_version,
-                "latest_version": latest_ver,
-                "update_available": update_avail,
-                "release_url": rel_url,
-                "published_at": pub_at,
-                "release_notes": notes,
-                "asset_name": asset_name,
-                "asset_url": asset_url,
-                "checksums_url": checksums_url,
-                "can_self_update": can_self,
-                "checked_at": int(now),
-                "error": "",
+            headers = {
+                "Accept": "application/vnd.github+json",
+                "User-Agent": f"Antigravity-Hub/{self.current_version}",
             }
-            with self._lock:
-                self._last_check_result = result
-                out = dict(result)
-                out["apply"] = dict(self._apply_state)
-                return out
-        except Exception as exc:
-            err_msg = str(exc)
-            logger.debug(f"Update check failed: {err_msg}")
-            with self._lock:
-                self._last_check_result["ok"] = False
-                self._last_check_result["error"] = err_msg
-                self._last_check_result["checked_at"] = int(now)
-                out = dict(self._last_check_result)
-                out["apply"] = dict(self._apply_state)
-                return out
+            req = urllib.request.Request(api_url, headers=headers, method="GET")
+            try:
+                ctx = _build_ssl_context()
+                with urllib.request.urlopen(req, timeout=timeout_sec, context=ctx) as resp:
+                    raw = resp.read(512 * 1024).decode("utf-8", errors="replace")
+                payload = json.loads(raw)
+                if not isinstance(payload, dict):
+                    raise ValueError("Invalid release metadata payload")
+
+                tag = str(payload.get("tag_name") or payload.get("name") or "").strip()
+                latest_ver = normalize_version(tag) or self.current_version
+                update_avail = is_newer_version(latest_ver, self.current_version)
+                rel_url = str(payload.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases").strip()
+                pub_at = str(payload.get("published_at") or "").strip()
+                notes = str(payload.get("body") or "").strip()
+                if len(notes) > 1200:
+                    notes = notes[:1200].rstrip() + "..."
+
+                assets = payload.get("assets") if isinstance(payload.get("assets"), list) else []
+                asset_name, asset_url, checksums_url = select_release_asset(assets, latest_ver)
+
+                sys_name, _ = _detect_host_platform()
+                can_self = False
+                if update_avail and asset_url and is_allowed_update_url(asset_url):
+                    if sys_name == "darwin":
+                        can_self = detect_macos_app_bundle() is not None
+                    elif sys_name == "linux":
+                        can_self = True
+
+                result = {
+                    "ok": True,
+                    "current_version": self.current_version,
+                    "latest_version": latest_ver,
+                    "update_available": update_avail,
+                    "release_url": rel_url,
+                    "published_at": pub_at,
+                    "release_notes": notes,
+                    "asset_name": asset_name,
+                    "asset_url": asset_url,
+                    "checksums_url": checksums_url,
+                    "can_self_update": can_self,
+                    "checked_at": int(now),
+                    "error": "",
+                }
+                with self._lock:
+                    self._last_check_result = result
+                    out = dict(result)
+                    out["apply"] = dict(self._apply_state)
+                    return out
+            except Exception as exc:
+                err_msg = str(exc)
+                logger.debug(f"Update check failed: {err_msg}")
+                with self._lock:
+                    self._last_check_result["ok"] = False
+                    self._last_check_result["error"] = err_msg
+                    self._last_check_result["checked_at"] = int(now)
+                    out = dict(self._last_check_result)
+                    out["apply"] = dict(self._apply_state)
+                    return out
 
     def _download_file(self, url: str, dest_path: str, timeout_sec: float = 120.0) -> None:
         if not is_allowed_update_url(url):
@@ -451,6 +455,7 @@ set -euo pipefail
 sleep 0.8
 rm -rf {q_new} {q_bak}
 /usr/bin/ditto {q_src} {q_new}
+/usr/bin/xattr -dr com.apple.quarantine {q_new} >/dev/null 2>&1 || true
 /usr/bin/hdiutil detach {q_mnt} -force >/dev/null 2>&1 || true
 rmdir {q_mnt} >/dev/null 2>&1 || true
 if [ -d {q_dst} ]; then
@@ -463,13 +468,24 @@ fi
 rm -rf {q_bak}
 rm -rf {q_wrk}
 /usr/bin/osascript -e 'tell application "Antigravity Hub" to quit' >/dev/null 2>&1 || true
-/usr/bin/pkill -f "Antigravity Hub.app/Contents/MacOS/AntigravityHub" >/dev/null 2>&1 || true
+for _ in 1 2 3 4 5 6; do
+  if ! /usr/bin/pgrep -f "Antigravity Hub.app/Contents/MacOS/AntigravityHub" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.25
+done
+/usr/bin/pkill -TERM -f "Antigravity Hub.app/Contents/MacOS/AntigravityHub" >/dev/null 2>&1 || true
+sleep 0.3
+for pid in $(/usr/bin/pgrep -f "start_hub\\.py.*--port 18088" 2>/dev/null || true); do
+  if [ "$pid" != "$$" ]; then kill -TERM "$pid" >/dev/null 2>&1 || true; fi
+done
+sleep 0.4
 PLIST="$HOME/Library/LaunchAgents/com.dunova.antigravity-hub.daemon.plist"
 if [ -f "$PLIST" ]; then
   /bin/launchctl kickstart -k "gui/{uid}/com.dunova.antigravity-hub.daemon" >/dev/null 2>&1 || true
 else
   kill -TERM {cur_pid} >/dev/null 2>&1 || true
-  sleep 0.6
+  sleep 0.5
 fi
 /usr/bin/open -a {q_dst} >/dev/null 2>&1 || true
 """

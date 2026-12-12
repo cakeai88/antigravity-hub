@@ -121,11 +121,40 @@ class TestUpdateSettingsAndUIContract(unittest.TestCase):
         server_src = (ROOT / "hub" / "server.py").read_text(encoding="utf-8")
         js_src = (ROOT / "hub" / "dashboard.js").read_text(encoding="utf-8")
         css_src = (ROOT / "hub" / "dashboard.css").read_text(encoding="utf-8")
+        install_sh_src = (ROOT / "scripts" / "install.sh").read_text(encoding="utf-8")
+        bin_install_src = (ROOT / "bin" / "install").read_text(encoding="utf-8")
+        main_qml_src = (ROOT / "src" / "Main.qml").read_text(encoding="utf-8")
+        settings_qml_src = (ROOT / "src" / "SettingsDialog.qml").read_text(encoding="utf-8")
+        backend_h_src = (ROOT / "src" / "backend.h").read_text(encoding="utf-8")
         for marker in ("/api/update/status", "/api/update/check", "/api/update/apply", "/api/update/dismiss", "id=\"update-banner\"", "id=\"cfg-update-notify\"", "id=\"cfg-auto-update\""):
             self.assertIn(marker, server_src)
         for marker in ("checkHubUpdate", "applyHubUpdate", "dismissUpdateBanner", "update_notify_enabled", "auto_update_enabled"):
             self.assertIn(marker, js_src)
         self.assertIn(".update-banner", css_src)
+        self.assertIn("systemctl --user restart antigravity-hub.service", install_sh_src)
+        self.assertNotIn("systemctl --user enable --now antigravity-hub.service", install_sh_src)
+        self.assertIn("systemctl --user restart antigravity-hub.service", bin_install_src)
+        self.assertNotIn("time.sleep(25)", server_src)
+        self.assertIn("objectName: \"updateBanner\"", main_qml_src)
+        self.assertIn("objectName: \"updateNotifySwitch\"", settings_qml_src)
+        self.assertIn("objectName: \"autoUpdateSwitch\"", settings_qml_src)
+        self.assertIn("checkForUpdates", backend_h_src)
+
+    def test_error_retry_ttl_not_locked_for_6h(self):
+        mgr = HubUpdateManager("5.9.0")
+        with patch("urllib.request.urlopen", side_effect=OSError("DNS temporarily unavailable")):
+            r1 = mgr.check_for_updates(force=False)
+        self.assertFalse(r1["ok"])
+        # Simulate 130 seconds elapsed -> must retry even though age < CHECK_TTL_SEC (6h)
+        mgr._last_check_result["checked_at"] -= 130
+        fake_resp = MagicMock()
+        fake_resp.__enter__.return_value = fake_resp
+        fake_resp.read.return_value = json.dumps({"tag_name": "v5.9.1", "assets": []}).encode("utf-8")
+        with patch("urllib.request.urlopen", return_value=fake_resp):
+            r2 = mgr.check_for_updates(force=False)
+        self.assertTrue(r2["ok"])
+        self.assertTrue(r2["update_available"])
+        self.assertEqual(r2["latest_version"], "5.9.1")
 
 
 if __name__ == "__main__":

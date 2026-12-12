@@ -24,6 +24,7 @@ ApplicationWindow {
         : (baseChromeHeight + maxPageRows * rowHeightPx)
     readonly property int extraChromeHeight: ((accountListView && accountListView.selectedCount > 0) ? 38 : 0)
         + ((offlineBanner && offlineBanner.visible) ? 32 : 0)
+        + ((updateBanner && updateBanner.visible) ? 32 : 0)
     readonly property int adaptiveWindowHeight: Math.min(
         screenMaxContentHeight,
         baseChromeHeight + adaptiveVisibleRows * rowHeightPx + extraChromeHeight
@@ -89,6 +90,17 @@ ApplicationWindow {
         if (!cliHeightLocked && height !== adaptiveWindowHeight) {
             height = adaptiveWindowHeight;
             enforceAdaptiveHeightIfClamped();
+        }
+    }
+    onHeightChanged: {
+        if (startupHeightGuardTimer.running && height > adaptiveWindowHeight + 40) {
+            startupHeightGuardTimer.stop();
+            if (heightReleaseTimer.running) {
+                heightReleaseTimer.stop();
+            }
+            if (minimumHeight !== 496) {
+                minimumHeight = 496;
+            }
         }
     }
     title: qsTr("Antigravity Hub")
@@ -808,9 +820,169 @@ ApplicationWindow {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (backend && typeof backend.restartDaemon === "function") {
+                                        backend.restartDaemon();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+            // 1.6. Software Update Reminder Banner (26px, visible when update is available and enabled)
+            Rectangle {
+                id: updateBanner
+                objectName: "updateBanner"
+                readonly property var uInfo: (backend && backend.updateInfo) ? backend.updateInfo : ({})
+                readonly property var uApply: (uInfo && uInfo.apply) ? uInfo.apply : ({})
+                readonly property bool isApplying: Boolean(backend && backend.updateApplying)
+                readonly property string latestVer: String((uInfo && uInfo.latest_version) || "")
+                readonly property string curVer: String((uInfo && uInfo.current_version) || Qt.application.version || "")
+                readonly property bool canSelf: Boolean(uInfo && uInfo.can_self_update)
+                readonly property string relUrl: String((uInfo && uInfo.release_url) || "")
+                readonly property int applyPct: Number((uApply && uApply.progress_pct) || 0)
+
+                visible: Boolean(backend && backend.updateBannerVisible)
+                Layout.fillWidth: true
+                Layout.preferredHeight: visible ? 26 : 0
+                radius: 0
+                color: Qt.alpha((theme && theme.accent) ? theme.accent : "#7CC8AA", (theme && theme.mode === "light") ? 0.10 : 0.14)
+                border.color: (theme && theme.accent) ? theme.accent : "#7CC8AA"
+                border.width: 1
+                clip: true
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 8
+                    spacing: 6
+
+                    AppIcon {
+                        name: "refresh"
+                        size: 12
+                        tint: (theme && theme.accentText) ? theme.accentText : "#9EE0C5"
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: updateBanner.isApplying
+                              ? qsTr("Updating to v%1 (%2%)...").arg(updateBanner.latestVer || updateBanner.curVer).arg(updateBanner.applyPct)
+                              : qsTr("Update available: v%1 (current v%2)").arg(updateBanner.latestVer).arg(updateBanner.curVer)
+                        font.family: theme.uiFont
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                        renderType: Text.NativeRendering
+                        elide: Text.ElideRight
+                        color: (theme && theme.text1) ? theme.text1 : "#E6F0EA"
+                    }
+
+                    Rectangle {
+                        objectName: "bannerApplyUpdateButton"
+                        visible: !updateBanner.isApplying
+                        height: 18
+                        implicitWidth: applyUpdateText.implicitWidth + 12
+                        radius: 0
+                        color: applyUpdateMouse.containsMouse ?
+                               Qt.alpha((theme && theme.accent) ? theme.accent : "#7CC8AA", 0.34) :
+                               Qt.alpha((theme && theme.accent) ? theme.accent : "#7CC8AA", 0.22)
+                        border.color: (theme && theme.accent) ? theme.accent : "#7CC8AA"
+                        border.width: 1
+
+                        Text {
+                            id: applyUpdateText
+                            anchors.centerIn: parent
+                            text: updateBanner.canSelf ? qsTr("Update Now") : qsTr("Download")
+                            font.family: theme.uiFont
+                            font.pixelSize: 10
+                            font.weight: Font.DemiBold
+                            renderType: Text.NativeRendering
+                            color: (theme && theme.accentText) ? theme.accentText : "#9EE0C5"
+                        }
+
+                        MouseArea {
+                            id: applyUpdateMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
                             onClicked: {
-                                if (backend && typeof backend.restartDaemon === "function") {
-                                    backend.restartDaemon();
+                                if (backend && typeof backend.applyUpdate === "function") {
+                                    backend.applyUpdate();
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        objectName: "bannerReleaseNotesButton"
+                        visible: updateBanner.relUrl.length > 0
+                        height: 18
+                        implicitWidth: relNotesText.implicitWidth + 10
+                        radius: 0
+                        color: relNotesMouse.containsMouse ?
+                               Qt.alpha((theme && theme.text1) ? theme.text1 : "#E6F0EA", 0.10) :
+                               "transparent"
+                        border.color: (theme && theme.controlBorder) ? theme.controlBorder : "#355E4F"
+                        border.width: 1
+
+                        Text {
+                            id: relNotesText
+                            anchors.centerIn: parent
+                            text: qsTr("Notes")
+                            font.family: theme.uiFont
+                            font.pixelSize: 10
+                            font.weight: Font.Medium
+                            renderType: Text.NativeRendering
+                            color: (theme && theme.text2) ? theme.text2 : "#B8D0C4"
+                        }
+
+                        MouseArea {
+                            id: relNotesMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (backend && typeof backend.openReleaseUrl === "function") {
+                                    backend.openReleaseUrl(updateBanner.relUrl);
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        objectName: "bannerDismissUpdateButton"
+                        visible: !updateBanner.isApplying && updateBanner.latestVer.length > 0
+                        height: 18
+                        width: 18
+                        radius: 0
+                        color: dismissUpdMouse.containsMouse ?
+                               Qt.alpha((theme && theme.text1) ? theme.text1 : "#E6F0EA", 0.12) :
+                               "transparent"
+                        border.color: dismissUpdMouse.containsMouse ?
+                                      ((theme && theme.controlBorder) ? theme.controlBorder : "#355E4F") :
+                                      "transparent"
+                        border.width: 1
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "✕"
+                            font.family: theme.uiFont
+                            font.pixelSize: 10
+                            renderType: Text.NativeRendering
+                            color: (theme && theme.text2) ? theme.text2 : "#B8D0C4"
+                        }
+
+                        MouseArea {
+                            id: dismissUpdMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            ToolTip.visible: containsMouse
+                            ToolTip.delay: 350
+                            ToolTip.text: qsTr("Dismiss")
+                            onClicked: {
+                                if (backend && typeof backend.dismissUpdateBanner === "function") {
+                                    backend.dismissUpdateBanner(updateBanner.latestVer);
                                 }
                             }
                         }

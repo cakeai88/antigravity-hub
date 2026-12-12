@@ -6,8 +6,8 @@ Antigravity Hub distributes a self-contained macOS `.dmg` bundling the native Sw
 
 Download the release matching your Mac architecture from [GitHub Releases](https://github.com/dunova/antigravity-hub/releases/latest):
 
-- **Apple Silicon (`arm64`)**: `Antigravity-Hub-v5.9.0-macos-arm64.dmg`
-- **Intel (`x86_64`)**: `Antigravity-Hub-v5.9.0-macos-x86_64.dmg`
+- **Apple Silicon (`arm64`)**: `Antigravity-Hub-v5.9.1-macos-arm64.dmg`
+- **Intel (`x86_64`)**: `Antigravity-Hub-v5.9.1-macos-x86_64.dmg`
 
 1. Open the `.dmg` and drag **Antigravity Hub.app** into **Applications**.
 2. Launch **Antigravity Hub** from `/Applications`. No Xcode Command Line Tools, Homebrew, or external Python installation is required.
@@ -74,7 +74,7 @@ git clone https://github.com/dunova/antigravity-hub.git
 cd antigravity-hub
 
 # Build arm64 or x86_64 self-contained .app and .dmg into dist/
-./deploy/macos/build_macos_dmg.sh --arch arm64 --version 5.9.0 --output-dir dist
+./deploy/macos/build_macos_dmg.sh --arch arm64 --version 5.9.1 --output-dir dist
 ```
 
 The build script compiles `AntigravityHub.swift` with `-O -warnings-as-errors`, builds `appIcon.icns` from `assets/brand/icons/1024.png`, downloads and SHA-256 verifies the pinned Astral Python runtime from `deploy/macos/python-standalone.lock`, performs inside-out codesigning, and packages the compressed `UDZO` `.dmg`.

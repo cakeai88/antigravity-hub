@@ -157,8 +157,9 @@ elif [[ "${MODE}" == "local" ]]; then
 
         if command -v systemctl &>/dev/null && systemctl --user list-units &>/dev/null; then
             systemctl --user daemon-reload
-            systemctl --user enable --now antigravity-hub.service
-            echo -e "\033[1;32m✔\033[0m systemd user service enabled and started."
+            systemctl --user enable antigravity-hub.service &>/dev/null || true
+            systemctl --user restart antigravity-hub.service
+            echo -e "\033[1;32m✔\033[0m systemd user service enabled and restarted."
         else
             echo -e "\033[1;33mNote:\033[0m systemd user session unavailable; skipped systemctl."
             echo "      Start backend manually: ${PYTHON_BIN} ${ROOT}/start_hub.py --port 18088"

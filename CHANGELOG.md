@@ -4,6 +4,15 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.9.1] - 2026-12-12
+
+### Added
+- **Linux Qt6 Automatic Update Reminders & Settings Controls (`src/backend.h`, `src/backend.cpp`, `src/Main.qml`, `src/SettingsDialog.qml`)**: Brought full release update notifications and seamless self-update support to the Linux Qt6 desktop client, matching Web and macOS (`updateBanner` with `Update Now`, `Notes`, `Dismiss`, plus `Check`, `Update Alerts`, and `Auto-Update` controls in Preferences, with automatic AppImage relaunch on completion).
+
+### Improved
+- **Collapsed Neutral ToS Acceptance Pill (`src/SettingsDialog.qml`, `hub/server.py`, `hub/dashboard.js`, `hub/dashboard.css`)**: Once the ToS risk notice is checked and acknowledged, it collapses completely out of the top of the Preferences body into a subtle neutral pill directly beside the version badge in the modal header (replacing warning amber/orange styling with neutral badge styling), toggleable on click to inspect full details.
+- **Immediate Startup Update Check & Release Script Hardening (`core/updater.py`, `hub/server.py`, `hub/dashboard.js`, `scripts/install.sh`, `bin/install`)**: Reduced initial `update_worker` delay from 25s to 1.5s, added 2m error-retry TTL so transient boot network errors do not suppress update alerts for 6 hours, hardened macOS `.dmg` replacement (quarantine clearing, graceful UI wait, orphan `:18088` daemon cleanup), and switched Linux installers from `systemctl --user enable --now` to `enable` + `restart` so upgrades always reload the live daemon.
+
 ## [5.9.0] - 2026-12-12
 
 ### Added

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Antigravity Hub tag-pinned Linux installer with strict SHA-256 verification.
 # Usage:
-#   curl -fsSL https://github.com/dunova/antigravity-hub/releases/download/v5.9.0/install.sh | bash
+#   curl -fsSL https://github.com/dunova/antigravity-hub/releases/download/v5.9.1/install.sh | bash
 set -euo pipefail
 
 REPO="dunova/antigravity-hub"
-TAG="${ANTIGRAVITY_HUB_VERSION:-v5.9.0}"
+TAG="${ANTIGRAVITY_HUB_VERSION:-v5.9.1}"
 INSTALL_ROOT="${HOME}/.local/share/antigravity-hub"
 BIN_DIR="${HOME}/.local/bin"
 APP_DIR="${HOME}/.local/share/applications"
@@ -179,7 +179,8 @@ if [ -f "$SERVICE_TEMPLATE" ]; then
 
   if command -v systemctl >/dev/null 2>&1 && systemctl --user list-units >/dev/null 2>&1; then
     systemctl --user daemon-reload
-    systemctl --user enable --now antigravity-hub.service
+    systemctl --user enable antigravity-hub.service >/dev/null 2>&1 || true
+    systemctl --user restart antigravity-hub.service
     echo "==> Background daemon enabled and running on http://127.0.0.1:18088"
   else
     echo "Note: systemd --user unavailable; start daemon manually:"

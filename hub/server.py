@@ -38,7 +38,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-def _load_repo_version(default: str = "5.9.0") -> str:
+def _load_repo_version(default: str = "5.9.1") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -50,7 +50,7 @@ def _load_repo_version(default: str = "5.9.0") -> str:
     return default
 
 
-__version__ = "5.9.0"
+__version__ = "5.9.1"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -5805,6 +5805,7 @@ def render_dashboard_html(accept_language: str = "") -> str:
         if is_en
         else "已开启可选自动化（已确认服务条款风险，责任自负）"
     )
+    cfg_tos_compact_pill = "Risk Accepted" if is_en else "已确认风险"
     cfg_tos_details = "Details" if is_en else "详情"
     cfg_tos_hide = "Hide" if is_en else "收起"
 
@@ -5999,6 +6000,9 @@ def render_dashboard_html(accept_language: str = "") -> str:
                 <div class="modal-title-group">
                     <span id="settings-modal-title">{cfg_title}</span>
                     {version_marker_html}
+                    <button type="button" id="cfg-tos-compact-row" class="cfg-tos-header-pill" onclick="setTosBannerExpanded(!state.tosBannerExpanded)" title="{cfg_tos_compact}" hidden>
+                        <span id="cfg-tos-compact-text">{cfg_tos_compact_pill}</span>
+                    </button>
                 </div>
                 <button type="button" class="modal-close" onclick="closeSettingsModal()">✕</button>
             </div>
@@ -6007,11 +6011,6 @@ def render_dashboard_html(accept_language: str = "") -> str:
                     <div id="cfg-tos-safe-row" class="cfg-tos-safe-row">
                         <span class="cfg-safe-dot" aria-hidden="true"></span>
                         <span id="cfg-tos-safe-text">{cfg_tos_safe}</span>
-                    </div>
-                    <div id="cfg-tos-compact-row" class="cfg-tos-compact-row" hidden>
-                        <span class="cfg-tos-warn-badge" aria-hidden="true">!</span>
-                        <span id="cfg-tos-compact-text">{cfg_tos_compact}</span>
-                        <button type="button" id="btn-tos-expand" class="cfg-tos-mini-btn" onclick="setTosBannerExpanded(true)">{cfg_tos_details}</button>
                     </div>
                     <div id="cfg-tos-warn-box" class="cfg-tos-warn-box" hidden>
                         <div class="cfg-tos-warn-hdr">
@@ -6513,6 +6512,13 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
                 um = get_update_manager(__version__)
                 st_obj = um.get_cached_status()
                 cfg = get_hub_settings()
+                if not st_obj.get("checked_at") and (cfg.get("update_notify_enabled", True) or cfg.get("auto_update_enabled", False)):
+                    threading.Thread(
+                        target=um.maybe_auto_check_and_update,
+                        args=(get_hub_settings,),
+                        daemon=True,
+                        name="HubUpdateStatusWarmup",
+                    ).start()
                 st_obj["update_notify_enabled"] = bool(cfg.get("update_notify_enabled", True))
                 st_obj["auto_update_enabled"] = bool(cfg.get("auto_update_enabled", False))
                 st_obj["dismissed_update_version"] = str(cfg.get("dismissed_update_version") or "")
@@ -7633,15 +7639,20 @@ def start_background_workers():
                 time.sleep(30)
 
     def update_worker():
-        time.sleep(25)
+        time.sleep(1.5)
         while True:
+            next_sleep = 1800
             try:
                 from core.updater import get_update_manager
                 um = get_update_manager(__version__)
                 um.maybe_auto_check_and_update(get_hub_settings)
+                st = um.get_cached_status()
+                if st.get("checked_at") and not st.get("ok"):
+                    next_sleep = 120
             except Exception as e:
                 logger.debug(f"后台版本检查异常: {e}")
-            time.sleep(1800)
+                next_sleep = 120
+            time.sleep(next_sleep)
 
     t_ingest = threading.Thread(target=auto_ingest_worker, daemon=True)
     t_quota = threading.Thread(target=quota_worker, daemon=True)

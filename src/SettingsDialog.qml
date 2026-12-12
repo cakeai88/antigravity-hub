@@ -492,8 +492,15 @@ Dialog {
         tosRiskBannerExpanded = false;
         riskAckHighlighted = false;
 
+        // 11. Software Update Preferences (default notify ON, silent auto-update OFF)
+        updateNotifySwitch.checked = (s.update_notify_enabled !== undefined) ? Boolean(s.update_notify_enabled) : true;
+        autoUpdateSwitch.checked = (s.auto_update_enabled !== undefined) ? Boolean(s.auto_update_enabled) : false;
+
         // Sync all 5 ComboBoxes from canonical state properties
         restoreAllComboSelections();
+        if (backend && typeof backend.checkForUpdates === "function") {
+            backend.checkForUpdates(false);
+        }
     }
 
     function saveAndApply() {
@@ -539,7 +546,9 @@ Dialog {
             "quota_stale_refresh_sec": chosenAutoRefresh,
             "fleet_sync_enabled": isFleetSync,
             "fleet_node_slot": chosenFleetSlot,
-            "tos_risk_acknowledged": ackedRisk
+            "tos_risk_acknowledged": ackedRisk,
+            "update_notify_enabled": Boolean(updateNotifySwitch.checked),
+            "auto_update_enabled": Boolean(autoUpdateSwitch.checked)
         };
 
         // 1. Immediately apply Theme Mode live
@@ -645,12 +654,49 @@ Dialog {
 
                         Text {
                             id: settingsVerText
-                            text: qsTr("v%1").arg(Qt.application.version || "5.9.0")
+                            text: qsTr("v%1").arg(Qt.application.version || "5.9.1")
                             font.family: root.monoFontFamily
                             font.pixelSize: 10
                             renderType: Text.NativeRendering
                             color: root.text3Col
                         }
+                    }
+                }
+
+                Rectangle {
+                    id: tosAckCompactBanner
+                    objectName: "tosAckCompactBanner"
+                    visible: root.hasRiskyAutomation && tosRiskAckCheck.checked && !root.tosRiskBannerExpanded
+                    height: 18
+                    implicitWidth: tosAckHeaderText.implicitWidth + 12
+                    radius: 0
+                    color: tosAckHeaderMouse.containsMouse ?
+                           root.hoverCol :
+                           ((theme && theme.pillBg && theme.pillBg.charAt(0) === '#') ? theme.pillBg : root.cardCol)
+                    border.color: tosAckHeaderMouse.containsMouse ? root.controlBorderCol : root.borderCol
+                    border.width: 1
+                    Layout.alignment: Qt.AlignVCenter
+
+                    Text {
+                        id: tosAckHeaderText
+                        anchors.centerIn: parent
+                        text: qsTr("Risk Accepted")
+                        font.family: root.uiFontFamily
+                        font.pixelSize: 10
+                        font.weight: Font.Medium
+                        renderType: Text.NativeRendering
+                        color: tosAckHeaderMouse.containsMouse ? root.text2Col : root.text3Col
+                    }
+
+                    MouseArea {
+                        id: tosAckHeaderMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        ToolTip.visible: containsMouse
+                        ToolTip.delay: 350
+                        ToolTip.text: qsTr("Opt-in automation active (ToS risk acknowledged; at your own risk)")
+                        onClicked: root.tosRiskBannerExpanded = !root.tosRiskBannerExpanded
                     }
                 }
 
@@ -777,94 +823,6 @@ Dialog {
                                 wrapMode: Text.WordWrap
                                 lineHeight: 1.3
                                 color: root.text3Col
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        id: tosAckCompactBanner
-                        objectName: "tosAckCompactBanner"
-                        visible: root.hasRiskyAutomation && tosRiskAckCheck.checked && !root.tosRiskBannerExpanded
-                        Layout.fillWidth: true
-                        implicitHeight: tosAckCompactRow.implicitHeight + 12
-                        radius: 0
-                        color: root.isLight ? "#FFF6E8" : "#241910"
-                        border.color: root.isLight ? "#D97706" : "#8F5A24"
-                        border.width: 1
-
-                        Rectangle {
-                            width: 3
-                            anchors.left: parent.left
-                            anchors.top: parent.top
-                            anchors.bottom: parent.bottom
-                            color: root.isLight ? "#B45309" : "#E09238"
-                        }
-
-                        RowLayout {
-                            id: tosAckCompactRow
-                            anchors.fill: parent
-                            anchors.leftMargin: 10
-                            anchors.rightMargin: 8
-                            anchors.topMargin: 6
-                            anchors.bottomMargin: 6
-                            spacing: 7
-
-                            Rectangle {
-                                width: 13
-                                height: 13
-                                radius: 0
-                                color: root.isLight ? "#B45309" : "#D9822B"
-                                Layout.alignment: Qt.AlignVCenter
-
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: "!"
-                                    font.family: root.monoFontFamily
-                                    font.pixelSize: 9
-                                    font.weight: Font.Bold
-                                    renderType: Text.NativeRendering
-                                    color: root.isLight ? "#FFFFFF" : "#120B05"
-                                }
-                            }
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: qsTr("Opt-in automation active (ToS risk acknowledged; at your own risk)")
-                                font.family: root.uiFontFamily
-                                font.pixelSize: 10
-                                renderType: Text.NativeRendering
-                                elide: Text.ElideRight
-                                color: root.isLight ? "#7C3A0C" : "#EBC99D"
-                            }
-
-                            Rectangle {
-                                id: tosExpandBtn
-                                objectName: "tosExpandBtn"
-                                Layout.preferredHeight: 18
-                                Layout.preferredWidth: tosExpandLbl.implicitWidth + 10
-                                radius: 0
-                                color: tosExpandMouse.containsMouse ? (root.isLight ? "#FDE7C7" : "#3A2717") : "transparent"
-                                border.width: 1
-                                border.color: root.isLight ? "#C87A2B" : "#7A4D1F"
-
-                                Text {
-                                    id: tosExpandLbl
-                                    anchors.centerIn: parent
-                                    text: qsTr("Details")
-                                    font.family: root.uiFontFamily
-                                    font.pixelSize: 10
-                                    font.weight: Font.Medium
-                                    renderType: Text.NativeRendering
-                                    color: root.isLight ? "#9A4808" : "#F6C277"
-                                }
-
-                                MouseArea {
-                                    id: tosExpandMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.tosRiskBannerExpanded = true
-                                }
                             }
                         }
                     }
@@ -1525,65 +1483,163 @@ Dialog {
 
                     Rectangle {
                         Layout.fillWidth: true
-                        implicitHeight: appearanceRow.implicitHeight + 14
+                        implicitHeight: appearanceCardCol.implicitHeight + 14
                         radius: 0
                         color: root.cardCol
                         border.color: root.borderCol
                         border.width: 1
 
-                        RowLayout {
-                            id: appearanceRow
+                        ColumnLayout {
+                            id: appearanceCardCol
                             anchors.fill: parent
                             anchors.leftMargin: 12
                             anchors.rightMargin: 12
                             anchors.topMargin: 7
                             anchors.bottomMargin: 7
-                            spacing: 10
+                            spacing: 7
 
-                            ColumnLayout {
+                            RowLayout {
+                                id: appearanceRow
                                 Layout.fillWidth: true
-                                Layout.preferredWidth: 1
-                                spacing: 4
+                                spacing: 10
 
-                                Text {
-                                    text: qsTr("Theme")
-                                    font.family: root.uiFontFamily
-                                    font.pixelSize: 11
-                                    font.weight: Font.DemiBold
-                                    renderType: Text.NativeRendering
-                                    color: root.text2Col
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    spacing: 4
+
+                                    Text {
+                                        text: qsTr("Theme")
+                                        font.family: root.uiFontFamily
+                                        font.pixelSize: 11
+                                        font.weight: Font.DemiBold
+                                        renderType: Text.NativeRendering
+                                        color: root.text2Col
+                                    }
+
+                                    OmarchyComboBox {
+                                        id: themeModeCombo
+                                        objectName: "themeModeCombo"
+                                        openUpward: true
+                                        Layout.fillWidth: true
+                                        model: [
+                                            { text: qsTr("Follow System"), value: "system" },
+                                            { text: qsTr("Dark"), value: "dark" },
+                                            { text: qsTr("Light"), value: "light" }
+                                        ]
+                                        onModelChanged: root.syncComboToValue(themeModeCombo, root.selectedThemeMode, 0)
+                                        onActivated: function(idx) {
+                                            var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
+                                            if (tIdx >= 0 && tIdx < model.length) {
+                                                var val = model[tIdx].value;
+                                                root.selectedThemeMode = val;
+                                                if (theme) theme.setThemeMode(val);
+                                                if (backend) backend.setThemeMode(val);
+                                            }
+                                        }
+                                    }
                                 }
 
-                                OmarchyComboBox {
-                                    id: themeModeCombo
-                                    objectName: "themeModeCombo"
-                                    openUpward: true
+                                ColumnLayout {
                                     Layout.fillWidth: true
-                                    model: [
-                                        { text: qsTr("Follow System"), value: "system" },
-                                        { text: qsTr("Dark"), value: "dark" },
-                                        { text: qsTr("Light"), value: "light" }
-                                    ]
-                                    onModelChanged: root.syncComboToValue(themeModeCombo, root.selectedThemeMode, 0)
-                                    onActivated: function(idx) {
-                                        var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
-                                        if (tIdx >= 0 && tIdx < model.length) {
-                                            var val = model[tIdx].value;
-                                            root.selectedThemeMode = val;
-                                            if (theme) theme.setThemeMode(val);
-                                            if (backend) backend.setThemeMode(val);
+                                    Layout.preferredWidth: 1
+                                    spacing: 4
+
+                                    Text {
+                                        text: qsTr("Language")
+                                        font.family: root.uiFontFamily
+                                        font.pixelSize: 11
+                                        font.weight: Font.DemiBold
+                                        renderType: Text.NativeRendering
+                                        color: root.text2Col
+                                    }
+
+                                    OmarchyComboBox {
+                                        id: languageCombo
+                                        objectName: "languageCombo"
+                                        openUpward: true
+                                        Layout.fillWidth: true
+                                        model: [
+                                            { text: qsTr("Follow System"), value: "system" },
+                                            { text: "English", value: "en" },
+                                            { text: "简体中文", value: "zh-CN" }
+                                        ]
+                                        onModelChanged: root.syncComboToValue(languageCombo, root.selectedLang, 0)
+                                        onActivated: function(idx) {
+                                            var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
+                                            if (tIdx >= 0 && tIdx < model.length) {
+                                                var val = model[tIdx].value;
+                                                root.selectedLang = val;
+                                                // Defer live retranslate past ComboBox popup close so QQmlEngine::retranslate()
+                                                // never destroys the active popup delegate mid-click.
+                                                Qt.callLater(function() {
+                                                    if (translator && root.selectedLang === val) {
+                                                        translator.setLanguage(val);
+                                                    }
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    spacing: 4
+
+                                    Text {
+                                        text: qsTr("Accounts / Page")
+                                        font.family: root.uiFontFamily
+                                        font.pixelSize: 11
+                                        font.weight: Font.DemiBold
+                                        renderType: Text.NativeRendering
+                                        color: root.text2Col
+                                    }
+
+                                    OmarchyComboBox {
+                                        id: pageSizeCombo
+                                        objectName: "pageSizeCombo"
+                                        openUpward: true
+                                        Layout.fillWidth: true
+                                        model: [
+                                            { text: qsTr("10 / page"), value: 10 },
+                                            { text: qsTr("15 / page"), value: 15 },
+                                            { text: qsTr("20 / page (Default)"), value: 20 }
+                                        ]
+                                        onModelChanged: root.syncComboToValue(pageSizeCombo, root.selectedPageSize, 2)
+                                        onActivated: function(idx) {
+                                            var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
+                                            if (tIdx >= 0 && tIdx < model.length) {
+                                                root.selectedPageSize = root.normalizePageSize(model[tIdx].value);
+                                            }
                                         }
                                     }
                                 }
                             }
 
-                            ColumnLayout {
+                            Rectangle {
                                 Layout.fillWidth: true
-                                Layout.preferredWidth: 1
-                                spacing: 4
+                                height: 1
+                                color: root.borderCol
+                            }
+
+                            RowLayout {
+                                id: updateControlRow
+                                readonly property var uInfo: (backend && backend.updateInfo) ? backend.updateInfo : ({})
+                                readonly property var uApply: (uInfo && uInfo.apply) ? uInfo.apply : ({})
+                                readonly property bool isUpdating: Boolean(backend && backend.updateApplying)
+                                readonly property bool isChecking: Boolean(backend && backend.updateChecking)
+                                readonly property bool avail: Boolean(uInfo && uInfo.update_available)
+                                readonly property bool canSelf: Boolean(uInfo && uInfo.can_self_update)
+                                readonly property string latestVer: String((uInfo && uInfo.latest_version) || "")
+                                readonly property string applyState: String((uApply && uApply.state) || "idle")
+                                readonly property int applyPct: Number((uApply && uApply.progress_pct) || 0)
+
+                                Layout.fillWidth: true
+                                spacing: 8
 
                                 Text {
-                                    text: qsTr("Language")
+                                    text: qsTr("Updates")
                                     font.family: root.uiFontFamily
                                     font.pixelSize: 11
                                     font.weight: Font.DemiBold
@@ -1591,64 +1647,159 @@ Dialog {
                                     color: root.text2Col
                                 }
 
-                                OmarchyComboBox {
-                                    id: languageCombo
-                                    objectName: "languageCombo"
-                                    openUpward: true
+                                Text {
+                                    id: settingsUpdateStatusText
+                                    objectName: "settingsUpdateStatusText"
                                     Layout.fillWidth: true
-                                    model: [
-                                        { text: qsTr("Follow System"), value: "system" },
-                                        { text: "English", value: "en" },
-                                        { text: "简体中文", value: "zh-CN" }
-                                    ]
-                                    onModelChanged: root.syncComboToValue(languageCombo, root.selectedLang, 0)
-                                    onActivated: function(idx) {
-                                        var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
-                                        if (tIdx >= 0 && tIdx < model.length) {
-                                            var val = model[tIdx].value;
-                                            root.selectedLang = val;
-                                            // Defer live retranslate past ComboBox popup close so QQmlEngine::retranslate()
-                                            // never destroys the active popup delegate mid-click.
-                                            Qt.callLater(function() {
-                                                if (translator && root.selectedLang === val) {
-                                                    translator.setLanguage(val);
-                                                }
-                                            });
+                                    font.family: root.uiFontFamily
+                                    font.pixelSize: 11
+                                    renderType: Text.NativeRendering
+                                    elide: Text.ElideRight
+                                    text: {
+                                        if (updateControlRow.isUpdating) {
+                                            return qsTr("Updating (%1%)...").arg(updateControlRow.applyPct);
+                                        }
+                                        if (updateControlRow.isChecking) {
+                                            return qsTr("Checking...");
+                                        }
+                                        if (updateControlRow.applyState === "error") {
+                                            return qsTr("Update failed");
+                                        }
+                                        if (updateControlRow.uInfo && updateControlRow.uInfo.ok === false && updateControlRow.uInfo.error) {
+                                            return qsTr("Update Check Failed");
+                                        }
+                                        if (updateControlRow.avail && updateControlRow.latestVer.length > 0) {
+                                            return qsTr("New v%1").arg(updateControlRow.latestVer);
+                                        }
+                                        if (updateControlRow.uInfo && Number(updateControlRow.uInfo.checked_at || 0) > 0) {
+                                            return qsTr("Up to date");
+                                        }
+                                        return qsTr("Ready");
+                                    }
+                                    color: updateControlRow.avail ? root.accentTextCol :
+                                           ((updateControlRow.applyState === "error" || (updateControlRow.uInfo && updateControlRow.uInfo.ok === false)) ?
+                                            ((theme && theme.dangerText) ? theme.dangerText : "#F87171") :
+                                            root.text3Col)
+                                }
+
+                                Button {
+                                    objectName: "checkUpdateButton"
+                                    text: qsTr("Check")
+                                    enabled: !updateControlRow.isUpdating && !updateControlRow.isChecking
+                                    Layout.preferredHeight: 22
+                                    padding: 0
+                                    leftPadding: 8
+                                    rightPadding: 8
+                                    flat: true
+                                    background: Rectangle {
+                                        color: parent.hovered ? root.hoverCol : root.fieldCol
+                                        radius: 0
+                                        border.color: parent.hovered ? root.accentCol : root.controlBorderCol
+                                        border.width: 1
+                                    }
+                                    contentItem: Text {
+                                        text: parent.text
+                                        color: root.text2Col
+                                        font.family: root.uiFontFamily
+                                        font.pixelSize: 10
+                                        font.weight: Font.Medium
+                                        renderType: Text.NativeRendering
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                    onClicked: {
+                                        if (backend && typeof backend.checkForUpdates === "function") {
+                                            backend.checkForUpdates(true);
+                                        }
+                                    }
+                                }
+
+                                Button {
+                                    objectName: "applyUpdateSettingsButton"
+                                    visible: updateControlRow.avail && !updateControlRow.isUpdating
+                                    text: updateControlRow.canSelf ? qsTr("Update Now") : qsTr("Download")
+                                    Layout.preferredHeight: 22
+                                    padding: 0
+                                    leftPadding: 8
+                                    rightPadding: 8
+                                    flat: true
+                                    background: Rectangle {
+                                        color: parent.hovered ?
+                                               Qt.alpha(root.accentCol, 0.28) :
+                                               Qt.alpha(root.accentCol, 0.16)
+                                        radius: 0
+                                        border.color: root.accentCol
+                                        border.width: 1
+                                    }
+                                    contentItem: Text {
+                                        text: parent.text
+                                        color: root.accentTextCol
+                                        font.family: root.uiFontFamily
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
+                                        renderType: Text.NativeRendering
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                    onClicked: {
+                                        if (backend && typeof backend.applyUpdate === "function") {
+                                            backend.applyUpdate();
                                         }
                                     }
                                 }
                             }
 
-                            ColumnLayout {
+                            RowLayout {
                                 Layout.fillWidth: true
-                                Layout.preferredWidth: 1
-                                spacing: 4
+                                spacing: 12
 
-                                Text {
-                                    text: qsTr("Accounts / Page")
-                                    font.family: root.uiFontFamily
-                                    font.pixelSize: 11
-                                    font.weight: Font.DemiBold
-                                    renderType: Text.NativeRendering
-                                    color: root.text2Col
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    spacing: 6
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: qsTr("Update Alerts")
+                                        font.family: root.uiFontFamily
+                                        font.pixelSize: 11
+                                        renderType: Text.NativeRendering
+                                        elide: Text.ElideRight
+                                        color: root.text2Col
+                                    }
+
+                                    OmarchySwitch {
+                                        id: updateNotifySwitch
+                                        objectName: "updateNotifySwitch"
+                                        checked: true
+                                    }
                                 }
 
-                                OmarchyComboBox {
-                                    id: pageSizeCombo
-                                    objectName: "pageSizeCombo"
-                                    openUpward: true
+                                Rectangle {
+                                    width: 1
+                                    Layout.preferredHeight: 16
+                                    color: root.borderCol
+                                }
+
+                                RowLayout {
                                     Layout.fillWidth: true
-                                    model: [
-                                        { text: qsTr("10 / page"), value: 10 },
-                                        { text: qsTr("15 / page"), value: 15 },
-                                        { text: qsTr("20 / page (Default)"), value: 20 }
-                                    ]
-                                    onModelChanged: root.syncComboToValue(pageSizeCombo, root.selectedPageSize, 2)
-                                    onActivated: function(idx) {
-                                        var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
-                                        if (tIdx >= 0 && tIdx < model.length) {
-                                            root.selectedPageSize = root.normalizePageSize(model[tIdx].value);
-                                        }
+                                    Layout.preferredWidth: 1
+                                    spacing: 6
+
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: qsTr("Auto-Update")
+                                        font.family: root.uiFontFamily
+                                        font.pixelSize: 11
+                                        renderType: Text.NativeRendering
+                                        elide: Text.ElideRight
+                                        color: root.text2Col
+                                    }
+
+                                    OmarchySwitch {
+                                        id: autoUpdateSwitch
+                                        objectName: "autoUpdateSwitch"
+                                        checked: false
                                     }
                                 }
                             }
