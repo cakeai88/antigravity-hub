@@ -13,7 +13,7 @@ ApplicationWindow {
     readonly property int baseChromeHeight: 154
     readonly property int rowHeightPx: 38
     readonly property int minAdaptiveRows: 9
-    readonly property int maxPageRows: 20
+    readonly property int maxPageRows: (accountListView && accountListView.pageSize > 0) ? accountListView.pageSize : 20
     property bool cliHeightLocked: false
     readonly property int adaptiveVisibleRows: {
         var cnt = (accountModel && accountModel.totalAccounts > 0) ? accountModel.totalAccounts : 15;

@@ -27,7 +27,9 @@ Located at `~/.antigravity_hub/data/hub_settings.json` and managed via Preferenc
 | `tos_risk_acknowledged` | boolean | `false` | Records explicit user acknowledgment of the ToS risk notice when opting into automation or cloud polling features. |
 | `hide_exhausted` | boolean | `false` | Hide exhausted accounts from the table view. |
 | `table_density` | string | `"standard"` | Table row density (`compact`, `standard`, `relaxed`). |
-| `fleet_sync_enabled` | boolean | `false` | Enable zero-config LAN / VLAN multi-device anti-collision sync (UDP/HTTP port `18089`, RFC-1918 and RFC-6598 private networks only). |
+| `page_size` | integer | `20` | Accounts displayed per page (`10`, `15`, or `20`); desktop and macOS window height auto-adapts cleanly to the active page size. |
+| `fleet_sync_enabled` | boolean | `false` | Enable zero-config LAN / VLAN multi-device anti-collision and encrypted mutual account status sync (UDP/HTTP port `18089`, RFC-1918 and RFC-6598 private networks only). |
+| `fleet_state_sync_enabled` | boolean | `true` | Automatically synchronize verification/unblock status, renewed OAuth credentials, and fresher quotas across trusted LAN / VLAN peers when `fleet_sync_enabled` is ON. |
 | `fleet_node_slot` | string | `"auto"` | Optional manual device badge slot (`"auto"`, or `"1"` to `"4"`). |
 
 ## 2. Rotation Modes and Strategies
@@ -79,7 +81,7 @@ antigravity-hub [OPTIONS]
 | Flag | Description |
 | :--- | :--- |
 | `-h`, `--help` | Show CLI help and exit. |
-| `-v`, `--version` | Show application version (`5.8.6`) and exit. |
+| `-v`, `--version` | Show application version (`5.9.0`) and exit. |
 | `--theme <auto\|dark\|light>` | Override initial color theme. |
 | `--lang <zh-CN\|en>` | Override initial UI language. |
 | `--masked` | Start with privacy masking (`******`) enabled. |

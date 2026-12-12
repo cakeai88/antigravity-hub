@@ -7,7 +7,7 @@
   </p>
   <p>
     <a href="https://github.com/dunova/antigravity-hub/actions/workflows/ci.yml"><img src="https://github.com/dunova/antigravity-hub/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-    <a href="https://github.com/dunova/antigravity-hub/releases/latest"><img src="https://img.shields.io/github/v/release/dunova/antigravity-hub?style=flat-square&color=1B4D3E" alt="Latest Release v5.8.6" /></a>
+    <a href="https://github.com/dunova/antigravity-hub/releases/latest"><img src="https://img.shields.io/github/v/release/dunova/antigravity-hub?style=flat-square&color=1B4D3E" alt="Latest Release v5.9.0" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4A5550?style=flat-square" alt="MIT License" /></a>
   </p>
   <p>
@@ -45,8 +45,8 @@
 
 从 [GitHub Releases](https://github.com/dunova/antigravity-hub/releases/latest) 下载自包含 `.dmg`，将 **Antigravity Hub.app** 拖入 **应用程序（Applications）** 即可直接运行，无需配置 Python 或 Homebrew：
 
-- **Apple Silicon**：[`Antigravity-Hub-v5.8.6-macos-arm64.dmg`](https://github.com/dunova/antigravity-hub/releases/download/v5.8.6/Antigravity-Hub-v5.8.6-macos-arm64.dmg)
-- **Intel**：[`Antigravity-Hub-v5.8.6-macos-x86_64.dmg`](https://github.com/dunova/antigravity-hub/releases/download/v5.8.6/Antigravity-Hub-v5.8.6-macos-x86_64.dmg)
+- **Apple Silicon**：[`Antigravity-Hub-v5.8.6-macos-arm64.dmg`](https://github.com/dunova/antigravity-hub/releases/download/v5.9.0/Antigravity-Hub-v5.9.0-macos-arm64.dmg)
+- **Intel**：[`Antigravity-Hub-v5.8.6-macos-x86_64.dmg`](https://github.com/dunova/antigravity-hub/releases/download/v5.9.0/Antigravity-Hub-v5.9.0-macos-x86_64.dmg)
 
 <details>
 <summary>macOS Sequoia 首次打开提示（Gatekeeper）</summary>
@@ -66,10 +66,10 @@ xattr -dr com.apple.quarantine "/Applications/Antigravity Hub.app"
 执行锁定正式版本的安装脚本（自动校验 `SHA256SUMS.txt` 并配置图标、启动器与可选 `systemd --user` 后台服务）：
 
 ```bash
-curl -fsSL https://github.com/dunova/antigravity-hub/releases/download/v5.8.6/install.sh | bash
+curl -fsSL https://github.com/dunova/antigravity-hub/releases/download/v5.9.0/install.sh | bash
 ```
 
-或直接下载便携 AppImage：[`Antigravity-Hub-v5.8.6-linux-x86_64.AppImage`](https://github.com/dunova/antigravity-hub/releases/download/v5.8.6/Antigravity-Hub-v5.8.6-linux-x86_64.AppImage)。
+或直接下载便携 AppImage：[`Antigravity-Hub-v5.8.6-linux-x86_64.AppImage`](https://github.com/dunova/antigravity-hub/releases/download/v5.9.0/Antigravity-Hub-v5.9.0-linux-x86_64.AppImage)。
 
 <details>
 <summary>Arch Linux 打包与源码构建</summary>

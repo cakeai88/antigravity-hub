@@ -264,10 +264,22 @@ def import_accounts_payload(payload: Union[str, dict, list], accounts_file: str 
         if email in existing_accounts:
             # 智能更新已有账号凭据与元数据，保留原有的调度与预热进度
             cur = existing_accounts[email]
+            now_imp_ts = int(time.time())
             if new_rec.get("refresh_token"):
+                if cur.get("refresh_token") != new_rec["refresh_token"]:
+                    cur["credentials_updated_ts"] = now_imp_ts
                 cur["refresh_token"] = new_rec["refresh_token"]
+                cur["validation_blocked"] = bool(new_rec.get("validation_blocked", False))
+                if not cur["validation_blocked"]:
+                    cur["validation_url"] = None
+                    cur["validation_blocked_reason"] = None
+                    cur["validation_cooldown_until"] = 0
+                cur["validation_updated_ts"] = now_imp_ts
             if new_rec.get("access_token"):
                 cur["access_token"] = new_rec["access_token"]
+                cur["expires_at"] = new_rec.get("expires_at") or cur.get("expires_at")
+                cur["expiry_timestamp"] = new_rec.get("expiry_timestamp") or cur.get("expiry_timestamp")
+                cur.setdefault("credentials_updated_ts", now_imp_ts)
             if new_rec.get("tier"):
                 cur["tier"] = new_rec["tier"]
                 cur["pro"] = bool(new_rec.get("pro"))

@@ -4,6 +4,15 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.9.0] - 2026-12-12
+
+### Added
+- **LAN / VLAN Encrypted Mutual Account Status Auto-Sync (`core/fleet_sync.py`, `hub/server.py`, `hub/importer.py`)**: Extended `Multi-Device Sync` (`fleet_sync_enabled`) with zero-config mutual synchronization of verification/unblock state (`validation_blocked`, `validation_url`, cooldown), renewed OAuth credentials, fresher quotas, and tier metadata over `/peer-account-sync` on private LAN/VLAN networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`). Unblocking or re-authorizing an account on one machine immediately clears false validation blocks on all peer machines without redundant verification prompts. Payloads are per-account symmetric-encrypted and HMAC-SHA256 authenticated so peers on shared Wi-Fi without the matching account cannot decrypt them, local `device_profile` stays host-local, and `_deleted_tombstones` blocks deleted-account resurrection.
+- **Configurable Accounts Per Page With Adaptive Window Height (`hub/server.py`, `hub/dashboard.js`, `deploy/macos/AntigravityHub.swift`, `src/SettingsDialog.qml`, `src/AccountListView.qml`, `src/Main.qml`)**: Added an `Accounts / Page` (`10`, `15`, `20`; default `20`) selector in Preferences across both Linux Qt6 and Web/macOS. Changing page size immediately persists to `hub_settings.json`, updates inline pagination controls, and automatically resizes the desktop / macOS window height to fit the chosen page size cleanly.
+
+### Fixed
+- **Qt6 Test Suite Hygiene (`src/i18n/en.json`, `src/i18n/zh-CN.json`, `tests/antigravity-hub_tests.cpp`)**: Added missing `Drain-First (Lowest W + Full 5H)` translations and aligned `accountFilterProxyModelFullSorting()` with Option B blocked-last sorting.
+
 ## [5.8.6] - 2026-12-11
 
 ### Fixed

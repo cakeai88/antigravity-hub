@@ -38,7 +38,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-def _load_repo_version(default: str = "5.8.6") -> str:
+def _load_repo_version(default: str = "5.9.0") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -50,7 +50,7 @@ def _load_repo_version(default: str = "5.8.6") -> str:
     return default
 
 
-__version__ = "5.8.6"
+__version__ = "5.9.0"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -654,6 +654,14 @@ def _normalize_language_pref(raw_val: Any) -> str:
     return "system"
 
 
+def _normalize_page_size(raw_val: Any) -> int:
+    try:
+        n = int(raw_val)
+    except Exception:
+        return 20
+    return n if n in (10, 15, 20) else 20
+
+
 def set_auto_rotation_config(mode: str = "gemini", enabled: Optional[bool] = None, policy: Optional[str] = None) -> Dict[str, Any]:
     """
     【全局自动轮换配置】持久化原子保存自动轮换七态模式 ('gemini' | 'ultra_only' | 'paid_pro' | 'opus_55' | 'all_pro' | 'free_only' | 'off')。
@@ -704,7 +712,9 @@ def get_hub_settings() -> Dict[str, Any]:
         "auto_verify_expired": False,
         "hide_exhausted": False,
         "table_density": "standard",
+        "page_size": 20,
         "fleet_sync_enabled": False,
+        "fleet_state_sync_enabled": True,
         "fleet_node_slot": "auto",
         "theme_mode": "system",
         "language": "system",
@@ -736,6 +746,8 @@ def get_hub_settings() -> Dict[str, Any]:
     defaults["dismissed_update_version"] = str(defaults.get("dismissed_update_version") or "").strip()
     defaults["theme_mode"] = _normalize_theme_mode_pref(defaults.get("theme_mode", "system"))
     defaults["language"] = _normalize_language_pref(defaults.get("language", "system"))
+    defaults["page_size"] = _normalize_page_size(defaults.get("page_size", 20))
+    defaults["fleet_state_sync_enabled"] = bool(defaults.get("fleet_state_sync_enabled", True))
     return defaults
 
 
@@ -763,6 +775,7 @@ def save_hub_settings(new_cfg: Dict[str, Any]) -> Dict[str, Any]:
         cfg["auto_update_enabled"] = bool(cfg.get("auto_update_enabled", False))
         cfg["dismissed_update_version"] = str(cfg.get("dismissed_update_version") or "").strip()
         cfg["fleet_sync_enabled"] = bool(cfg.get("fleet_sync_enabled", False))
+        cfg["fleet_state_sync_enabled"] = bool(cfg.get("fleet_state_sync_enabled", True))
         try:
             from core.fleet_sync import normalize_slot
             cfg["fleet_node_slot"] = normalize_slot(cfg.get("fleet_node_slot", "auto"))
@@ -770,6 +783,7 @@ def save_hub_settings(new_cfg: Dict[str, Any]) -> Dict[str, Any]:
             cfg["fleet_node_slot"] = "auto"
         cfg["theme_mode"] = _normalize_theme_mode_pref(cfg.get("theme_mode", "system"))
         cfg["language"] = _normalize_language_pref(cfg.get("language", "system"))
+        cfg["page_size"] = _normalize_page_size(cfg.get("page_size", 20))
         cfg["updated_at"] = int(time.time())
         atomic_write_json(HUB_SETTINGS_PATH, cfg)
     logger.info(f"💾 [控制台设置持久化] 已保存设置 -> {HUB_SETTINGS_PATH}")
@@ -810,20 +824,36 @@ def _fleet_live_active_email() -> str:
     return str((ENGINE.load_accounts() or {}).get("active_email") or "")
 
 
+def _notify_fleet_account_state_changed() -> None:
+    """Trigger non-blocking encrypted LAN/VLAN account state sync after local verification/credential/quota updates."""
+    try:
+        from core.fleet_sync import get_fleet_sync_guard
+        fg = get_fleet_sync_guard()
+        if fg.is_running:
+            fg.notify_account_state_changed(async_broadcast=True)
+    except Exception:
+        pass
+
+
 def sync_fleet_runtime_from_settings(cfg: Optional[Dict[str, Any]] = None) -> None:
     """Apply Multi-Device Sync (LAN/VLAN-only) settings live without restarting daemon."""
     try:
         from core.fleet_sync import get_fleet_sync_guard, normalize_slot
         cur = cfg if isinstance(cfg, dict) else get_hub_settings()
         enabled = bool(cur.get("fleet_sync_enabled", False))
+        state_sync_enabled = bool(cur.get("fleet_state_sync_enabled", True))
         slot = normalize_slot(cur.get("fleet_node_slot", "auto"))
         fg = get_fleet_sync_guard()
         if slot != "auto" or fg.preferred_slot != slot:
             fg.set_preferred_slot(slot)
+        fg.set_state_sync_enabled(state_sync_enabled)
         if enabled:
             fg.start_background_beacon(
                 active_email_fn=_fleet_live_active_email,
                 pool_emails_fn=lambda: list(((ENGINE.load_accounts() or {}).get("accounts") or {}).keys()),
+                export_account_states_fn=ENGINE.export_fleet_account_states,
+                apply_account_states_fn=ENGINE.apply_fleet_account_states,
+                state_sync_enabled=state_sync_enabled,
             )
         else:
             if fg.is_running:
@@ -1413,6 +1443,79 @@ class HubEngine:
                 s = str(em or "").strip().lower()
                 if s:
                     self._deleted_tombstones.discard(s)
+
+    def export_fleet_account_states(self) -> Dict[str, Dict[str, Any]]:
+        """Export non-deleted local account states for LAN/VLAN encrypted peer sync."""
+        data = self.load_accounts()
+        accounts = data.get("accounts") or {}
+        if not isinstance(accounts, dict):
+            return {}
+        with self.lock:
+            tombstones = set(self._deleted_tombstones)
+        out: Dict[str, Dict[str, Any]] = {}
+        for em, acc in accounts.items():
+            if not isinstance(acc, dict):
+                continue
+            em_l = str(em or "").strip().lower()
+            if not em_l or em_l in tombstones:
+                continue
+            out[em] = dict(acc)
+        return out
+
+    def apply_fleet_account_states(self, peer_records: Dict[str, Dict[str, Any]]) -> int:
+        """Merge newer verified/credential/quota states from LAN/VLAN peers without touching tombstones or device profiles."""
+        if not isinstance(peer_records, dict) or not peer_records:
+            return 0
+        from core.fleet_sync import merge_synced_account_state
+
+        changed_emails: List[str] = []
+        active_cred_update: Optional[Tuple[str, str, str, int]] = None
+        with self.lock:
+            data = self.load_accounts()
+            accounts = data.get("accounts")
+            if not isinstance(accounts, dict) or not accounts:
+                return 0
+            active_email = str(data.get("active_email") or "").strip().lower()
+            low_to_key = {str(k).strip().lower(): k for k in accounts.keys()}
+            for raw_em, remote_st in peer_records.items():
+                em_l = str(raw_em or "").strip().lower()
+                if not em_l or em_l in self._deleted_tombstones:
+                    continue
+                canon_key = low_to_key.get(em_l)
+                if not canon_key:
+                    continue
+                acc = accounts.get(canon_key)
+                if not isinstance(acc, dict):
+                    continue
+                was_blocked = bool(acc.get("validation_blocked", False))
+                changed, tags = merge_synced_account_state(acc, remote_st)
+                if not changed:
+                    continue
+                changed_emails.append(canon_key)
+                if "validation" in tags:
+                    now_blocked = bool(acc.get("validation_blocked", False))
+                    if was_blocked and not now_blocked:
+                        logger.info(f"🤝 [LAN 状态协同] 友机已解除风控或实测健康，自动同步复权: {canon_key}")
+                        self._set_unblock_state(canon_key, status="unblocked", reason="OK", recovered_ts=int(time.time()))
+                    elif not was_blocked and now_blocked:
+                        logger.info(f"🛡️ [LAN 状态协同] 友机探测触发临时验证，同步风控熔断状态: {canon_key}")
+                if "credentials" in tags and em_l == active_email:
+                    at = str(acc.get("access_token") or "")
+                    rt = str(acc.get("refresh_token") or "")
+                    exp = int(acc.get("expiry_timestamp") or acc.get("expires_at") or 0)
+                    if at and rt:
+                        active_cred_update = (canon_key, at, rt, exp)
+
+            if changed_emails:
+                self.save_accounts(data)
+
+        if active_cred_update:
+            try:
+                self.sync_active_credentials_to_system(*active_cred_update)
+            except Exception as e:
+                logger.debug(f"LAN 同步更新当前活跃账号系统凭据跳过: {e}")
+
+        return len(changed_emails)
 
     def save_accounts(self, data: Dict[str, Any]) -> bool:
         with self.lock:
@@ -3103,9 +3206,11 @@ class HubEngine:
                     target["validation_url"] = None
                     target["validation_blocked_reason"] = None
                     target["validation_cooldown_until"] = 0
+                    target["validation_updated_ts"] = int(time.time())
                     self._hydrate_recovered_quotas(target, quotas, resets)
                     self.save_accounts(latest_data)
             self._sync_antigravity_tools_cache(acc_id, validation_blocked=False)
+            _notify_fleet_account_state_changed()
             self._trigger_post_unblock_quota_refresh(email)
             self._set_unblock_state(
                 email,
@@ -3209,9 +3314,11 @@ class HubEngine:
                         target["validation_url"] = fresh_val_url
                         target["validation_blocked"] = True
                         target["validation_blocked_reason"] = "VALIDATION_REQUIRED"
+                        target["validation_updated_ts"] = int(time.time())
                     self.save_accounts(latest_data)
             if fresh_val_url:
                 self._sync_antigravity_tools_cache(acc_id, validation_blocked=True, val_url=fresh_val_url)
+                _notify_fleet_account_state_changed()
 
         status_code = "validation_required" if is_val_required else "probe_error"
         reason_code = "VALIDATION_REQUIRED" if is_val_required else "NETWORK_OR_EMPTY"
@@ -3346,9 +3453,11 @@ class HubEngine:
                             target["validation_url"] = None
                             target["validation_blocked_reason"] = None
                             target["validation_cooldown_until"] = 0
+                            target["validation_updated_ts"] = int(time.time())
                             self._hydrate_recovered_quotas(target, q_res, r_res)
                             self.save_accounts(latest_data)
                     self._sync_antigravity_tools_cache(acc_id, validation_blocked=False)
+                    _notify_fleet_account_state_changed()
                     if not fixed_mode:
                         self._trigger_post_unblock_quota_refresh(email)
                     self._set_unblock_state(
@@ -3584,6 +3693,7 @@ class HubEngine:
             acc["validation_url"] = resolved_url
             acc["validation_blocked_reason"] = "VALIDATION_REQUIRED"
             acc["validation_cooldown_until"] = int(time.time()) + VALIDATION_COOLDOWN_SECONDS
+            acc["validation_updated_ts"] = int(time.time())
             self._sync_antigravity_tools_cache(acc_id, validation_blocked=True, val_url=resolved_url)
             logger.error(f"🚨 [风控捕获] 账号 {email} 触发 Google VALIDATION_REQUIRED，已熔断并冷却 10 分钟！解封地址: {resolved_url}")
             return False
@@ -3640,6 +3750,7 @@ class HubEngine:
             acc["validation_url"] = None
             acc["validation_blocked_reason"] = None
             acc["validation_cooldown_until"] = 0
+            acc["validation_updated_ts"] = int(time.time())
             if was_blocked:
                 logger.info(f"🎉 [风控自愈复权] 账号 {email} 探测配额成功，已自动清除 validation_blocked！")
             self._sync_antigravity_tools_cache(acc_id, validation_blocked=False)
@@ -4104,6 +4215,8 @@ class HubEngine:
                 "global_reset_detected": bool(st_snap.get("global_reset_detected")),
             }
             logger.info(f"✅ 配额异步错峰刷新完成 ({mode})！成功: {st_snap.get('success', 0)}/{st_snap.get('total', 0)}")
+            if int(st_snap.get("success", 0)) > 0 or st_snap.get("recovered") or st_snap.get("blocked"):
+                _notify_fleet_account_state_changed()
         finally:
             with self._refresh_lock:
                 st = self._refresh_state
@@ -5581,6 +5694,7 @@ def render_dashboard_html(accept_language: str = "") -> str:
     theme_pref_raw = _normalize_theme_mode_pref(hub_cfg.get("theme_mode", "system"))
     theme_pref = "dark" if theme_pref_raw == "dark" else ("light" if theme_pref_raw == "light" else "auto")
     mask_pref = "1" if bool(hub_cfg.get("account_mask", False)) else "0"
+    page_size = _normalize_page_size(hub_cfg.get("page_size", 20))
 
     eff_lang = resolve_ssr_language(accept_language)
     is_en = (eff_lang == "en")
@@ -5601,9 +5715,9 @@ def render_dashboard_html(accept_language: str = "") -> str:
 
     css_text = _load_dashboard_css()
     js_text = _load_dashboard_js()
-    pag_hidden = " hidden" if total_count <= 20 else ""
-    sc_hidden = " hidden" if total_count > 20 else ""
-    total_pages = max(1, (total_count + 19) // 20)
+    pag_hidden = " hidden" if total_count <= page_size else ""
+    sc_hidden = " hidden" if total_count > page_size else ""
+    total_pages = max(1, (total_count + page_size - 1) // page_size)
 
     add_btn_label = "+ Add" if is_en else "+ 添加"
     add_btn_title = "Add or import accounts" if is_en else "添加或导入账号"
@@ -5625,6 +5739,9 @@ def render_dashboard_html(accept_language: str = "") -> str:
     sel_lg_sys = " selected" if lang_pref == "system" else ""
     sel_lg_en = " selected" if lang_pref == "en" else ""
     sel_lg_zh = " selected" if lang_pref == "zh-CN" else ""
+    sel_ps_10 = " selected" if page_size == 10 else ""
+    sel_ps_15 = " selected" if page_size == 15 else ""
+    sel_ps_20 = " selected" if page_size == 20 else ""
 
     imp_title = "Add / Import Account" if is_en else "账号导入与纳管"
     imp_tab_oauth = "Google OAuth" if is_en else "Google 授权"
@@ -5659,6 +5776,7 @@ def render_dashboard_html(accept_language: str = "") -> str:
     cfg_lbl_fleet = "Multi-Device Sync (LAN/VLAN)" if is_en else "局域网多机防撞号"
     cfg_lbl_theme = "Theme" if is_en else "外观主题"
     cfg_lbl_lang = "Language" if is_en else "界面语言"
+    cfg_lbl_page_size = "Accounts / Page" if is_en else "每页显示数量"
     cfg_opt_sys = "Follow System" if is_en else "跟随系统"
     cfg_opt_dark = "Dark" if is_en else "暗色"
     cfg_opt_light = "Light" if is_en else "亮色"
@@ -5695,7 +5813,7 @@ def render_dashboard_html(accept_language: str = "") -> str:
     conf_ok = "Confirm" if is_en else "确定"
 
     return f"""<!DOCTYPE html>
-<html lang="{eff_lang}" data-lang-pref="{lang_pref}" data-theme="{theme_pref}" data-theme-pref="{theme_pref}" data-account-mask="{mask_pref}">
+<html lang="{eff_lang}" data-lang-pref="{lang_pref}" data-theme="{theme_pref}" data-theme-pref="{theme_pref}" data-account-mask="{mask_pref}" data-page-size="{page_size}">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
@@ -5828,7 +5946,7 @@ def render_dashboard_html(accept_language: str = "") -> str:
                     <kbd>J/K</kbd> 选择 <kbd>Enter</kbd> 切换 <kbd>/</kbd> 搜索 <kbd>?</kbd> 帮助
                 </span>
                 <div id="pagination-bar" class="pagination-inline"{pag_hidden}>
-                    <span class="page-size-tag">20 / 页</span>
+                    <span class="page-size-tag">{page_size} / 页</span>
                     <span id="page-info">1 / {total_pages}</span>
                     <button type="button" id="btn-prev-page" class="btn-page" onclick="changePage(-1)" disabled>‹</button>
                     <button type="button" id="btn-next-page" class="btn-page" onclick="changePage(1)" disabled>›</button>
@@ -6021,6 +6139,14 @@ def render_dashboard_html(accept_language: str = "") -> str:
                                 <option value="system"{sel_lg_sys}>{cfg_opt_sys}</option>
                                 <option value="en"{sel_lg_en}>English</option>
                                 <option value="zh-CN"{sel_lg_zh}>简体中文</option>
+                            </select>
+                        </div>
+                        <div class="cfg-row">
+                            <label for="cfg-page-size">{cfg_lbl_page_size}</label>
+                            <select id="cfg-page-size" class="flt-select">
+                                <option value="10"{sel_ps_10}>10</option>
+                                <option value="15"{sel_ps_15}>15</option>
+                                <option value="20"{sel_ps_20}>20 ({'Default' if is_en else '默认'})</option>
                             </select>
                         </div>
                     </div>
@@ -6703,8 +6829,9 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                     rot_cfg = set_auto_rotation_config(mode=data["mode"])
                 else:
                     rot_cfg = get_auto_rotation_config()
-                if "fleet_sync_enabled" in data or "fleet_node_slot" in data:
+                if "fleet_sync_enabled" in data or "fleet_node_slot" in data or "fleet_state_sync_enabled" in data:
                     sync_fleet_runtime_from_settings(updated)
+                    _notify_fleet_account_state_changed()
                 if not prev_warmup and bool(updated.get("hourly_warmup", False)):
                     threading.Thread(
                         target=ENGINE.run_hourly_staggered_warmup,
@@ -7126,6 +7253,7 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                 if email:
                     ENGINE.clear_deleted_tombstones([email])
                 threading.Thread(target=ENGINE.refresh_all_quotas, daemon=True).start()
+                _notify_fleet_account_state_changed()
             self.send_response(200 if ok else 400)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.end_headers()
@@ -7139,6 +7267,7 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                 if email:
                     ENGINE.clear_deleted_tombstones([email])
                 threading.Thread(target=ENGINE.refresh_all_quotas, daemon=True).start()
+                _notify_fleet_account_state_changed()
             self.send_response(200 if ok else 400)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.end_headers()

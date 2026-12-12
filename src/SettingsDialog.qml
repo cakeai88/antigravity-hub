@@ -42,6 +42,7 @@ Dialog {
     property string selectedStrategy: "highest-quota"
     property string selectedThemeMode: "system"
     property string selectedLang: "system"
+    property int selectedPageSize: 20
     property int selectedAutoRefresh: 0
     property string selectedFleetSlot: "auto"
 
@@ -55,6 +56,11 @@ Dialog {
         if (low.indexOf("zh") === 0) return "zh-CN";
         if (low.indexOf("en") === 0) return "en";
         return "system";
+    }
+
+    function normalizePageSize(rawVal) {
+        var n = Number(rawVal);
+        return (n === 10 || n === 15 || n === 20) ? n : 20;
     }
 
     function cycleFleetSlot() {
@@ -85,6 +91,7 @@ Dialog {
         syncComboToValue(strategyCombo, selectedStrategy, 0);
         syncComboToValue(themeModeCombo, selectedThemeMode, 0);
         syncComboToValue(languageCombo, selectedLang, 0);
+        syncComboToValue(pageSizeCombo, selectedPageSize, 2);
         syncComboToValue(autoRefreshCombo, selectedAutoRefresh, 0);
     }
 
@@ -129,6 +136,7 @@ Dialog {
                (strategyCombo.popup && strategyCombo.popup.visible) ||
                (themeModeCombo.popup && themeModeCombo.popup.visible) ||
                (languageCombo.popup && languageCombo.popup.visible) ||
+               (pageSizeCombo.popup && pageSizeCombo.popup.visible) ||
                (autoRefreshCombo.popup && autoRefreshCombo.popup.visible);
     }
 
@@ -137,6 +145,7 @@ Dialog {
         if (strategyCombo.popup && strategyCombo.popup.visible) { strategyCombo.popup.close(); return true; }
         if (themeModeCombo.popup && themeModeCombo.popup.visible) { themeModeCombo.popup.close(); return true; }
         if (languageCombo.popup && languageCombo.popup.visible) { languageCombo.popup.close(); return true; }
+        if (pageSizeCombo.popup && pageSizeCombo.popup.visible) { pageSizeCombo.popup.close(); return true; }
         if (autoRefreshCombo.popup && autoRefreshCombo.popup.visible) { autoRefreshCombo.popup.close(); return true; }
         return false;
     }
@@ -468,8 +477,9 @@ Dialog {
         initialMasked = (backend ? Boolean(backend.masked) : Boolean(s.account_mask || false));
         maskSwitch.checked = initialMasked;
 
-        // 8. Auto Refresh Policy (quota_stale_refresh_sec, safe default 0 = Manual only)
+        // 8. Auto Refresh Policy & Rows Per Page (safe defaults: 0 = Manual only, 20/page)
         selectedAutoRefresh = (s.quota_stale_refresh_sec !== undefined) ? Number(s.quota_stale_refresh_sec) : 0;
+        selectedPageSize = normalizePageSize(s.page_size !== undefined ? s.page_size : 20);
 
         // 9. Multi-Device Sync (LAN/VLAN only, default OFF)
         fleetSyncSwitch.checked = Boolean(s.fleet_sync_enabled || false);
@@ -525,6 +535,7 @@ Dialog {
             "account_mask": isMasked,
             "theme_mode": chosenTheme,
             "language": chosenLang,
+            "page_size": normalizePageSize(selectedPageSize),
             "quota_stale_refresh_sec": chosenAutoRefresh,
             "fleet_sync_enabled": isFleetSync,
             "fleet_node_slot": chosenFleetSlot,
@@ -634,7 +645,7 @@ Dialog {
 
                         Text {
                             id: settingsVerText
-                            text: qsTr("v%1").arg(Qt.application.version || "5.8.6")
+                            text: qsTr("v%1").arg(Qt.application.version || "5.9.0")
                             font.family: root.monoFontFamily
                             font.pixelSize: 10
                             renderType: Text.NativeRendering
@@ -1603,6 +1614,40 @@ Dialog {
                                                     translator.setLanguage(val);
                                                 }
                                             });
+                                        }
+                                    }
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                spacing: 4
+
+                                Text {
+                                    text: qsTr("Accounts / Page")
+                                    font.family: root.uiFontFamily
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                    renderType: Text.NativeRendering
+                                    color: root.text2Col
+                                }
+
+                                OmarchyComboBox {
+                                    id: pageSizeCombo
+                                    objectName: "pageSizeCombo"
+                                    openUpward: true
+                                    Layout.fillWidth: true
+                                    model: [
+                                        { text: qsTr("10 / page"), value: 10 },
+                                        { text: qsTr("15 / page"), value: 15 },
+                                        { text: qsTr("20 / page (Default)"), value: 20 }
+                                    ]
+                                    onModelChanged: root.syncComboToValue(pageSizeCombo, root.selectedPageSize, 2)
+                                    onActivated: function(idx) {
+                                        var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
+                                        if (tIdx >= 0 && tIdx < model.length) {
+                                            root.selectedPageSize = root.normalizePageSize(model[tIdx].value);
                                         }
                                     }
                                 }

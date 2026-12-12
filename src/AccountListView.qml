@@ -28,7 +28,13 @@ Item {
     readonly property int colClaudeWidth: 135
     readonly property int colActionWidth: 50
     readonly property int rowHeight: 38
-    readonly property int pageSize: 20
+    readonly property int defaultPageSize: 20
+    readonly property int pageSize: {
+        var raw = (backend && backend.settings && backend.settings.page_size !== undefined)
+                  ? Number(backend.settings.page_size)
+                  : defaultPageSize;
+        return (raw === 10 || raw === 15 || raw === 20) ? raw : defaultPageSize;
+    }
     property int currentPageIndex: 0
     readonly property int pageCount: Math.max(1, Math.ceil(listView.count / pageSize))
     readonly property int currentPage: Math.max(0, Math.min(pageCount - 1, currentPageIndex))
@@ -37,6 +43,13 @@ Item {
         currentPageIndex = Math.max(0, Math.min(pageCount - 1, p));
         listView.contentY = 0;
         clearKeyboardFocus();
+    }
+
+    onPageSizeChanged: {
+        if (currentPageIndex >= pageCount) {
+            currentPageIndex = Math.max(0, pageCount - 1);
+        }
+        listView.contentY = 0;
     }
 
     onPageCountChanged: {
@@ -2850,13 +2863,13 @@ Item {
                     }
                 }
 
-                // 右侧 B: > 20 条时显示紧凑内联分页器 (20/页 · X/Y [‹] [›])
+                // 右侧 B: > pageSize 条时显示紧凑内联分页器 (N/page · X/Y [‹] [›])
                 RowLayout {
                     visible: listView.count > accountListView.pageSize
                     spacing: 5
 
                     Text {
-                        text: qsTr("20/page") + " · " + (accountListView.currentPage + 1) + "/" + accountListView.pageCount
+                        text: qsTr("%1/page").arg(accountListView.pageSize) + " · " + (accountListView.currentPage + 1) + "/" + accountListView.pageCount
                         font.family: theme.monoFont
                         font.pixelSize: 10
                         renderType: Text.NativeRendering

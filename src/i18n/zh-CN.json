@@ -489,5 +489,11 @@
   "Enable at My Own Risk": "我已知晓风险并启用",
   "Opt-in automation active (ToS risk acknowledged; at your own risk)": "已开启可选自动化（已确认服务条款风险，责任自负）",
   "Details": "详情",
-  "Hide": "收起"
+  "Hide": "收起",
+  "%1/page": "%1/页",
+  "Accounts / Page": "每页显示数量",
+  "10 / page": "10 / 页",
+  "15 / page": "15 / 页",
+  "20 / page (Default)": "20 / 页 (默认)",
+  "Drain-First (Lowest W + Full 5H)": "用尽优先 (周最低+5H满)"
 }

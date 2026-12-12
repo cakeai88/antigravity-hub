@@ -495,5 +495,11 @@
   "Enable at My Own Risk": "Enable at My Own Risk",
   "Opt-in automation active (ToS risk acknowledged; at your own risk)": "Opt-in automation active (ToS risk acknowledged; at your own risk)",
   "Details": "Details",
-  "Hide": "Hide"
+  "Hide": "Hide",
+  "%1/page": "%1/page",
+  "Accounts / Page": "Accounts / Page",
+  "10 / page": "10 / page",
+  "15 / page": "15 / page",
+  "20 / page (Default)": "20 / page (Default)",
+  "Drain-First (Lowest W + Full 5H)": "Drain-First (Lowest W + Full 5H)"
 }

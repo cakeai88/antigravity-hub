@@ -249,6 +249,7 @@
         hideExhausted: false,
         defaultSort: 'gemini_5h_desc',
         currentSortMode: 'default',
+        pageSize: PAGE_SIZE,
         currentPage: 1,
         selectedEmails: new Set(),
         focusedEmail: '',
@@ -368,12 +369,22 @@
         } catch (e) {}
     }
 
+    function normalizePageSize(rawVal) {
+        const n = parseInt(String(rawVal || PAGE_SIZE), 10);
+        return (n === 10 || n === 15 || n === 20) ? n : PAGE_SIZE;
+    }
+
+    function getPageSize() {
+        return normalizePageSize(state.pageSize);
+    }
+
     function initFromQueryAndStorage() {
         const params = new URLSearchParams(window.location.search || '');
         const qTheme = params.get('theme');
         const qMasked = params.get('masked');
         const qLang = params.get('lang');
         const qRefresh = params.get('refresh');
+        const qPageSize = params.get('page_size');
 
         const docThemeAttr = document.documentElement.getAttribute('data-theme-pref');
         const savedTheme = lsGet('hub_theme', 'auto');
@@ -421,6 +432,15 @@
         if (state.defaultSort && state.defaultSort !== 'default') {
             state.currentSortMode = state.defaultSort;
         }
+        const docPageSize = document.documentElement.getAttribute('data-page-size');
+        if (qPageSize !== null && qPageSize.trim() !== '') {
+            state.pageSize = normalizePageSize(qPageSize);
+        } else if (docPageSize !== null && docPageSize.trim() !== '') {
+            state.pageSize = normalizePageSize(docPageSize);
+        } else {
+            state.pageSize = normalizePageSize(lsGet('hub_page_size', String(PAGE_SIZE)));
+        }
+        document.documentElement.setAttribute('data-page-size', String(state.pageSize));
     }
 
     function resolveEffectiveTheme(pref) {
@@ -544,8 +564,9 @@
         }
 
         // Pagination tag
+        const curPageSize = getPageSize();
         const pageTag = document.querySelector('#pagination-bar .page-size-tag');
-        if (pageTag) pageTag.textContent = isEn ? '20 / page' : '20 / 页';
+        if (pageTag) pageTag.textContent = isEn ? (curPageSize + ' / page') : (curPageSize + ' / 页');
 
         // Settings modal title, sections, labels, selects & buttons
         setText('#settings-modal-title', isEn ? 'Preferences' : '控制台设置');
@@ -572,6 +593,7 @@
             'cfg-fleet-sync': 'Multi-Device Sync (LAN/VLAN)',
             'cfg-theme': 'Theme',
             'cfg-language': 'Language',
+            'cfg-page-size': 'Accounts / Page',
             'cfg-update-notify': 'Notify when a new version is available',
             'cfg-auto-update': 'Auto-update seamlessly when available'
         } : {
@@ -590,6 +612,7 @@
             'cfg-fleet-sync': '局域网多机防撞号',
             'cfg-theme': '外观主题',
             'cfg-language': '界面语言',
+            'cfg-page-size': '每页显示数量',
             'cfg-update-notify': '新版本默认升级提示',
             'cfg-auto-update': '发现新版本自动无缝升级'
         };
@@ -627,6 +650,9 @@
         setOpts('cfg-language', isEn
             ? { system: 'Follow System', en: 'English', 'zh-CN': '简体中文' }
             : { system: '跟随系统', en: 'English', 'zh-CN': '简体中文' });
+        setOpts('cfg-page-size', isEn
+            ? { '10': '10', '15': '15', '20': '20 (Default)' }
+            : { '10': '10', '15': '15', '20': '20 (默认)' });
 
         const fleetSlotBtn = document.getElementById('cfg-fleet-slot-btn');
         if (fleetSlotBtn) {
@@ -1290,13 +1316,14 @@
             }
         });
 
+        const pageSize = getPageSize();
         const totalMatched = matched.length;
-        const totalPages = Math.max(1, Math.ceil(totalMatched / PAGE_SIZE));
+        const totalPages = Math.max(1, Math.ceil(totalMatched / pageSize));
         if (state.currentPage > totalPages) state.currentPage = totalPages;
         if (state.currentPage < 1) state.currentPage = 1;
 
-        const startIdx = (state.currentPage - 1) * PAGE_SIZE;
-        const endIdx = startIdx + PAGE_SIZE;
+        const startIdx = (state.currentPage - 1) * pageSize;
+        const endIdx = startIdx + pageSize;
         matched.forEach((row, idx) => {
             const visible = idx >= startIdx && idx < endIdx;
             row.hidden = !visible;
@@ -1346,13 +1373,15 @@
 
         const pagBar = document.getElementById('pagination-bar');
         const shortcutsHint = document.getElementById('footer-shortcuts');
-        const needPagination = totalMatched > PAGE_SIZE;
+        const needPagination = totalMatched > pageSize;
         if (pagBar) {
             pagBar.hidden = !needPagination;
         }
         if (shortcutsHint) {
             shortcutsHint.hidden = needPagination;
         }
+        const pageTagEl = document.querySelector('#pagination-bar .page-size-tag');
+        if (pageTagEl) pageTagEl.textContent = (state.lang === 'en') ? (pageSize + ' / page') : (pageSize + ' / 页');
 
         const pageInfo = document.getElementById('page-info') || document.getElementById('page-indicator');
         if (pageInfo) pageInfo.textContent = state.currentPage + ' / ' + totalPages;
@@ -1362,7 +1391,7 @@
         if (btnPrev) btnPrev.disabled = state.currentPage <= 1;
         if (btnNext) btnNext.disabled = state.currentPage >= totalPages;
 
-        const displayRowCount = totalMatched > 0 ? Math.min(PAGE_SIZE, totalMatched) : allRows.length;
+        const displayRowCount = totalMatched > 0 ? Math.min(pageSize, totalMatched) : allRows.length;
         state.lastEffectiveRowCount = displayRowCount;
         restoreSelectionState();
         applyFocusHighlight();
@@ -1454,9 +1483,10 @@
                 scheduleSyncScrollbarGutter();
                 return;
             }
+            const pageSize = getPageSize();
             const rawCount = typeof totalRows === 'number' ? totalRows : getEffectiveRowCountForHeight();
             const count = rawCount > 0 ? rawCount : 15;
-            const visibleRows = Math.max(9, Math.min(PAGE_SIZE, count));
+            const visibleRows = Math.max(9, Math.min(pageSize, count));
             const batchBar = document.getElementById('batch-action-bar');
             const offlineBar = document.getElementById('offline-banner');
             const batchVisible = Boolean(batchBar && !batchBar.hidden);
@@ -1486,14 +1516,14 @@
             const measureAndSync = () => {
                 _heightMeasureRafId = 0;
                 try {
-                    if (count <= PAGE_SIZE) {
+                    if (count <= pageSize) {
                         const tw = getTableWrap();
                         const viewH = document.documentElement ? document.documentElement.clientHeight : 0;
                         if (tw && viewH > 0 && tw.clientHeight > 0 && tw.scrollHeight > tw.clientHeight + 1) {
                             if (Math.abs(viewH - baseTargetH) <= 24) {
                                 const overflow = Math.ceil(tw.scrollHeight - tw.clientHeight);
                                 const domBasedH = Math.ceil(viewH + overflow);
-                                const maxAllowedH = chromeBase + PAGE_SIZE * 38 + extraH + 40;
+                                const maxAllowedH = chromeBase + pageSize * 38 + extraH + 40;
                                 if (domBasedH > _lastPostedHeight && domBasedH <= maxAllowedH) {
                                     _lastPostedHeight = domBasedH;
                                     bridge.postMessage(domBasedH);
@@ -2929,6 +2959,8 @@
         if (cfgTheme) cfgTheme.value = state.theme;
         const cfgLang = document.getElementById('cfg-language') || document.getElementById('cfg-lang');
         if (cfgLang) cfgLang.value = state.langPref;
+        const cfgPageSize = document.getElementById('cfg-page-size');
+        if (cfgPageSize) cfgPageSize.value = String(getPageSize());
         const ackCbInit = document.getElementById('cfg-tos-ack');
         if (ackCbInit) ackCbInit.checked = Boolean(state.tosRiskAcknowledged);
         state.tosBannerExpanded = false;
@@ -2977,6 +3009,7 @@
             if (cfgHide && cfg.hide_exhausted !== undefined) cfgHide.checked = Boolean(cfg.hide_exhausted);
             if (cfgTheme && cfg.theme_mode !== undefined) cfgTheme.value = normalizeThemePref(cfg.theme_mode);
             if (cfgLang && cfg.language !== undefined) cfgLang.value = normalizeLangPref(cfg.language);
+            if (cfgPageSize && cfg.page_size !== undefined) cfgPageSize.value = String(normalizePageSize(cfg.page_size));
             state.tosRiskAcknowledged = Boolean(cfg.tos_risk_acknowledged);
             if (ackCbInit) ackCbInit.checked = state.tosRiskAcknowledged;
             const fleetCb = document.getElementById('cfg-fleet-sync');
@@ -3047,6 +3080,8 @@
         const themeVal = normalizeThemePref(document.getElementById('cfg-theme') ? document.getElementById('cfg-theme').value : state.theme);
         const langEl = document.getElementById('cfg-language') || document.getElementById('cfg-lang');
         const langPref = normalizeLangPref(langEl ? langEl.value : state.langPref);
+        const pageSizeEl = document.getElementById('cfg-page-size');
+        const chosenPageSize = normalizePageSize(pageSizeEl ? pageSizeEl.value : getPageSize());
         const rotStrategy = document.getElementById('cfg-rot-strategy') ? document.getElementById('cfg-rot-strategy').value : 'highest-quota';
 
         const hasRisky = (rotMode !== 'off') || hourlyWarmup || (normAutoRefresh > 0) || bgUsage;
@@ -3080,6 +3115,12 @@
         lsSet('hub_hide_exhausted', hideEx ? '1' : '0');
         applyTheme(themeVal);
         applyLanguage(langPref, true);
+        if (state.pageSize !== chosenPageSize) {
+            state.pageSize = chosenPageSize;
+            state.currentPage = 1;
+        }
+        lsSet('hub_page_size', String(chosenPageSize));
+        document.documentElement.setAttribute('data-page-size', String(chosenPageSize));
         filterTable();
 
         try {
@@ -3103,6 +3144,7 @@
                     account_mask: maskChecked,
                     theme_mode: themeVal === 'auto' ? 'system' : themeVal,
                     language: langPref,
+                    page_size: chosenPageSize,
                     quota_stale_refresh_sec: normAutoRefresh,
                     hide_exhausted: state.hideExhausted,
                     tos_risk_acknowledged: state.tosRiskAcknowledged

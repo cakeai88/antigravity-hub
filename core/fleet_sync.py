@@ -25,7 +25,10 @@ Design guarantees:
      automatically appear once >= 2 machines sharing the account pool are detected.
 """
 
+import base64
+import copy
 import hashlib
+import hmac
 import ipaddress
 import json
 import logging
@@ -102,6 +105,213 @@ def email_fingerprint(email: Any) -> str:
     if not em:
         return ""
     return hashlib.sha256(f"aghub:v1:{em}".encode("utf-8")).hexdigest()[:24]
+
+
+def _account_sync_keys(email: str) -> Tuple[bytes, bytes]:
+    """Derive per-account symmetric encryption and HMAC keys from canonical lowercased email."""
+    em = str(email or "").strip().lower()
+    enc_key = hashlib.sha256(f"aghub:acct-sync-enc:v1:{em}".encode("utf-8")).digest()
+    mac_key = hashlib.sha256(f"aghub:acct-sync-mac:v1:{em}".encode("utf-8")).digest()
+    return enc_key, mac_key
+
+
+def _xor_keystream(enc_key: bytes, nonce: bytes, length: int) -> bytes:
+    out = bytearray()
+    counter = 0
+    while len(out) < length:
+        block = hashlib.sha256(enc_key + nonce + counter.to_bytes(4, "little")).digest()
+        out.extend(block)
+        counter += 1
+    return bytes(out[:length])
+
+
+def encrypt_account_sync_record(email: str, state: Dict[str, Any]) -> str:
+    """Encrypt and authenticate a single account state snapshot so only peers holding the email can read it."""
+    em = str(email or "").strip().lower()
+    if not em or not isinstance(state, dict):
+        return ""
+    fp_bytes = email_fingerprint(em).encode("ascii")
+    enc_key, mac_key = _account_sync_keys(em)
+    nonce = secrets.token_bytes(16)
+    plaintext = json.dumps(state, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    stream = _xor_keystream(enc_key, nonce, len(plaintext))
+    ciphertext = bytes(a ^ b for a, b in zip(plaintext, stream))
+    tag = hmac.new(mac_key, b"v1:" + fp_bytes + b":" + nonce + ciphertext, hashlib.sha256).digest()
+    return base64.b64encode(nonce + tag + ciphertext).decode("ascii")
+
+
+def decrypt_account_sync_record(email: str, blob_b64: str) -> Optional[Dict[str, Any]]:
+    """Verify HMAC and decrypt an incoming per-account LAN sync record."""
+    em = str(email or "").strip().lower()
+    if not em or not blob_b64:
+        return None
+    try:
+        raw = base64.b64decode(blob_b64.encode("ascii"), validate=True)
+    except Exception:
+        return None
+    if len(raw) < 48:
+        return None
+    nonce = raw[:16]
+    tag = raw[16:48]
+    ciphertext = raw[48:]
+    fp_bytes = email_fingerprint(em).encode("ascii")
+    enc_key, mac_key = _account_sync_keys(em)
+    expected_tag = hmac.new(mac_key, b"v1:" + fp_bytes + b":" + nonce + ciphertext, hashlib.sha256).digest()
+    if not hmac.compare_digest(tag, expected_tag):
+        return None
+    stream = _xor_keystream(enc_key, nonce, len(ciphertext))
+    plaintext = bytes(a ^ b for a, b in zip(ciphertext, stream))
+    try:
+        obj = json.loads(plaintext.decode("utf-8"))
+    except Exception:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+_SYNCABLE_CREDENTIAL_FIELDS = (
+    "refresh_token",
+    "access_token",
+    "expires_at",
+    "expiry_timestamp",
+    "aicode_scope_missing",
+)
+_SYNCABLE_QUOTA_FIELDS = (
+    "gemini",
+    "claude",
+    "gemini4",
+    "tier",
+    "tier_display",
+    "is_ultra",
+    "pro",
+    "paid_tier_id",
+    "paid_tier_name",
+    "has_5h",
+    "has_neon",
+    "hdy_only",
+    "claude_disabled",
+    "claude_models",
+    "claude_version",
+    "region_restricted",
+    "region_code",
+    "region_reason",
+    "region_change_url",
+    "_region_checked_ts",
+    "_paid_tier_checked_ts",
+    "banned",
+    "ban_reason",
+    "disabled",
+    "disabled_reason",
+    "weekly_estimated",
+)
+
+
+def extract_syncable_account_state(acc: Dict[str, Any]) -> Dict[str, Any]:
+    """Extract wire-syncable verification, OAuth credential, quota, and tier state (never device_profile)."""
+    if not isinstance(acc, dict):
+        return {}
+    out: Dict[str, Any] = {
+        "validation_blocked": bool(acc.get("validation_blocked", False)),
+        "validation_url": acc.get("validation_url") if acc.get("validation_blocked") else None,
+        "validation_blocked_reason": acc.get("validation_blocked_reason") if acc.get("validation_blocked") else None,
+        "validation_cooldown_until": int(acc.get("validation_cooldown_until") or 0),
+        "validation_updated_ts": int(acc.get("validation_updated_ts") or 0),
+        "credentials_updated_ts": int(acc.get("credentials_updated_ts") or 0),
+        "last_refreshed_ts": int(acc.get("last_refreshed_ts") or 0),
+        "last_quota_source": str(acc.get("last_quota_source") or ""),
+        "last_warmup_ts": int(acc.get("last_warmup_ts") or 0),
+        "next_warmup_ts": int(acc.get("next_warmup_ts") or 0),
+    }
+    for key in _SYNCABLE_CREDENTIAL_FIELDS:
+        if key in acc:
+            out[key] = copy.deepcopy(acc.get(key))
+    for key in _SYNCABLE_QUOTA_FIELDS:
+        if key in acc:
+            out[key] = copy.deepcopy(acc.get(key))
+    return out
+
+
+def merge_synced_account_state(
+    local_acc: Dict[str, Any],
+    remote_state: Dict[str, Any],
+) -> Tuple[bool, List[str]]:
+    """
+    Deterministically merge a newer peer account state into local_acc.
+    Returns (changed, change_tags) with tags in {'validation', 'credentials', 'quota', 'warmup'}.
+    """
+    if not isinstance(local_acc, dict) or not isinstance(remote_state, dict):
+        return False, []
+
+    tags: List[str] = []
+    loc_ref_ts = int(local_acc.get("last_refreshed_ts") or 0)
+    rem_ref_ts = int(remote_state.get("last_refreshed_ts") or 0)
+
+    # 1. Validation / unblock state merge (monotonically resolved by validation_updated_ts / last_refreshed_ts)
+    loc_val_ts = max(int(local_acc.get("validation_updated_ts") or 0), loc_ref_ts)
+    rem_val_ts = max(int(remote_state.get("validation_updated_ts") or 0), rem_ref_ts)
+    if rem_val_ts > loc_val_ts:
+        rem_blocked = bool(remote_state.get("validation_blocked", False))
+        rem_url = remote_state.get("validation_url") if rem_blocked else None
+        rem_reason = remote_state.get("validation_blocked_reason") if rem_blocked else None
+        rem_cd = int(remote_state.get("validation_cooldown_until") or 0) if rem_blocked else 0
+        if (
+            bool(local_acc.get("validation_blocked", False)) != rem_blocked
+            or local_acc.get("validation_url") != rem_url
+            or int(local_acc.get("validation_cooldown_until") or 0) != rem_cd
+        ):
+            tags.append("validation")
+        local_acc["validation_blocked"] = rem_blocked
+        local_acc["validation_url"] = rem_url
+        local_acc["validation_blocked_reason"] = rem_reason
+        local_acc["validation_cooldown_until"] = rem_cd
+        local_acc["validation_updated_ts"] = rem_val_ts
+
+    # 2. OAuth credential merge (newer refresh/access tokens & aicode_scope_missing healing)
+    loc_cred_ts = max(int(local_acc.get("credentials_updated_ts") or 0), loc_ref_ts)
+    rem_cred_ts = max(int(remote_state.get("credentials_updated_ts") or 0), rem_ref_ts)
+    rem_rt = str(remote_state.get("refresh_token") or "").strip()
+    if rem_cred_ts > loc_cred_ts and rem_rt:
+        cred_changed = False
+        for key in _SYNCABLE_CREDENTIAL_FIELDS:
+            if key in remote_state and local_acc.get(key) != remote_state.get(key):
+                local_acc[key] = copy.deepcopy(remote_state.get(key))
+                cred_changed = True
+        local_acc["credentials_updated_ts"] = rem_cred_ts
+        if isinstance(local_acc.get("token"), dict):
+            tok = local_acc["token"]
+            if remote_state.get("access_token"):
+                tok["access_token"] = remote_state["access_token"]
+            tok["refresh_token"] = rem_rt
+            if remote_state.get("expiry_timestamp"):
+                tok["expiry_timestamp"] = remote_state["expiry_timestamp"]
+        if cred_changed:
+            tags.append("credentials")
+
+    # 3. Fresher quotas, tier, region, banned/disabled state (preserve local device_profile)
+    if rem_ref_ts > loc_ref_ts:
+        quota_changed = False
+        for key in _SYNCABLE_QUOTA_FIELDS:
+            if key in remote_state:
+                new_v = copy.deepcopy(remote_state.get(key))
+                if local_acc.get(key) != new_v:
+                    local_acc[key] = new_v
+                    quota_changed = True
+        local_acc["last_refreshed_ts"] = rem_ref_ts
+        src = str(remote_state.get("last_quota_source") or "").strip()
+        if src:
+            local_acc["last_quota_source"] = src if src.startswith("lan_sync") else "lan_sync"
+        if quota_changed or loc_ref_ts <= 0:
+            tags.append("quota")
+
+    # 4. Warmup schedule deduplication across LAN hosts
+    rem_wu = int(remote_state.get("last_warmup_ts") or 0)
+    loc_wu = int(local_acc.get("last_warmup_ts") or 0)
+    if rem_wu > loc_wu:
+        local_acc["last_warmup_ts"] = rem_wu
+        if int(remote_state.get("next_warmup_ts") or 0) > int(local_acc.get("next_warmup_ts") or 0):
+            local_acc["next_warmup_ts"] = int(remote_state.get("next_warmup_ts") or 0)
+        tags.append("warmup")
+
+    return (len(tags) > 0), tags
 
 
 def normalize_slot(raw_slot: Any) -> str:
@@ -271,6 +481,10 @@ class FleetSyncGuard:
 
         self._active_email_fn: Optional[Callable[[], str]] = None
         self._pool_emails_fn: Optional[Callable[[], Iterable[str]]] = None
+        self._state_sync_enabled: bool = True
+        self._export_account_states_fn: Optional[Callable[[], Dict[str, Dict[str, Any]]]] = None
+        self._apply_account_states_fn: Optional[Callable[[Dict[str, Dict[str, Any]]], int]] = None
+        self._peer_synced_pairs: Dict[Tuple[str, int], Tuple[str, str]] = {}
 
         if state_file_path is not None:
             self._state_file_path = state_file_path
@@ -393,6 +607,7 @@ class FleetSyncGuard:
                         "active_fp": rec.get("active_fp", ""),
                         "claiming_fp": rec.get("claiming_fp", ""),
                         "claiming_ts": rec.get("claiming_ts", 0.0),
+                        "acct_digest": rec.get("acct_digest", ""),
                         "ts": rec.get("ts", now),
                     }
             return {
@@ -403,6 +618,7 @@ class FleetSyncGuard:
                 "active_fp": email_fingerprint(self._active_email),
                 "claiming_fp": email_fingerprint(claiming_em),
                 "claiming_ts": self._claiming_ts if claiming_em else 0.0,
+                "acct_digest": self._compute_account_states_digest() if self._state_sync_enabled else "",
                 "ts": now,
                 "peers_cache": fresh_peers,
             }
@@ -449,6 +665,7 @@ class FleetSyncGuard:
             "active_fp": active_fp,
             "claiming_fp": claiming_fp,
             "claiming_ts": claim_ts,
+            "acct_digest": str(rec.get("acct_digest") or "").strip(),
             "ts": min(now, rec_ts),
         }
 
@@ -592,6 +809,7 @@ class FleetSyncGuard:
                 "active_fp": payload["active_fp"],
                 "claiming_fp": payload["claiming_fp"],
                 "claiming_ts": payload["claiming_ts"],
+                "acct_digest": payload.get("acct_digest", ""),
                 "ts": payload["ts"],
                 "peers_cache": payload.get("peers_cache") or {},
             }
@@ -848,17 +1066,222 @@ class FleetSyncGuard:
             ],
         }
 
+    def set_state_sync_enabled(self, enabled: bool) -> None:
+        with self._lock:
+            val = bool(enabled)
+            if self._state_sync_enabled != val:
+                self._state_sync_enabled = val
+                self._peer_synced_pairs.clear()
+
+    def _compute_account_states_digest(self) -> str:
+        with self._lock:
+            exp_fn = self._export_account_states_fn
+            enabled = self._state_sync_enabled
+        if not enabled or exp_fn is None:
+            return ""
+        try:
+            states = exp_fn() or {}
+        except Exception:
+            return ""
+        if not isinstance(states, dict) or not states:
+            return ""
+        rows: List[str] = []
+        for em, st in states.items():
+            if not isinstance(st, dict):
+                continue
+            fp = email_fingerprint(em)
+            v_ts = int(st.get("validation_updated_ts") or 0)
+            c_ts = int(st.get("credentials_updated_ts") or 0)
+            r_ts = int(st.get("last_refreshed_ts") or 0)
+            blk = 1 if st.get("validation_blocked") else 0
+            wu = int(st.get("last_warmup_ts") or 0)
+            rows.append(f"{fp}:{v_ts}:{c_ts}:{r_ts}:{blk}:{wu}")
+        rows.sort()
+        return hashlib.sha256("|".join(rows).encode("utf-8")).hexdigest()[:16]
+
+    def build_account_sync_bundle(self) -> Dict[str, Any]:
+        """Build encrypted, per-account HMAC-authenticated LAN/VLAN state bundle (zero plaintext emails)."""
+        with self._lock:
+            exp_fn = self._export_account_states_fn
+            state_enabled = self._state_sync_enabled and self._enabled
+            uid = self.node_uid
+        if not state_enabled or exp_fn is None:
+            return {"v": 1, "node_uid": uid, "digest": "", "items": [], "ts": int(time.time())}
+        try:
+            raw_states = exp_fn() or {}
+        except Exception:
+            raw_states = {}
+        items: List[Dict[str, str]] = []
+        digest_rows: List[str] = []
+        for em, raw_acc in raw_states.items():
+            em_l = str(em or "").strip().lower()
+            if not em_l or not isinstance(raw_acc, dict):
+                continue
+            fp = email_fingerprint(em_l)
+            sync_st = extract_syncable_account_state(raw_acc)
+            blob = encrypt_account_sync_record(em_l, sync_st)
+            if blob:
+                items.append({"fp": fp, "blob": blob})
+                digest_rows.append(
+                    f"{fp}:{int(sync_st.get('validation_updated_ts') or 0)}:"
+                    f"{int(sync_st.get('credentials_updated_ts') or 0)}:"
+                    f"{int(sync_st.get('last_refreshed_ts') or 0)}:"
+                    f"{1 if sync_st.get('validation_blocked') else 0}:"
+                    f"{int(sync_st.get('last_warmup_ts') or 0)}"
+                )
+        digest_rows.sort()
+        digest = hashlib.sha256("|".join(digest_rows).encode("utf-8")).hexdigest()[:16] if digest_rows else ""
+        return {
+            "v": 1,
+            "node_uid": uid,
+            "digest": digest,
+            "items": items,
+            "ts": int(time.time()),
+        }
+
+    def ingest_account_sync_bundle(
+        self,
+        bundle: Dict[str, Any],
+        sender_ip: str = "",
+    ) -> int:
+        """Decrypt matching local accounts from an incoming LAN/VLAN bundle and apply fresher states."""
+        if not isinstance(bundle, dict):
+            return 0
+        if sender_ip and not is_allowed_lan_or_vlan_ip(sender_ip):
+            return 0
+        with self._lock:
+            if not (self._enabled and self._state_sync_enabled):
+                return 0
+            apply_fn = self._apply_account_states_fn
+            self_uid = self.node_uid
+        puid = str(bundle.get("node_uid") or "").strip()
+        if puid and puid == self_uid:
+            return 0
+        raw_items = bundle.get("items")
+        if not isinstance(raw_items, list) or not raw_items or apply_fn is None:
+            return 0
+
+        fp_map = self._get_fp_to_email_map()
+        decrypted: Dict[str, Dict[str, Any]] = {}
+        for entry in raw_items:
+            if not isinstance(entry, dict):
+                continue
+            fp = str(entry.get("fp") or "").strip().lower()
+            blob = str(entry.get("blob") or "").strip()
+            em_l = fp_map.get(fp, "")
+            if not em_l or not blob:
+                continue
+            st = decrypt_account_sync_record(em_l, blob)
+            if isinstance(st, dict):
+                decrypted[em_l] = st
+        if not decrypted:
+            return 0
+        try:
+            return int(apply_fn(decrypted) or 0)
+        except Exception as e:
+            logger.debug(f"Apply peer account sync states failed: {e}")
+            return 0
+
+    def sync_account_states_with_peers(self, force: bool = False, timeout_sec: float = 1.2) -> int:
+        """Bidirectionally sync encrypted per-account states with matched online LAN/VLAN peers."""
+        with self._lock:
+            if not (self._enabled and self._state_sync_enabled) or self._export_account_states_fn is None:
+                return 0
+            peers_copy = dict(self._peers_cache)
+            disc_copy = dict(self._discovered_addrs)
+        targets = self._collect_http_targets()
+        if not targets:
+            return 0
+
+        addr_to_digest: Dict[Tuple[str, int], str] = {}
+        for puid, addr in disc_copy.items():
+            rec = peers_copy.get(puid)
+            if isinstance(rec, dict):
+                addr_to_digest[addr] = str(rec.get("acct_digest") or "")
+
+        bundle = self.build_account_sync_bundle()
+        my_digest = str(bundle.get("digest") or "")
+        body = json.dumps(bundle, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+        pending_targets: List[Tuple[str, int]] = []
+        with self._lock:
+            for tgt in targets:
+                p_dig = addr_to_digest.get(tgt, "")
+                prev_pair = self._peer_synced_pairs.get(tgt)
+                if force or prev_pair is None or prev_pair != (my_digest, p_dig):
+                    pending_targets.append(tgt)
+        if not pending_targets:
+            return 0
+
+        total_updated = 0
+
+        def _exchange(target: Tuple[str, int]) -> int:
+            ip, port = target
+            if not is_allowed_lan_or_vlan_ip(ip):
+                return 0
+            try:
+                req = urllib.request.Request(
+                    self._peer_url(ip, port, "/peer-account-sync"),
+                    data=body,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                    if resp.status == 200:
+                        raw = resp.read().decode("utf-8", errors="ignore")
+                        if raw.strip().startswith("{"):
+                            peer_bundle = json.loads(raw)
+                            cnt = self.ingest_account_sync_bundle(peer_bundle, sender_ip=ip)
+                            p_dig_resp = str(peer_bundle.get("digest") or addr_to_digest.get(target, ""))
+                            new_my_dig = self._compute_account_states_digest() if cnt > 0 else my_digest
+                            with self._lock:
+                                self._peer_synced_pairs[target] = (new_my_dig, p_dig_resp)
+                            return cnt
+            except Exception:
+                return 0
+            return 0
+
+        with ThreadPoolExecutor(max_workers=max(1, min(6, len(pending_targets)))) as ex:
+            for c in ex.map(_exchange, pending_targets):
+                total_updated += int(c or 0)
+        return total_updated
+
+    def notify_account_state_changed(self, async_broadcast: bool = True) -> None:
+        """Notify LAN/VLAN peers promptly when verification, unblock, or quota state changes."""
+        with self._lock:
+            if not (self._enabled and self._state_sync_enabled):
+                return
+            self._peer_synced_pairs.clear()
+        if async_broadcast:
+            def _push():
+                try:
+                    self.sync_account_states_with_peers(force=True, timeout_sec=1.2)
+                except Exception:
+                    pass
+            threading.Thread(target=_push, daemon=True, name="fleet-acct-sync").start()
+        else:
+            self.sync_account_states_with_peers(force=True, timeout_sec=1.2)
+
     def start_background_beacon(
         self,
         active_email_fn: Optional[Callable[[], str]] = None,
         pool_emails_fn: Optional[Callable[[], Iterable[str]]] = None,
         bind_host: str = "0.0.0.0",
+        export_account_states_fn: Optional[Callable[[], Dict[str, Dict[str, Any]]]] = None,
+        apply_account_states_fn: Optional[Callable[[Dict[str, Dict[str, Any]]], int]] = None,
+        state_sync_enabled: Optional[bool] = None,
     ) -> bool:
         """Start LAN/VLAN-only UDP discovery + HTTP star-relay beacon."""
         if active_email_fn is not None:
             self._active_email_fn = active_email_fn
         if pool_emails_fn is not None:
             self._pool_emails_fn = pool_emails_fn
+        if export_account_states_fn is not None:
+            self._export_account_states_fn = export_account_states_fn
+        if apply_account_states_fn is not None:
+            self._apply_account_states_fn = apply_account_states_fn
+        if state_sync_enabled is not None:
+            self._state_sync_enabled = bool(state_sync_enabled)
 
         already_started = False
         with self._lock:
@@ -892,8 +1315,17 @@ class FleetSyncGuard:
             def do_GET(self) -> None:
                 if not self._check_acl():
                     return
-                if self.path.split("?", 1)[0] == "/peer-lease":
+                route = self.path.split("?", 1)[0]
+                if route == "/peer-lease":
                     body = json.dumps(guard.get_self_payload(), ensure_ascii=False).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if route == "/peer-account-sync":
+                    body = json.dumps(guard.build_account_sync_bundle(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json; charset=utf-8")
                     self.send_header("Content-Length", str(len(body)))
@@ -906,7 +1338,8 @@ class FleetSyncGuard:
             def do_POST(self) -> None:
                 if not self._check_acl():
                     return
-                if self.path.split("?", 1)[0] == "/peer-heartbeat":
+                route = self.path.split("?", 1)[0]
+                if route == "/peer-heartbeat":
                     cip = self.client_address[0] if self.client_address else ""
                     try:
                         clen = min(16384, max(0, int(self.headers.get("Content-Length", "0"))))
@@ -916,6 +1349,22 @@ class FleetSyncGuard:
                     except Exception:
                         pass
                     body = json.dumps(guard.get_self_payload(), ensure_ascii=False).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if route == "/peer-account-sync":
+                    cip = self.client_address[0] if self.client_address else ""
+                    try:
+                        clen = min(4 * 1024 * 1024, max(0, int(self.headers.get("Content-Length", "0"))))
+                        raw = self.rfile.read(clen).decode("utf-8", errors="ignore")
+                        if raw.strip().startswith("{"):
+                            guard.ingest_account_sync_bundle(json.loads(raw), sender_ip=cip)
+                    except Exception:
+                        pass
+                    body = json.dumps(guard.build_account_sync_bundle(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json; charset=utf-8")
                     self.send_header("Content-Length", str(len(body)))
@@ -989,6 +1438,7 @@ class FleetSyncGuard:
                 self.push_heartbeat_to_peers(timeout_sec=0.6)
                 self.pull_peers_now(timeout_sec=0.6)
                 self.push_heartbeat_to_peers(timeout_sec=0.6)
+                self.sync_account_states_with_peers(force=False, timeout_sec=1.2)
                 self.persist_fleet_state()
             except Exception:
                 pass
@@ -997,6 +1447,7 @@ class FleetSyncGuard:
                     self._send_udp_announce()
                     self.push_heartbeat_to_peers(timeout_sec=0.6)
                     self.pull_peers_now(timeout_sec=0.6)
+                    self.sync_account_states_with_peers(force=False, timeout_sec=1.2)
                     self.persist_fleet_state()
                 except Exception:
                     pass

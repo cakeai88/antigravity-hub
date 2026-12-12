@@ -129,6 +129,9 @@ private slots:
     // v5.7.2 Public Safe Manual-Only Defaults & Prominent ToS Risk Acknowledgment Gate Invariants
     void v572SafeManualDefaultsAndTosRiskGateInvariants();
 
+    // v5.9.0 Configurable Page Size (10/15/20, default 20) & Adaptive Window Height Invariants
+    void v590ConfigurablePageSizeAndAdaptiveHeightInvariants();
+
     void cleanupTestCase();
 
 private:
@@ -1181,11 +1184,11 @@ void AntigravityHubTests::accountFilterProxyModelFullSorting() {
     proxy.setSortRule("status", Qt::AscendingOrder);
     QCOMPARE(proxy.data(proxy.index(0, 0), AccountModel::IsActiveRole).toBool(), true); // alpha is active
 
-    // 6. Sort by Gemini 4 descending (alpha 0.90, mango 0.50, zebra 0.20)
+    // 6. Sort by Gemini 4 descending (Option B puts unblocked alpha 0.90 & zebra 0.20 ahead of blocked mango 0.50)
     proxy.setSortRule("gemini4", Qt::DescendingOrder);
     QCOMPARE(proxy.data(proxy.index(0, 0), AccountModel::DisplayUsernameRole).toString(), QString("alpha"));
-    QCOMPARE(proxy.data(proxy.index(1, 0), AccountModel::DisplayUsernameRole).toString(), QString("mango"));
-    QCOMPARE(proxy.data(proxy.index(2, 0), AccountModel::DisplayUsernameRole).toString(), QString("zebra"));
+    QCOMPARE(proxy.data(proxy.index(1, 0), AccountModel::DisplayUsernameRole).toString(), QString("zebra"));
+    QCOMPARE(proxy.data(proxy.index(2, 0), AccountModel::DisplayUsernameRole).toString(), QString("mango"));
 
     // 7. Reset to default order
     proxy.setSortRule("default", Qt::DescendingOrder);
@@ -1587,7 +1590,7 @@ void AntigravityHubTests::v250WindowGeometryLockInvariants() {
     QVERIFY2(!mainContent.contains(QStringLiteral("mainScrollView")), "Main.qml must use direct root ColumnLayout like omarchy-control instead of outer ScrollView");
     QVERIFY2(!mainContent.contains(QStringLiteral("Layout.maximumHeight")), "AccountListView must NOT lock Layout.maximumHeight so tall scrolling/tiled windows have zero bottom dead gap");
     QVERIFY2(mainContent.contains(QStringLiteral("Layout.fillHeight: true")), "AccountListView must fill available window height cleanly");
-    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bmaxPageRows\s*:\s*20\b)"))), "Main.qml maxPageRows != 20");
+    QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bmaxPageRows\s*:.*\b20\b)"))), "Main.qml maxPageRows must default to 20");
     QVERIFY2(mainContent.contains(QRegularExpression(QStringLiteral(R"(\bheight\s*:\s*adaptiveWindowHeight\b)"))), "Main.qml height must bind to adaptiveWindowHeight");
     QVERIFY2(!mainContent.contains(QStringLiteral("switchTopGemini")), "v4.2.0: Main.qml must not keep TopG shortcut");
     QVERIFY2(!mainContent.contains(QStringLiteral("triggerPrewarm")), "v4.2.0: Main.qml must not keep manual Prewarm shortcut");
@@ -1749,8 +1752,8 @@ void AntigravityHubTests::v250TableColumnsFixedGeometryInvariants() {
     const int baseColumnWidth = 24 + 20 + 70 + 86 + 135 + 135 + 50;
     QCOMPARE(baseColumnWidth, 520);
 
-    // Verify v4.3.1 paging (20 per page) and adaptive scrollbar (shows when > 15 accounts)
-    QVERIFY2(content.contains(QStringLiteral("pageSize: 20")), "AccountListView.qml must enforce 20 accounts per page");
+    // Verify v4.3.1/v5.9.0 paging (default 20 per page, configurable 10/15/20) and adaptive scrollbar
+    QVERIFY2(content.contains(QStringLiteral("defaultPageSize: 20")), "AccountListView.qml must default pageSize to 20");
     QVERIFY2(content.contains(QStringLiteral("shouldShowScrollBar")), "AccountListView.qml must contain shouldShowScrollBar guard");
 
     // Verify interactive & collision-prevention guards in AccountListView.qml
@@ -2565,8 +2568,8 @@ void AntigravityHubTests::v430RegionRestrictionUnlockAndPaginationInvariants() {
     const QString listContent = QString::fromUtf8(listFile.readAll());
     listFile.close();
 
-    QVERIFY2(listContent.contains(QRegularExpression(QStringLiteral(R"(\bpageSize\s*:\s*20\b)"))),
-             "v4.3.0 VIOLATION: AccountListView.qml pageSize must be 20");
+    QVERIFY2(listContent.contains(QRegularExpression(QStringLiteral(R"(\bdefaultPageSize\s*:\s*20\b)"))),
+             "v4.3.0 VIOLATION: AccountListView.qml defaultPageSize must be 20");
     QVERIFY2(listContent.contains(QStringLiteral("id: regionFlagBadge")),
              "v4.3.0 VIOLATION: regionFlagBadge missing in AccountListView.qml");
     QVERIFY2(listContent.contains(QStringLiteral("qrc:/assets/icons/flag-cn.svg")),
@@ -4295,6 +4298,117 @@ void AntigravityHubTests::v572SafeManualDefaultsAndTosRiskGateInvariants() {
     const QVariantMap savedPayload = savedSpy.takeFirst().at(0).toMap();
     QCOMPARE(savedPayload.value(QStringLiteral("hourly_warmup")).toBool(), true);
     QCOMPARE(savedPayload.value(QStringLiteral("tos_risk_acknowledged")).toBool(), true);
+}
+
+void AntigravityHubTests::v590ConfigurablePageSizeAndAdaptiveHeightInvariants() {
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    QDir(tempDir.path()).mkpath(QStringLiteral("data"));
+
+    // Seed 16 accounts so 20/15/10 produces distinct page counts (1/2/2) and distinct adaptive heights
+    QJsonObject accs;
+    for (int i = 1; i <= 16; ++i) {
+        const QString email = QStringLiteral("acc%1@gmail.com").arg(i, 2, 10, QLatin1Char('0'));
+        QJsonObject acc;
+        acc.insert(QStringLiteral("email"), email);
+        acc.insert(QStringLiteral("tier"), QStringLiteral("PRO"));
+        acc.insert(QStringLiteral("has_5h"), true);
+        acc.insert(QStringLiteral("refresh_token"), QStringLiteral("1//dummy_rt"));
+        QJsonObject g;
+        g.insert(QStringLiteral("quota_5h"), 1.0);
+        g.insert(QStringLiteral("quota_weekly"), 1.0);
+        acc.insert(QStringLiteral("gemini"), g);
+        acc.insert(QStringLiteral("claude"), g);
+        accs.insert(email, acc);
+    }
+    QJsonObject hubRoot;
+    hubRoot.insert(QStringLiteral("active_email"), QStringLiteral("acc01@gmail.com"));
+    hubRoot.insert(QStringLiteral("accounts"), accs);
+    QFile accFile(tempDir.filePath(QStringLiteral("data/accounts_hub.json")));
+    QVERIFY(accFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    accFile.write(QJsonDocument(hubRoot).toJson(QJsonDocument::Compact));
+    accFile.close();
+
+    QFile cfgFile(tempDir.filePath(QStringLiteral("data/hub_settings.json")));
+    QVERIFY(cfgFile.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    cfgFile.write(QByteArrayLiteral(R"({"page_size": 15, "language": "en"})"));
+    cfgFile.close();
+
+    const QByteArray prevDir = qgetenv("ANTIGRAVITY_HUB_DIR");
+    qputenv("ANTIGRAVITY_HUB_DIR", tempDir.path().toUtf8());
+    auto restoreDir = qScopeGuard([&]() {
+        if (prevDir.isEmpty()) qunsetenv("ANTIGRAVITY_HUB_DIR");
+        else qputenv("ANTIGRAVITY_HUB_DIR", prevDir);
+    });
+
+    Theme theme(tempDir.path());
+    Translator translator(tempDir.filePath(QStringLiteral("missing_omarchy_lang")), QStringLiteral(":/i18n"));
+    AccountModel accountModel;
+    AccountFilterProxyModel proxyModel;
+    proxyModel.setSourceModel(&accountModel);
+    BackendController backend;
+    backend.setAccountModel(&accountModel);
+    accountModel.reload();
+    QCOMPARE(accountModel.totalAccounts(), 16);
+
+    QQmlEngine engine;
+    engine.addImageProvider(QStringLiteral("icons"), new IconProvider());
+    engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
+    engine.rootContext()->setContextProperty(QStringLiteral("translator"), &translator);
+    engine.rootContext()->setContextProperty(QStringLiteral("accountModel"), &accountModel);
+    engine.rootContext()->setContextProperty(QStringLiteral("proxyModel"), &proxyModel);
+    engine.rootContext()->setContextProperty(QStringLiteral("accountFilterProxyModel"), &proxyModel);
+    engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+
+    QQmlComponent comp(&engine, QUrl(QStringLiteral("qrc:/Main.qml")));
+    QVERIFY2(!comp.isError(), qPrintable(comp.errorString()));
+    QScopedPointer<QObject> rootObj(comp.create());
+    QVERIFY(rootObj != nullptr);
+    auto *win = qobject_cast<QQuickWindow *>(rootObj.data());
+    QVERIFY(win != nullptr);
+    win->show();
+    QVERIFY(QTest::qWaitForWindowExposed(win, 2000));
+    QTest::qWait(80);
+
+    QObject *listView = rootObj->findChild<QObject *>(QStringLiteral("accountListView"));
+    QObject *dlg = rootObj->findChild<QObject *>(QStringLiteral("settingsDialog"));
+    QVERIFY(listView && dlg);
+
+    // 1. Persisted cold-start page_size=15 -> 15 visible rows, 2 pages, baseChromeHeight(154) + 15*38 = 724
+    QCOMPARE(listView->property("pageSize").toInt(), 15);
+    QCOMPARE(listView->property("pageCount").toInt(), 2);
+    QCOMPARE(rootObj->property("adaptiveVisibleRows").toInt(), 15);
+    QCOMPARE(rootObj->property("adaptiveWindowHeight").toInt(), 154 + 15 * 38);
+
+    // 2. Open SettingsDialog -> pageSizeCombo matches 15 -> switch via activated(idx) to 10 (index 0) and Save
+    QVERIFY(QMetaObject::invokeMethod(dlg, "open"));
+    QTest::qWait(80);
+    auto *pageCombo = dlg->findChild<QQuickItem *>(QStringLiteral("pageSizeCombo"));
+    QVERIFY(pageCombo != nullptr);
+    QCOMPARE(pageCombo->property("currentIndex").toInt(), 1); // 15
+    QVERIFY(QMetaObject::invokeMethod(pageCombo, "activated", Q_ARG(int, 0))); // 10
+    QCoreApplication::processEvents();
+    QCOMPARE(dlg->property("selectedPageSize").toInt(), 10);
+
+    QVERIFY(QMetaObject::invokeMethod(dlg, "saveAndApply"));
+    QCoreApplication::processEvents();
+    QCOMPARE(listView->property("pageSize").toInt(), 10);
+    QCOMPARE(listView->property("pageCount").toInt(), 2);
+    QCOMPARE(rootObj->property("adaptiveVisibleRows").toInt(), 10);
+    QCOMPARE(rootObj->property("adaptiveWindowHeight").toInt(), 154 + 10 * 38);
+
+    // 3. Switch via SettingsDialog to 20 (default, index 2) -> all 16 rows fit on 1 page cleanly
+    QVERIFY(QMetaObject::invokeMethod(dlg, "open"));
+    QTest::qWait(80);
+    QVERIFY(QMetaObject::invokeMethod(pageCombo, "activated", Q_ARG(int, 2))); // 20
+    QCoreApplication::processEvents();
+    QVERIFY(QMetaObject::invokeMethod(dlg, "saveAndApply"));
+    QCoreApplication::processEvents();
+    QCOMPARE(listView->property("pageSize").toInt(), 20);
+    QCOMPARE(listView->property("pageCount").toInt(), 1);
+    QCOMPARE(rootObj->property("adaptiveVisibleRows").toInt(), 16);
+    const int maxScreenH = rootObj->property("screenMaxContentHeight").toInt();
+    QCOMPARE(rootObj->property("adaptiveWindowHeight").toInt(), qMin(maxScreenH, 154 + 16 * 38));
 }
 
 void AntigravityHubTests::cleanupTestCase() {

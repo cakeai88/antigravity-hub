@@ -352,17 +352,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         return max(minContentSize.height, visible.height - titleBarHeight - 12.0)
     }
 
-    private func preferredContentHeight(forAccountCount count: Int) -> CGFloat {
-        let rows = max(9, min(20, count))
+    private func readLocalPageSizeSetting() -> Int {
+        let home = NSHomeDirectory()
+        let path = "\(home)/.antigravity_hub/data/hub_settings.json"
+        if let data = FileManager.default.contents(atPath: path),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let num = obj["page_size"] as? NSNumber {
+                let v = num.intValue
+                if v == 10 || v == 15 || v == 20 {
+                    return v
+                }
+            }
+        }
+        return 20
+    }
+
+    private func preferredContentHeight(forAccountCount count: Int, pageSize: Int = 20) -> CGFloat {
+        let clampedPage = (pageSize == 10 || pageSize == 15 || pageSize == 20) ? pageSize : 20
+        let rows = max(9, min(clampedPage, count))
         return CGFloat(158 + rows * 38)
     }
 
     private func clampedInitialContentSize() -> NSSize {
         let preferredH: CGFloat
+        let pageSize = readLocalPageSizeSetting()
         if let cnt = readLocalAccountCount() {
-            preferredH = preferredContentHeight(forAccountCount: cnt)
+            preferredH = preferredContentHeight(forAccountCount: cnt, pageSize: pageSize)
         } else {
-            preferredH = defaultContentSize.height
+            preferredH = preferredContentHeight(forAccountCount: 15, pageSize: pageSize)
         }
         guard let visible = NSScreen.main?.visibleFrame else {
             return NSSize(width: defaultContentWidth, height: preferredH)
