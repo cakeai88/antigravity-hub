@@ -38,7 +38,7 @@ from typing import Dict, Any, List, Optional, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 
-def _load_repo_version(default: str = "5.9.2") -> str:
+def _load_repo_version(default: str = "5.9.3") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -50,7 +50,7 @@ def _load_repo_version(default: str = "5.9.2") -> str:
     return default
 
 
-__version__ = "5.9.2"
+__version__ = "5.9.3"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -5746,15 +5746,24 @@ def render_dashboard_html(accept_language: str = "") -> str:
     imp_title = "Add / Import Account" if is_en else "账号导入与纳管"
     imp_tab_oauth = "Google OAuth" if is_en else "Google 授权"
     imp_tab_sync = "IDE Keychain" if is_en else "IDE 钥匙串"
-    imp_tab_json = "JSON Backup" if is_en else "JSON 备份"
+    imp_tab_json = "File & Backup" if is_en else "文件与备份"
     imp_oauth_iso = "Isolated Browser OAuth (Recommended)" if is_en else "独立容器授权 (防串号推荐)"
     imp_oauth_def = "Default Browser OAuth" if is_en else "默认浏览器授权"
     imp_oauth_wait = "Waiting for OAuth callback..." if is_en else "等待授权回调..."
     imp_oauth_copy = "Copy Link" if is_en else "复制链接"
+    imp_oauth_cancel = "Cancel" if is_en else "取消"
+    imp_oauth_divider = "Or paste callback" if is_en else "或手动粘贴回调"
     imp_oauth_ph = "Paste callback URL or code" if is_en else "粘贴回调 URL 或 Code"
     imp_oauth_submit = "Import Code" if is_en else "解析入库"
     imp_sync_btn = "Sync Active Account from IDE Keychain" if is_en else "立即从 IDE 钥匙串吸纳当前账号"
-    imp_json_ph = "Paste JSON account array or backup object" if is_en else "粘贴 JSON 账号数组或备份对象"
+    imp_sync_probe_lbl = "Detected IDE Account" if is_en else "当前检测到的 IDE 账号"
+    imp_sync_probe_init = "Checking local IDE state..." if is_en else "正在检测本机 IDE 登录态..."
+    imp_legacy_btn = "Migrate" if is_en else "一键迁移"
+    imp_drop_title = "Choose files or drag & drop here" if is_en else "点击选择文件，或拖拽文件到此处"
+    imp_drop_formats = "JSON · JSONL · CSV · TXT · Multi-file" if is_en else "支持 JSON · JSONL · CSV · TXT · 多文件批量"
+    imp_paste_lbl = "Or paste backup / token text" if is_en else "或直接粘贴备份 JSON / CSV / 文本"
+    imp_clear_lbl = "Clear" if is_en else "清空"
+    imp_json_ph = "Paste Hub backup JSON, Antigravity Tools export, JSONL, CSV, or email:refresh_token lines" if is_en else "支持粘贴 Hub 备份、Tools 导出、JSONL、CSV 或每行 email:refresh_token"
     imp_json_btn = "Parse & Merge Import" if is_en else "解析合并入库"
 
     cfg_title = "Preferences" if is_en else "控制台设置"
@@ -5971,23 +5980,54 @@ def render_dashboard_html(accept_language: str = "") -> str:
             </div>
             <div class="modal-body">
                 <div id="import-pane-oauth" class="import-pane">
-                    <button type="button" id="btn-oauth-isolated" class="btn-primary-full" onclick="doStartGoogleOAuth(true, this)">{imp_oauth_iso}</button>
-                    <button type="button" id="btn-oauth-browser" class="btn-secondary-full" onclick="doStartGoogleOAuth(false, this)">{imp_oauth_def}</button>
-                    <div id="oauth-status-box" class="oauth-status" hidden>
-                        <span id="oauth-status-text">{imp_oauth_wait}</span>
-                        <button type="button" id="btn-copy-oauth-url" class="btn-hdr" onclick="copyCurrentOAuthUrl()">{imp_oauth_copy}</button>
+                    <div class="import-action-group">
+                        <button type="button" id="btn-oauth-isolated" class="btn-primary-full" onclick="doStartGoogleOAuth(true, this)">{imp_oauth_iso}</button>
+                        <button type="button" id="btn-oauth-browser" class="btn-secondary-full" onclick="doStartGoogleOAuth(false, this)">{imp_oauth_def}</button>
                     </div>
+                    <div id="oauth-status-box" class="oauth-status" hidden>
+                        <div class="oauth-status-left">
+                            <span class="oauth-pulse-dot" aria-hidden="true"></span>
+                            <span id="oauth-status-text">{imp_oauth_wait}</span>
+                        </div>
+                        <div class="oauth-status-actions">
+                            <button type="button" id="btn-copy-oauth-url" class="btn-hdr" onclick="copyCurrentOAuthUrl()">{imp_oauth_copy}</button>
+                            <button type="button" id="btn-cancel-oauth" class="btn-hdr" onclick="cancelGoogleOAuth()">{imp_oauth_cancel}</button>
+                        </div>
+                    </div>
+                    <div class="import-divider"><span id="import-oauth-divider">{imp_oauth_divider}</span></div>
                     <div class="manual-code-row">
-                        <input type="text" id="oauth-manual-code" class="form-input" placeholder="{imp_oauth_ph}">
+                        <input type="text" id="oauth-manual-code" class="form-input" placeholder="{imp_oauth_ph}" onkeydown="if(event.key==='Enter'){{event.preventDefault();doSubmitManualOAuthCode(document.getElementById('btn-submit-oauth-code'));}}">
                         <button type="button" id="btn-submit-oauth-code" class="btn-hdr" onclick="doSubmitManualOAuthCode(this)">{imp_oauth_submit}</button>
                     </div>
                 </div>
                 <div id="import-pane-sync" class="import-pane" hidden>
+                    <div class="import-probe-card">
+                        <div class="import-probe-row">
+                            <span id="import-probe-label" class="import-probe-lbl">{imp_sync_probe_lbl}</span>
+                            <span id="import-probe-badge" class="import-probe-badge" hidden></span>
+                        </div>
+                        <div id="import-probe-email" class="import-probe-val">{imp_sync_probe_init}</div>
+                    </div>
                     <button type="button" id="btn-sync-active" class="btn-primary-full" onclick="doSyncActiveAccount(this)">{imp_sync_btn}</button>
+                    <div id="import-legacy-row" class="import-legacy-row" hidden>
+                        <span id="import-legacy-text" class="import-legacy-text"></span>
+                        <button type="button" id="btn-import-legacy-tools" class="btn-hdr" onclick="doImportLegacyTools(this)">{imp_legacy_btn}</button>
+                    </div>
                 </div>
                 <div id="import-pane-json" class="import-pane" hidden>
-                    <input type="file" id="import-file-input" accept=".json" onchange="handleFileUpload(event)">
-                    <textarea id="import-text-input" class="form-textarea" rows="5" placeholder="{imp_json_ph}"></textarea>
+                    <input type="file" id="import-file-input" class="import-file-native" multiple accept=".json,.jsonl,.ndjson,.txt,.csv,.bak,.backup,application/json,text/plain,text/csv" onchange="handleFileUpload(event)">
+                    <div id="import-dropzone" class="import-dropzone" role="button" tabindex="0" onclick="triggerImportFilePicker()" onkeydown="if(event.key==='Enter'||event.key===' '){{event.preventDefault();triggerImportFilePicker();}}">
+                        <svg class="import-drop-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 16V4"/><polyline points="7 9 12 4 17 9"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+                        <div id="import-drop-title" class="import-drop-title">{imp_drop_title}</div>
+                        <div id="import-drop-formats" class="import-drop-formats">{imp_drop_formats}</div>
+                    </div>
+                    <div id="import-file-chips" class="import-file-chips" hidden></div>
+                    <div class="import-paste-hdr">
+                        <span id="import-paste-label">{imp_paste_lbl}</span>
+                        <button type="button" id="btn-clear-import" class="import-clear-btn" onclick="clearImportInputs()" hidden>{imp_clear_lbl}</button>
+                    </div>
+                    <textarea id="import-text-input" class="form-textarea import-mono-textarea" rows="4" placeholder="{imp_json_ph}" oninput="onImportTextInput()"></textarea>
+                    <div id="import-preview-box" class="import-preview-box" hidden></div>
                     <button type="button" id="btn-submit-json-import" class="btn-primary-full" onclick="doSubmitJsonImport(this)">{imp_json_btn}</button>
                 </div>
             </div>
@@ -6565,6 +6605,16 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
                 "Method Not Allowed; use POST /api/export",
                 extra_headers={"Allow": "POST"},
             )
+            return
+        elif parsed.path == "/api/import/probe":
+            from hub.importer import probe_ide_import_sources
+            info = probe_ide_import_sources(ACCOUNTS_HUB_FILE)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self._send_no_cache_headers()
+            self.end_headers()
+            self.wfile.write(json.dumps(info, ensure_ascii=False).encode("utf-8"))
             return
         elif parsed.path == "/api/oauth/poll":
             _prune_expired_oauth_states()
@@ -7280,26 +7330,88 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             self.wfile.write(json.dumps({"status": "ok" if ok else "error", "email": email, "message": msg}).encode("utf-8"))
             return
 
-        elif parsed.path == "/api/import":
-            from hub.importer import import_accounts_payload
-            payload_str = ""
+        elif parsed.path == "/api/import/legacy_tools":
+            from hub.importer import legacy_import_antigravity_tools
+            with ENGINE.lock:
+                before_cnt = len(ENGINE.load_accounts().get("accounts", {}))
+                ok = legacy_import_antigravity_tools(accounts_file=ACCOUNTS_HUB_FILE)
+                after_cnt = len(ENGINE.load_accounts().get("accounts", {}))
+            if ok:
+                ENGINE.clear_deleted_tombstones()
+                threading.Thread(target=ENGINE.refresh_all_quotas, daemon=True).start()
+                _notify_fleet_account_state_changed()
+            delta = max(0, after_cnt - before_cnt)
+            msg = f"已从旧版 Antigravity Tools 同步入库（当前池内 {after_cnt} 个，新增 {delta} 个）" if ok else "未发现可导入的旧版 Antigravity Tools 账号目录"
+            self.send_response(200 if ok else 400)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(json.dumps({"status": "ok" if ok else "error", "added": delta, "message": msg}, ensure_ascii=False).encode("utf-8"))
+            return
+
+        elif parsed.path == "/api/import/preview":
+            from hub.importer import preview_accounts_payload
+            payload_obj: Any = ""
+            files_obj = None
             try:
                 if post_data.strip().startswith("{") or post_data.strip().startswith("["):
                     req_json = json.loads(post_data)
-                    payload_str = req_json.get("json_data") if (isinstance(req_json, dict) and "json_data" in req_json) else req_json
+                    if isinstance(req_json, dict) and ("json_data" in req_json or "files" in req_json):
+                        payload_obj = req_json.get("json_data") or ""
+                        files_obj = req_json.get("files") if isinstance(req_json.get("files"), list) else None
+                    else:
+                        payload_obj = req_json
+                else:
+                    payload_obj = params.get("json_data", [""])[0] or post_data
+            except Exception:
+                payload_obj = post_data
+
+            preview = preview_accounts_payload(payload_obj, accounts_file=ACCOUNTS_HUB_FILE, files=files_obj)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self._send_no_cache_headers()
+            self.end_headers()
+            self.wfile.write(json.dumps(preview, ensure_ascii=False).encode("utf-8"))
+            return
+
+        elif parsed.path == "/api/import":
+            from hub.importer import import_accounts_payload_detailed
+            payload_str: Any = ""
+            files_obj = None
+            try:
+                if post_data.strip().startswith("{") or post_data.strip().startswith("["):
+                    req_json = json.loads(post_data)
+                    if isinstance(req_json, dict) and ("json_data" in req_json or "files" in req_json):
+                        payload_str = req_json.get("json_data") or ""
+                        files_obj = req_json.get("files") if isinstance(req_json.get("files"), list) else None
+                    else:
+                        payload_str = req_json
                 else:
                     payload_str = params.get("json_data", [""])[0] or post_data
             except Exception:
                 payload_str = post_data
 
-            ok, added, updated, msg = import_accounts_payload(payload_str, accounts_file=ACCOUNTS_HUB_FILE)
+            with ENGINE.lock:
+                detail = import_accounts_payload_detailed(payload_str, accounts_file=ACCOUNTS_HUB_FILE, files=files_obj)
+                ok = bool(detail.get("ok"))
+                if ok:
+                    ENGINE.clear_deleted_tombstones(detail.get("emails") or None)
             if ok:
-                ENGINE.clear_deleted_tombstones()
                 threading.Thread(target=ENGINE.refresh_all_quotas, daemon=True).start()
+                _notify_fleet_account_state_changed()
             self.send_response(200 if ok else 400)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.end_headers()
-            self.wfile.write(json.dumps({"status": "ok" if ok else "error", "added": added, "updated": updated, "message": msg}).encode("utf-8"))
+            self.wfile.write(json.dumps({
+                "status": "ok" if ok else "error",
+                "added": detail.get("added", 0),
+                "updated": detail.get("updated", 0),
+                "skipped": detail.get("skipped", 0),
+                "duplicate": detail.get("duplicate", 0),
+                "detected_format": detail.get("detected_format", "unknown"),
+                "emails": detail.get("emails", []),
+                "warnings": detail.get("warnings", []),
+                "message": detail.get("message", ""),
+            }, ensure_ascii=False).encode("utf-8"))
             return
 
         elif parsed.path == "/api/export":

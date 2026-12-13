@@ -4,6 +4,16 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.9.3] - 2026-12-13
+
+### Added
+- **Unified Custom Zero-Blue Dropdowns (`hub/dashboard.css`, `hub/dashboard.js`)**: Replaced OS-native `<select>` popups (which rendered macOS blue highlights) across the entire Web/macOS UI (header rotation selector, status/tier filters, and all Settings dropdowns) with a unified sharp zero-blue custom dropdown component (`AgSelect`) featuring smart viewport collision flipping, full keyboard navigation, and seamless HTMX OOB / i18n synchronization.
+- **Universal Multi-Format Account Importer & Live Preview (`hub/importer.py`, `hub/server.py`, `hub/dashboard.js`)**: Added `POST /api/import/preview` (dry-run live validation with format badge, new/update counts, and email chips), `GET /api/import/probe` (read-only local IDE / legacy Antigravity Tools detection), and `POST /api/import/legacy_tools`. Upgraded `parse_accounts_data_detailed` to support multi-file uploads, Hub backup lossless round-trips (preserving `is_ultra`, `paid_tier_id`, `tier_display`, `proxy_url`), wrapper objects with `accounts` as list or dict, Antigravity Tools exports, camelCase & nested credential dicts, email-to-token maps, UTF-8/UTF-16 BOM, JSONC comments & trailing commas, JSONL/NDJSON, CSV/TSV tables, line-based TXT (`email:refresh_token`, `|`, `----`, `key=value`), resilient partial import, and binary file rejection.
+
+### Fixed
+- **macOS Desktop WKWebView File Picker (`deploy/macos/AntigravityHub.swift`)**: Implemented `WKUIDelegate` `webView(_:runOpenPanelWith:initiatedByFrame:completionHandler:)` using `NSOpenPanel` with multi-file selection and hidden-file browsing enabled, fixing the unresponsive `<input type="file">` button inside the macOS desktop app.
+- **Import Modal UI Overhaul (`hub/server.py`, `hub/dashboard.css`, `hub/dashboard.js`)**: Replaced the unstyled native file picker with a custom drag-and-drop upload zone, removable multi-file chips, live parse preview banner, OAuth waiting indicator with cancel action (`hidden` attribute fix), and live IDE keychain status card.
+
 ## [5.9.2] - 2026-12-12
 
 ### Fixed

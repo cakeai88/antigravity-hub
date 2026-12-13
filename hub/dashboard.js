@@ -692,18 +692,30 @@
             const dt = tab.getAttribute('data-tab');
             if (dt === 'oauth') tab.textContent = isEn ? 'Google OAuth' : 'Google 授权';
             else if (dt === 'sync') tab.textContent = isEn ? 'IDE Keychain' : 'IDE 钥匙串';
-            else if (dt === 'json') tab.textContent = isEn ? 'JSON Backup' : 'JSON 备份';
+            else if (dt === 'json') tab.textContent = isEn ? 'File & Backup' : '文件与备份';
         });
         setText('#btn-oauth-isolated', isEn ? 'Isolated Browser OAuth (Recommended)' : '独立容器授权 (防串号推荐)');
         setText('#btn-oauth-browser', isEn ? 'Default Browser OAuth' : '默认浏览器授权');
         setText('#btn-copy-oauth-url', isEn ? 'Copy Link' : '复制链接');
+        setText('#btn-cancel-oauth', isEn ? 'Cancel' : '取消');
+        setText('#import-oauth-divider', isEn ? 'Or paste callback' : '或手动粘贴回调');
         const manualCodeIn = document.getElementById('oauth-manual-code');
         if (manualCodeIn) manualCodeIn.placeholder = isEn ? 'Paste callback URL or code' : '粘贴回调 URL 或 Code';
         setText('#btn-submit-oauth-code', isEn ? 'Import Code' : '解析入库');
+        setText('#import-probe-label', isEn ? 'Detected IDE Account' : '当前检测到的 IDE 账号');
         setText('#btn-sync-active', isEn ? 'Sync Active Account from IDE Keychain' : '立即从 IDE 钥匙串吸纳当前账号');
+        setText('#btn-import-legacy-tools', isEn ? 'Migrate' : '一键迁移');
+        setText('#import-drop-title', isEn ? 'Choose files or drag & drop here' : '点击选择文件，或拖拽文件到此处');
+        setText('#import-drop-formats', isEn ? 'JSON · JSONL · CSV · TXT · Multi-file' : '支持 JSON · JSONL · CSV · TXT · 多文件批量');
+        setText('#import-paste-label', isEn ? 'Or paste backup / token text' : '或直接粘贴备份 JSON / CSV / 文本');
+        setText('#btn-clear-import', isEn ? 'Clear' : '清空');
         const jsonArea = document.getElementById('import-text-input');
-        if (jsonArea) jsonArea.placeholder = isEn ? 'Paste JSON account array or backup object' : '粘贴 JSON 账号数组或备份对象';
-        setText('#btn-submit-json-import', isEn ? 'Parse & Merge Import' : '解析合并入库');
+        if (jsonArea) {
+            jsonArea.placeholder = isEn
+                ? 'Paste Hub backup JSON, Antigravity Tools export, JSONL, CSV, or email:refresh_token lines'
+                : '支持粘贴 Hub 备份、Tools 导出、JSONL、CSV 或每行 email:refresh_token';
+        }
+        updateImportSubmitButtonLabel();
 
         // Help modal
         setText('#help-modal-title', isEn ? 'Keyboard Shortcuts' : '键盘快捷键');
@@ -838,6 +850,7 @@
         applyMask();
         tickCountdowns();
         filterTable();
+        syncAllCustomSelects();
     }
 
     /* ------------------------------------------------------------
@@ -1401,6 +1414,8 @@
         applyFocusHighlight();
         notifyNativeWindowHeight(displayRowCount);
         syncScrollbarGutter();
+        if (statusSel) syncCustomSelect(statusSel);
+        if (tierSel) syncCustomSelect(tierSel);
     }
 
     let _scrollbarSyncRafId = 0;
@@ -1774,10 +1789,14 @@
             }
             if (!targetEl) return;
 
-            if (targetEl.id === 'btn-rotation-toggle' && document.activeElement === targetEl) {
+            if (targetEl.id === 'btn-rotation-toggle' && (document.activeElement === targetEl || isCustomSelectOpenFor('btn-rotation-toggle'))) {
                 return;
             }
             targetEl.outerHTML = oob.outerHTML;
+            if (oob.id === 'btn-rotation-toggle') {
+                const freshRot = document.getElementById('btn-rotation-toggle');
+                if (freshRot) enhanceCustomSelect(freshRot);
+            }
         });
 
         const tableDoc = parser.parseFromString('<table><tbody>' + html + '</tbody></table>', 'text/html');
@@ -2474,6 +2493,7 @@
             showToast('Rotation update failed: ' + err.message, 'error');
         } finally {
             el.disabled = false;
+            syncCustomSelect(el);
         }
     }
 
@@ -2483,6 +2503,7 @@
         const reqMode = el.tagName === 'SELECT' ? el.value : '';
         if (prevMode === 'off' && reqMode && reqMode !== 'off') {
             el.value = 'off';
+            syncCustomSelect(el);
             openConfirmModal(
                 t('tosRotConfirmTitle'),
                 t('tosRotConfirmBody'),
@@ -2557,6 +2578,295 @@
             menu.classList.remove('show');
             menu.hidden = true;
         }
+    }
+
+    /* ------------------------------------------------------------
+     * 8.5 Unified Custom Select Component (Zero-Blue Sharp Dropdown)
+     * ------------------------------------------------------------ */
+    let _openSelectState = null;
+
+    function getCustomSelectPortal() {
+        let portal = document.getElementById('ag-select-portal');
+        if (!portal) {
+            portal = document.createElement('div');
+            portal.id = 'ag-select-portal';
+            portal.className = 'ag-select-menu';
+            portal.setAttribute('role', 'listbox');
+            portal.hidden = true;
+            document.body.appendChild(portal);
+        }
+        return portal;
+    }
+
+    function isCustomSelectOpenFor(selectId) {
+        return Boolean(_openSelectState && _openSelectState.select && _openSelectState.select.id === selectId);
+    }
+
+    function closeCustomSelectMenu() {
+        const portal = document.getElementById('ag-select-portal');
+        if (portal) {
+            portal.classList.remove('show');
+            portal.hidden = true;
+            portal.innerHTML = '';
+        }
+        if (_openSelectState && _openSelectState.trigger) {
+            _openSelectState.trigger.classList.remove('is-open');
+            _openSelectState.trigger.setAttribute('aria-expanded', 'false');
+        }
+        _openSelectState = null;
+    }
+
+    function copySelectVariantClasses(sel, trigger) {
+        const keep = ['ag-select-trigger'];
+        if (trigger.classList.contains('is-open')) keep.push('is-open');
+        const clsList = Array.from(sel.classList || []);
+        clsList.forEach(c => {
+            if (c === 'ag-select-native') return;
+            if (c === 'hdr-select' || c === 'flt-select' || c === 'neo-select' || c === 'filter-active' || c.startsWith('rot-')) {
+                keep.push(c);
+            }
+        });
+        trigger.className = keep.join(' ');
+    }
+
+    function syncCustomSelect(sel) {
+        if (!sel || sel.tagName !== 'SELECT') return;
+        let wrap = sel.closest('.ag-select-wrap');
+        if (!wrap) {
+            enhanceCustomSelect(sel);
+            return;
+        }
+        sel.classList.add('ag-select-native');
+        sel.setAttribute('tabindex', '-1');
+        sel.setAttribute('aria-hidden', 'true');
+        if (sel.id) wrap.setAttribute('data-for', sel.id);
+
+        const trigger = wrap.querySelector('.ag-select-trigger');
+        if (!trigger) return;
+        copySelectVariantClasses(sel, trigger);
+        trigger.disabled = Boolean(sel.disabled);
+        if (sel.title) trigger.title = sel.title;
+        const selectedOpt = sel.options && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
+        const labelEl = trigger.querySelector('.ag-select-label');
+        if (labelEl) {
+            labelEl.textContent = selectedOpt ? selectedOpt.textContent : '';
+        }
+        if (_openSelectState && _openSelectState.select === sel) {
+            renderCustomSelectOptions(sel, trigger);
+        }
+    }
+
+    function positionCustomSelectMenu(trigger, portal) {
+        const rect = trigger.getBoundingClientRect();
+        const vw = document.documentElement.clientWidth || window.innerWidth;
+        const vh = document.documentElement.clientHeight || window.innerHeight;
+        const minW = Math.max(Math.round(rect.width), 132);
+        portal.style.minWidth = minW + 'px';
+        portal.style.left = '0px';
+        portal.style.top = '0px';
+        portal.hidden = false;
+        portal.classList.add('show');
+
+        const mRect = portal.getBoundingClientRect();
+        const menuW = Math.max(minW, Math.round(mRect.width || minW));
+        const menuH = Math.round(mRect.height || 180);
+
+        const spaceBelow = vh - rect.bottom - 8;
+        const spaceAbove = rect.top - 8;
+        let top = rect.bottom + 3;
+        if (spaceBelow < menuH && spaceAbove > spaceBelow) {
+            top = Math.max(8, rect.top - menuH - 3);
+        } else {
+            top = Math.min(rect.bottom + 3, Math.max(8, vh - menuH - 8));
+        }
+
+        let left = rect.left;
+        if (left + menuW > vw - 8) {
+            left = rect.right - menuW;
+        }
+        left = Math.max(8, Math.min(left, vw - menuW - 8));
+
+        portal.style.left = Math.round(left) + 'px';
+        portal.style.top = Math.round(top) + 'px';
+    }
+
+    function commitCustomSelectValue(sel, val) {
+        const changed = sel.value !== val;
+        sel.value = val;
+        closeCustomSelectMenu();
+        syncCustomSelect(sel);
+        if (changed) {
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+    }
+
+    function renderCustomSelectOptions(sel, trigger) {
+        const portal = getCustomSelectPortal();
+        const curVal = sel.value;
+        const opts = Array.from(sel.options || []);
+        portal.innerHTML = '';
+        opts.forEach((opt, idx) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'ag-select-opt';
+            btn.setAttribute('role', 'option');
+            btn.setAttribute('data-value', opt.value);
+            btn.setAttribute('data-idx', String(idx));
+            const isSel = opt.value === curVal;
+            const isUltra = opt.value === 'ultra_only' || opt.value === '20x_ultra';
+            if (isSel) btn.classList.add('is-selected');
+            if (isUltra) btn.classList.add('is-ultra-opt');
+            btn.setAttribute('aria-selected', isSel ? 'true' : 'false');
+            if (opt.disabled) btn.disabled = true;
+
+            const txt = document.createElement('span');
+            txt.className = 'ag-select-opt-text';
+            txt.textContent = opt.textContent;
+            btn.appendChild(txt);
+
+            const chk = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            chk.setAttribute('class', 'ag-select-opt-check');
+            chk.setAttribute('viewBox', '0 0 16 16');
+            chk.setAttribute('fill', 'none');
+            chk.setAttribute('stroke', 'currentColor');
+            chk.setAttribute('stroke-width', '2.2');
+            chk.setAttribute('aria-hidden', 'true');
+            const path = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+            path.setAttribute('points', '3.5 8.5 6.8 11.8 12.8 4.8');
+            chk.appendChild(path);
+            btn.appendChild(chk);
+
+            btn.addEventListener('click', (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                commitCustomSelectValue(sel, opt.value);
+                if (trigger && trigger.focus) trigger.focus();
+            });
+            portal.appendChild(btn);
+        });
+        positionCustomSelectMenu(trigger, portal);
+        const selBtn = portal.querySelector('.ag-select-opt.is-selected');
+        if (selBtn && selBtn.scrollIntoView) {
+            selBtn.scrollIntoView({ block: 'nearest' });
+        }
+    }
+
+    function openCustomSelectMenu(sel, trigger) {
+        if (!sel || !trigger || sel.disabled) return;
+        if (_openSelectState && _openSelectState.select === sel) {
+            closeCustomSelectMenu();
+            return;
+        }
+        closeContextMenu();
+        closeCustomSelectMenu();
+        _openSelectState = {
+            select: sel,
+            trigger: trigger,
+            focusIdx: Math.max(0, sel.selectedIndex)
+        };
+        trigger.classList.add('is-open');
+        trigger.setAttribute('aria-expanded', 'true');
+        renderCustomSelectOptions(sel, trigger);
+    }
+
+    function moveCustomSelectFocus(delta) {
+        if (!_openSelectState) return;
+        const portal = document.getElementById('ag-select-portal');
+        if (!portal) return;
+        const items = Array.from(portal.querySelectorAll('.ag-select-opt:not([disabled])'));
+        if (!items.length) return;
+        let idx = _openSelectState.focusIdx;
+        if (idx < 0 || idx >= items.length) idx = 0;
+        else idx = (idx + delta + items.length) % items.length;
+        _openSelectState.focusIdx = idx;
+        items.forEach((el, i) => el.classList.toggle('is-focused', i === idx));
+        items[idx].scrollIntoView({ block: 'nearest' });
+    }
+
+    function enhanceCustomSelect(sel) {
+        if (!sel || sel.tagName !== 'SELECT') return;
+        let wrap = sel.closest('.ag-select-wrap');
+        let trigger = wrap ? wrap.querySelector('.ag-select-trigger') : null;
+        if (!wrap) {
+            wrap = document.createElement('div');
+            wrap.className = 'ag-select-wrap';
+            if (sel.id) wrap.setAttribute('data-for', sel.id);
+            sel.parentNode.insertBefore(wrap, sel);
+            wrap.appendChild(sel);
+        }
+        if (!trigger) {
+            trigger = document.createElement('button');
+            trigger.type = 'button';
+            trigger.className = 'ag-select-trigger';
+            trigger.setAttribute('role', 'combobox');
+            trigger.setAttribute('aria-haspopup', 'listbox');
+            trigger.setAttribute('aria-expanded', 'false');
+
+            const label = document.createElement('span');
+            label.className = 'ag-select-label';
+            trigger.appendChild(label);
+
+            const chev = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            chev.setAttribute('class', 'ag-select-chevron');
+            chev.setAttribute('viewBox', '0 0 12 12');
+            chev.setAttribute('fill', 'none');
+            chev.setAttribute('stroke', 'currentColor');
+            chev.setAttribute('stroke-width', '1.8');
+            chev.setAttribute('aria-hidden', 'true');
+            const poly = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+            poly.setAttribute('points', '2.5 4.2 6 7.8 9.5 4.2');
+            chev.appendChild(poly);
+            trigger.appendChild(chev);
+
+            trigger.addEventListener('click', (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                const activeSel = wrap.querySelector('select');
+                if (activeSel) openCustomSelectMenu(activeSel, trigger);
+            });
+
+            trigger.addEventListener('keydown', (ev) => {
+                const activeSel = wrap.querySelector('select');
+                if (!activeSel) return;
+                if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    if (!_openSelectState || _openSelectState.select !== activeSel) {
+                        openCustomSelectMenu(activeSel, trigger);
+                    } else {
+                        moveCustomSelectFocus(ev.key === 'ArrowDown' ? 1 : -1);
+                    }
+                } else if (ev.key === 'Enter' || ev.key === ' ') {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    if (_openSelectState && _openSelectState.select === activeSel) {
+                        const portal = document.getElementById('ag-select-portal');
+                        const items = portal ? Array.from(portal.querySelectorAll('.ag-select-opt:not([disabled])')) : [];
+                        const picked = items[_openSelectState.focusIdx] || portal.querySelector('.ag-select-opt.is-selected');
+                        if (picked) {
+                            commitCustomSelectValue(activeSel, picked.getAttribute('data-value') || '');
+                        } else {
+                            closeCustomSelectMenu();
+                        }
+                    } else {
+                        openCustomSelectMenu(activeSel, trigger);
+                    }
+                } else if (ev.key === 'Tab') {
+                    closeCustomSelectMenu();
+                }
+            });
+
+            wrap.appendChild(trigger);
+        }
+        syncCustomSelect(sel);
+    }
+
+    function initAllCustomSelects() {
+        document.querySelectorAll('select').forEach(sel => enhanceCustomSelect(sel));
+    }
+
+    function syncAllCustomSelects() {
+        document.querySelectorAll('select').forEach(sel => syncCustomSelect(sel));
     }
 
     function handleContextAction(act) {
@@ -2969,6 +3279,7 @@
         if (ackCbInit) ackCbInit.checked = Boolean(state.tosRiskAcknowledged);
         state.tosBannerExpanded = false;
         updateSettingsTosBanner();
+        syncAllCustomSelects();
 
         fetch('/api/settings', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(cfg => {
             if (!cfg) return;
@@ -3030,6 +3341,7 @@
             }
             updateFleetSlotVisibility();
             updateSettingsTosBanner();
+            syncAllCustomSelects();
             fetchUpdateStatus();
         }).catch(() => {});
     }
@@ -3163,6 +3475,7 @@
                 rotBtn.setAttribute('data-mode', appliedRot);
                 if (rotBtn.tagName === 'SELECT') rotBtn.value = appliedRot;
                 rotBtn.className = 'hdr-select rot-' + appliedRot;
+                syncCustomSelect(rotBtn);
             }
             closeSettingsModal();
             showToast(t('settingsSaved'), 'success');
@@ -3171,11 +3484,138 @@
         }
     }
 
+    const _importState = {
+        files: [],
+        previewTimer: null,
+        previewSeq: 0,
+        lastPreview: null,
+        dropBound: false
+    };
+
+    function formatImportBytes(bytes) {
+        const n = Number(bytes) || 0;
+        if (n < 1024) return n + ' B';
+        if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+        return (n / (1024 * 1024)).toFixed(2) + ' MB';
+    }
+
+    function formatImportTypeLabel(fmt) {
+        const isEn = state.lang === 'en';
+        const map = {
+            hub_backup: isEn ? 'Hub Backup' : 'Hub 备份',
+            antigravity_tools_list: 'Antigravity Tools',
+            antigravity_tools_single: 'Antigravity Tools',
+            json_array: isEn ? 'JSON Array' : 'JSON 数组',
+            single_object: isEn ? 'Single JSON' : '单账号 JSON',
+            email_map: isEn ? 'Email Map' : '邮箱映射 JSON',
+            jsonl: 'JSONL / NDJSON',
+            csv_table: isEn ? 'CSV Table' : 'CSV 表格',
+            tsv_table: isEn ? 'TSV Table' : 'TSV 表格',
+            txt_lines: isEn ? 'Text Lines' : '逐行文本',
+            multi_file: isEn ? 'Multi-File' : '多文件合并'
+        };
+        return map[fmt] || String(fmt || (isEn ? 'Auto' : '自动识别'));
+    }
+
+    function updateImportSubmitButtonLabel() {
+        const btn = document.getElementById('btn-submit-json-import');
+        if (!btn) return;
+        const isEn = state.lang === 'en';
+        const p = _importState.lastPreview;
+        if (p && p.ok && p.valid_count > 0) {
+            btn.textContent = isEn
+                ? ('Import ' + p.valid_count + ' Account' + (p.valid_count > 1 ? 's' : ''))
+                : ('解析合并入库 (' + p.valid_count + ')');
+        } else {
+            btn.textContent = isEn ? 'Parse & Merge Import' : '解析合并入库';
+        }
+    }
+
+    function bindImportDropzone() {
+        if (_importState.dropBound) return;
+        const dz = document.getElementById('import-dropzone');
+        if (!dz) return;
+        _importState.dropBound = true;
+
+        const stop = (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+        };
+        ['dragenter', 'dragover'].forEach(evt => {
+            dz.addEventListener(evt, (ev) => {
+                stop(ev);
+                dz.classList.add('is-dragover');
+            });
+        });
+        ['dragleave', 'dragend'].forEach(evt => {
+            dz.addEventListener(evt, (ev) => {
+                stop(ev);
+                if (!dz.contains(ev.relatedTarget)) {
+                    dz.classList.remove('is-dragover');
+                }
+            });
+        });
+        dz.addEventListener('drop', (ev) => {
+            stop(ev);
+            dz.classList.remove('is-dragover');
+            const dt = ev.dataTransfer;
+            if (dt && dt.files && dt.files.length > 0) {
+                ingestImportFiles(dt.files);
+            }
+        });
+    }
+
+    async function probeIdeImportSources() {
+        const emailEl = document.getElementById('import-probe-email');
+        const badgeEl = document.getElementById('import-probe-badge');
+        const legacyRow = document.getElementById('import-legacy-row');
+        const legacyText = document.getElementById('import-legacy-text');
+        if (!emailEl) return;
+        const isEn = state.lang === 'en';
+        try {
+            const resp = await fetch('/api/import/probe', { cache: 'no-store' });
+            if (!resp.ok) return;
+            const info = await resp.json();
+            if (info.ide_active_email) {
+                emailEl.textContent = info.ide_active_email;
+                emailEl.classList.remove('is-muted');
+                if (badgeEl) {
+                    badgeEl.hidden = false;
+                    badgeEl.classList.remove('is-none');
+                    badgeEl.textContent = info.already_in_hub
+                        ? (isEn ? 'In Pool' : '已在池内')
+                        : (isEn ? 'Ready' : '可同步');
+                }
+            } else {
+                emailEl.textContent = isEn ? 'No active IDE account detected' : '未检测到活跃 IDE 登录账号';
+                emailEl.classList.add('is-muted');
+                if (badgeEl) {
+                    badgeEl.hidden = false;
+                    badgeEl.classList.add('is-none');
+                    badgeEl.textContent = isEn ? 'None' : '未登录';
+                }
+            }
+            if (legacyRow && legacyText) {
+                const cnt = Number(info.legacy_tools_count || 0);
+                if (cnt > 0) {
+                    legacyText.textContent = isEn
+                        ? ('Detected legacy Antigravity Tools (' + cnt + ')')
+                        : ('检测到旧版 Antigravity Tools 目录 (' + cnt + ' 个账号)');
+                    legacyRow.hidden = false;
+                } else {
+                    legacyRow.hidden = true;
+                }
+            }
+        } catch (_) {}
+    }
+
     function openImportModal() {
         const el = document.getElementById('import-modal') || document.getElementById('import-modal-backdrop');
         if (el) {
             el.classList.add('show');
             el.hidden = false;
+            bindImportDropzone();
+            probeIdeImportSources();
             syncScrollbarGutter();
             scheduleSyncScrollbarGutter();
         }
@@ -3191,6 +3631,26 @@
             clearInterval(state.oauthPollTimerId);
             state.oauthPollTimerId = null;
         }
+        const statusBox = document.getElementById('oauth-status-box');
+        if (statusBox) {
+            statusBox.hidden = true;
+            statusBox.style.display = '';
+        }
+    }
+
+    function cancelGoogleOAuth() {
+        if (state.oauthPollTimerId) {
+            clearInterval(state.oauthPollTimerId);
+            state.oauthPollTimerId = null;
+        }
+        state.currentOAuthUrl = '';
+        state.currentOAuthState = '';
+        const statusBox = document.getElementById('oauth-status-box');
+        if (statusBox) {
+            statusBox.hidden = true;
+            statusBox.style.display = '';
+        }
+        showToast(state.lang === 'en' ? 'OAuth cancelled' : '已取消授权等待', 'info');
     }
 
     function switchImportTab(tabName) {
@@ -3208,6 +3668,8 @@
             const dt = btn.getAttribute('data-tab') || '';
             btn.classList.toggle('active', dt === target);
         });
+        if (target === 'sync') probeIdeImportSources();
+        if (target === 'json') bindImportDropzone();
         syncScrollbarGutter();
         scheduleSyncScrollbarGutter();
     }
@@ -3230,8 +3692,13 @@
             state.currentOAuthState = data.state;
             const statusBox = document.getElementById('oauth-status-box');
             const statusText = document.getElementById('oauth-status-text');
-            if (statusBox) statusBox.style.display = 'block';
-            if (statusText) statusText.textContent = 'Waiting for OAuth callback...';
+            if (statusBox) {
+                statusBox.hidden = false;
+                statusBox.style.display = '';
+            }
+            if (statusText) {
+                statusText.textContent = state.lang === 'en' ? 'Waiting for OAuth callback...' : '等待浏览器授权回调...';
+            }
 
             if (state.oauthPollTimerId) clearInterval(state.oauthPollTimerId);
             state.oauthPollTimerId = setInterval(async () => {
@@ -3314,28 +3781,283 @@
         }
     }
 
+    async function doImportLegacyTools(btn) {
+        if (btn) btn.disabled = true;
+        try {
+            const resp = await fetch('/api/import/legacy_tools', { method: 'POST' });
+            const data = await resp.json();
+            if (resp.ok && data.status === 'ok') {
+                closeImportModal();
+                fetchTableSafely();
+                showToast(data.message || 'Migrated', 'success');
+            } else {
+                showToast(data.message || 'Migration failed', 'error');
+            }
+        } catch (err) {
+            showToast('Error: ' + err.message, 'error');
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    function triggerImportFilePicker() {
+        const input = document.getElementById('import-file-input');
+        if (!input) return;
+        input.value = '';
+        input.click();
+    }
+
+    function renderImportFileChips() {
+        const box = document.getElementById('import-file-chips');
+        const clearBtn = document.getElementById('btn-clear-import');
+        const ta = document.getElementById('import-text-input');
+        const hasAny = _importState.files.length > 0 || Boolean(ta && ta.value.trim());
+        if (clearBtn) clearBtn.hidden = !hasAny;
+        if (!box) return;
+        box.innerHTML = '';
+        if (_importState.files.length === 0) {
+            box.hidden = true;
+            return;
+        }
+        box.hidden = false;
+        _importState.files.forEach((f, idx) => {
+            const chip = document.createElement('span');
+            chip.className = 'import-file-chip';
+
+            const nm = document.createElement('span');
+            nm.className = 'import-file-chip-name';
+            nm.textContent = f.name;
+            nm.title = f.name;
+            chip.appendChild(nm);
+
+            const sz = document.createElement('span');
+            sz.className = 'import-file-chip-size';
+            sz.textContent = formatImportBytes(f.size);
+            chip.appendChild(sz);
+
+            const rm = document.createElement('button');
+            rm.type = 'button';
+            rm.className = 'import-file-chip-rm';
+            rm.textContent = '×';
+            rm.setAttribute('aria-label', 'Remove file');
+            rm.addEventListener('click', (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                removeImportFile(idx);
+            });
+            chip.appendChild(rm);
+            box.appendChild(chip);
+        });
+    }
+
+    function removeImportFile(idx) {
+        if (idx >= 0 && idx < _importState.files.length) {
+            _importState.files.splice(idx, 1);
+        }
+        renderImportFileChips();
+        scheduleImportPreview(0);
+    }
+
+    function clearImportInputs() {
+        _importState.files = [];
+        _importState.lastPreview = null;
+        const ta = document.getElementById('import-text-input');
+        if (ta) ta.value = '';
+        const fi = document.getElementById('import-file-input');
+        if (fi) fi.value = '';
+        const pv = document.getElementById('import-preview-box');
+        if (pv) {
+            pv.hidden = true;
+            pv.innerHTML = '';
+            pv.classList.remove('is-valid', 'is-invalid');
+        }
+        renderImportFileChips();
+        updateImportSubmitButtonLabel();
+        syncScrollbarGutter();
+    }
+
+    function readSingleFileAsText(file) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = (e) => resolve(String((e.target && e.target.result) || ''));
+            reader.onerror = () => reject(new Error('Failed to read ' + file.name));
+            reader.readAsText(file, 'utf-8');
+        });
+    }
+
+    async function ingestImportFiles(fileList) {
+        const arr = Array.from(fileList || []);
+        if (!arr.length) return;
+        const isEn = state.lang === 'en';
+        const MAX_TOTAL = 1900 * 1024;
+        let currentTotal = _importState.files.reduce((acc, f) => acc + (f.size || 0), 0);
+
+        for (const file of arr) {
+            if (currentTotal + file.size > MAX_TOTAL) {
+                showToast(
+                    isEn ? ('File too large (max 2 MB total): ' + file.name) : ('文件总大小超出 2 MB 上限: ' + file.name),
+                    'error'
+                );
+                continue;
+            }
+            try {
+                const content = await readSingleFileAsText(file);
+                if (content.indexOf('\u0000') !== -1) {
+                    showToast(
+                        isEn ? ('Binary file not supported: ' + file.name) : ('不支持二进制文件: ' + file.name),
+                        'error'
+                    );
+                    continue;
+                }
+                const existingIdx = _importState.files.findIndex(x => x.name === file.name);
+                const entry = { name: file.name, size: file.size, content: content };
+                if (existingIdx >= 0) {
+                    currentTotal -= _importState.files[existingIdx].size;
+                    _importState.files[existingIdx] = entry;
+                } else {
+                    _importState.files.push(entry);
+                }
+                currentTotal += file.size;
+            } catch (err) {
+                showToast(err.message, 'error');
+            }
+        }
+        renderImportFileChips();
+        scheduleImportPreview(0);
+    }
+
     function handleFileUpload(event) {
-        const file = event.target && event.target.files ? event.target.files[0] : null;
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = function (e) {
-            const ta = document.getElementById('import-text-input');
-            if (ta && e.target) ta.value = String(e.target.result || '');
-        };
-        reader.readAsText(file);
+        const files = event && event.target && event.target.files ? event.target.files : null;
+        if (!files || !files.length) return;
+        ingestImportFiles(files);
+    }
+
+    function onImportTextInput() {
+        renderImportFileChips();
+        scheduleImportPreview(240);
+    }
+
+    function scheduleImportPreview(delayMs) {
+        if (_importState.previewTimer) {
+            clearTimeout(_importState.previewTimer);
+            _importState.previewTimer = null;
+        }
+        const ta = document.getElementById('import-text-input');
+        const text = ta ? ta.value.trim() : '';
+        if (!text && _importState.files.length === 0) {
+            _importState.lastPreview = null;
+            const pv = document.getElementById('import-preview-box');
+            if (pv) {
+                pv.hidden = true;
+                pv.innerHTML = '';
+                pv.classList.remove('is-valid', 'is-invalid');
+            }
+            updateImportSubmitButtonLabel();
+            syncScrollbarGutter();
+            return;
+        }
+        _importState.previewTimer = setTimeout(() => {
+            runImportPreview();
+        }, delayMs);
+    }
+
+    function renderImportPreview(data) {
+        const pv = document.getElementById('import-preview-box');
+        if (!pv) return;
+        _importState.lastPreview = data;
+        updateImportSubmitButtonLabel();
+
+        pv.innerHTML = '';
+        pv.hidden = false;
+        pv.classList.remove('is-valid', 'is-invalid');
+        const isEn = state.lang === 'en';
+
+        if (!data || !data.ok) {
+            pv.classList.add('is-invalid');
+            const errEl = document.createElement('div');
+            errEl.textContent = (data && data.message) || (isEn ? 'No valid accounts recognized' : '未能识别出有效账号凭据');
+            pv.appendChild(errEl);
+            syncScrollbarGutter();
+            return;
+        }
+
+        pv.classList.add('is-valid');
+        const top = document.createElement('div');
+        top.className = 'import-preview-top';
+
+        const sum = document.createElement('span');
+        sum.className = 'import-preview-summary';
+        sum.textContent = isEn
+            ? (data.valid_count + ' valid (' + data.add_count + ' new · ' + data.update_count + ' update)')
+            : ('识别 ' + data.valid_count + ' 个账号：新增 ' + data.add_count + ' · 更新 ' + data.update_count);
+        top.appendChild(sum);
+
+        const fmt = document.createElement('span');
+        fmt.className = 'import-preview-fmt';
+        fmt.textContent = formatImportTypeLabel(data.detected_format);
+        top.appendChild(fmt);
+        pv.appendChild(top);
+
+        if (Array.isArray(data.items) && data.items.length > 0) {
+            const list = document.createElement('div');
+            list.className = 'import-preview-list';
+            data.items.slice(0, 12).forEach(item => {
+                const pill = document.createElement('span');
+                pill.className = 'import-preview-pill';
+                const act = document.createElement('span');
+                act.className = 'pill-act' + (item.action === 'update' ? ' is-upd' : '');
+                act.textContent = item.action === 'update' ? (isEn ? 'UPD' : '更新') : (isEn ? 'NEW' : '新增');
+                pill.appendChild(act);
+                const em = document.createElement('span');
+                em.textContent = item.email;
+                pill.appendChild(em);
+                list.appendChild(pill);
+            });
+            if (data.valid_count > 12) {
+                const more = document.createElement('span');
+                more.className = 'import-preview-pill';
+                more.textContent = '+' + (data.valid_count - 12);
+                list.appendChild(more);
+            }
+            pv.appendChild(list);
+        }
+
+        if (Array.isArray(data.warnings) && data.warnings.length > 0) {
+            const warn = document.createElement('div');
+            warn.className = 'import-preview-warn';
+            warn.textContent = data.warnings.join(' · ');
+            pv.appendChild(warn);
+        }
+        syncScrollbarGutter();
+        scheduleSyncScrollbarGutter();
+    }
+
+    async function runImportPreview() {
+        const ta = document.getElementById('import-text-input');
+        const content = ta ? ta.value.trim() : '';
+        if (!content && _importState.files.length === 0) return;
+        const seq = ++_importState.previewSeq;
+        try {
+            const resp = await fetch('/api/import/preview', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    json_data: content,
+                    files: _importState.files.map(f => ({ name: f.name, content: f.content }))
+                })
+            });
+            if (seq !== _importState.previewSeq) return;
+            const data = await resp.json();
+            renderImportPreview(data);
+        } catch (_) {}
     }
 
     async function doSubmitJsonImport(btn) {
         const ta = document.getElementById('import-text-input');
         const content = ta ? ta.value.trim() : '';
-        if (!content) {
-            showToast('JSON content is empty', 'error');
-            return;
-        }
-        try {
-            JSON.parse(content);
-        } catch (parseErr) {
-            showToast('Invalid JSON: ' + parseErr.message, 'error');
+        const hasFiles = _importState.files.length > 0;
+        if (!content && !hasFiles) {
+            showToast(state.lang === 'en' ? 'Please choose files or paste backup content' : '请先选择文件或粘贴备份内容', 'error');
             return;
         }
         if (btn) btn.disabled = true;
@@ -3343,11 +4065,14 @@
             const resp = await fetch('/api/import', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ json_data: content })
+                body: JSON.stringify({
+                    json_data: content,
+                    files: _importState.files.map(f => ({ name: f.name, content: f.content }))
+                })
             });
             const data = await resp.json();
             if (resp.ok && data.status === 'ok') {
-                if (ta) ta.value = '';
+                clearImportInputs();
                 closeImportModal();
                 fetchTableSafely();
                 showToast(data.message || 'Imported', 'success');
@@ -3417,6 +4142,12 @@
         const inField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable);
 
         if (e.key === 'Escape') {
+            if (_openSelectState && _openSelectState.select) {
+                const tr = _openSelectState.trigger;
+                closeCustomSelectMenu();
+                if (tr && tr.focus) tr.focus();
+                return;
+            }
             const menu = document.getElementById('row-context-menu');
             if (menu && menu.classList.contains('show')) { closeContextMenu(); return; }
             const helpEl = document.getElementById('help-modal');
@@ -3515,6 +4246,23 @@
             if (state.focusedEmail) clearKeyboardFocus();
         });
         document.addEventListener('click', (e) => {
+            if (_openSelectState && !e.target.closest('.ag-select-wrap') && !e.target.closest('#ag-select-portal')) {
+                closeCustomSelectMenu();
+            }
+            const lbl = e.target.closest('label[for]');
+            if (lbl) {
+                const forId = lbl.getAttribute('for');
+                const targetSel = forId ? document.getElementById(forId) : null;
+                if (targetSel && targetSel.tagName === 'SELECT' && targetSel.classList.contains('ag-select-native')) {
+                    const tr = targetSel.closest('.ag-select-wrap')?.querySelector('.ag-select-trigger');
+                    if (tr) {
+                        e.preventDefault();
+                        tr.focus();
+                        openCustomSelectMenu(targetSel, tr);
+                        return;
+                    }
+                }
+            }
             const menu = document.getElementById('row-context-menu');
             if (menu && menu.classList.contains('show') && !menu.contains(e.target)) {
                 closeContextMenu();
@@ -3546,6 +4294,9 @@
         });
 
         document.addEventListener('change', (e) => {
+            if (e.target && e.target.tagName === 'SELECT') {
+                syncCustomSelect(e.target);
+            }
             if (e.target && e.target.matches('.row-cb, .row-select-cb')) {
                 onRowSelectChange(e.target);
                 return;
@@ -3575,13 +4326,20 @@
 
         const wrap = getTableWrap();
         if (wrap) {
-            wrap.addEventListener('scroll', closeContextMenu, { passive: true });
+            wrap.addEventListener('scroll', () => {
+                closeContextMenu();
+                closeCustomSelectMenu();
+            }, { passive: true });
         }
+        document.querySelectorAll('.settings-body, .modal-body').forEach(sc => {
+            sc.addEventListener('scroll', closeCustomSelectMenu, { passive: true });
+        });
 
         window.addEventListener('keydown', onGlobalKeyDown);
         window.addEventListener('focus', fetchTableSafely);
         window.addEventListener('resize', () => {
             closeContextMenu();
+            closeCustomSelectMenu();
             scheduleSyncScrollbarGutter();
         }, { passive: true });
 
@@ -3612,11 +4370,13 @@
             }
         } catch (e) {}
         initFromQueryAndStorage();
+        initAllCustomSelects();
         applyTheme(state.theme);
         applyLanguage(state.langPref, true);
         bindDelegatedEvents();
         updateSortHeaders();
         filterTable();
+        syncAllCustomSelects();
         applyMask();
         initDragSort();
         startCountdownTicker();
@@ -3872,7 +4632,8 @@
         cycleTheme: cycleTheme,
         setLang: applyLanguage,
         resetFilters: resetAllFilters,
-        syncScrollbarGutter: syncScrollbarGutter
+        syncScrollbarGutter: syncScrollbarGutter,
+        syncSelects: syncAllCustomSelects
     };
 
     window.toggleMask = toggleMask;
@@ -3895,9 +4656,15 @@
     window.closeImportModal = closeImportModal;
     window.switchImportTab = switchImportTab;
     window.doStartGoogleOAuth = doStartGoogleOAuth;
+    window.cancelGoogleOAuth = cancelGoogleOAuth;
     window.copyCurrentOAuthUrl = copyCurrentOAuthUrl;
     window.doSubmitManualOAuthCode = doSubmitManualOAuthCode;
     window.doSyncActiveAccount = doSyncActiveAccount;
+    window.doImportLegacyTools = doImportLegacyTools;
+    window.triggerImportFilePicker = triggerImportFilePicker;
+    window.clearImportInputs = clearImportInputs;
+    window.onImportTextInput = onImportTextInput;
+    window.removeImportFile = removeImportFile;
     window.handleFileUpload = handleFileUpload;
     window.doSubmitJsonImport = doSubmitJsonImport;
     window.doExportAccounts = doExportAccounts;
