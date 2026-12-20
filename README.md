@@ -8,7 +8,7 @@
   <p>
     <a href="https://github.com/dunova/antigravity-hub/actions/workflows/ci.yml"><img src="https://github.com/dunova/antigravity-hub/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="https://github.com/dunova/antigravity-hub/releases/latest"><img src="https://img.shields.io/github/v/release/dunova/antigravity-hub?style=flat-square&color=1B4D3E" alt="Latest Release v5.9.2" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4A5550?style=flat-square" alt="MIT License" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red?style=flat-square" alt="MITNC-1.0 Source-Available License" /></a>
   </p>
   <p>
     <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> &nbsp;|&nbsp; <a href="#install">Install</a> · <a href="#why-antigravity-hub">Features</a> · <a href="#how-it-works">How It Works</a> · <a href="#security">Security</a>
@@ -128,4 +128,4 @@ See the [Linux Guide](docs/linux-guide.md) for non-root source builds and deskto
 
 ## Documentation
 
-[macOS Guide](docs/macos-guide.md) · [Linux Guide](docs/linux-guide.md) · [Configuration & Local API](docs/configuration.md) · [Architecture](docs/architecture.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT License](LICENSE)
+[macOS Guide](docs/macos-guide.md) · [Linux Guide](docs/linux-guide.md) · [Configuration & Local API](docs/configuration.md) · [Architecture](docs/architecture.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MITNC-1.0 Source-Available License](LICENSE)

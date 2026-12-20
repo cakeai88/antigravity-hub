@@ -5,7 +5,7 @@ pkgrel=1
 pkgdesc='Native multi-account manager and dual-window quota hub for Antigravity'
 arch=('x86_64' 'aarch64')
 url='https://github.com/dunova/antigravity-hub'
-license=('MIT')
+license=('LicenseRef-MITNC-1.0')
 depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'hicolor-icon-theme' 'python')
 makedepends=('qt6-base' 'qt6-declarative' 'qt6-svg')
 install=antigravity-hub.install
@@ -92,6 +92,6 @@ package() {
     fi
   done
 
-  # 6. Install MIT license
+  # 6. Install MITNC-1.0 license
   install -Dm644 "$_projroot/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
