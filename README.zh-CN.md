@@ -8,7 +8,7 @@
   <p>
     <a href="https://github.com/dunova/antigravity-hub/actions/workflows/ci.yml"><img src="https://github.com/dunova/antigravity-hub/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="https://github.com/dunova/antigravity-hub/releases/latest"><img src="https://img.shields.io/github/v/release/dunova/antigravity-hub?style=flat-square&color=1B4D3E" alt="Latest Release v5.9.4" /></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4A5550?style=flat-square" alt="MIT License" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red?style=flat-square" alt="MITNC-1.0 源码可用协议" /></a>
   </p>
   <p>
     <a href="README.md">English</a> · <strong>简体中文</strong> &nbsp;|&nbsp; <a href="#安装">安装</a> · <a href="#为什么选择-antigravity-hub">核心特性</a> · <a href="#工作原理">工作原理</a> · <a href="#安全保障">安全保障</a>
@@ -128,4 +128,4 @@ systemctl --user enable --now antigravity-hub.service
 
 ## 文档导航
 
-[macOS 使用指南](docs/macos-guide.md) · [Linux 使用指南](docs/linux-guide.md) · [配置与本地 API](docs/configuration.md) · [系统架构](docs/architecture.md) · [更新日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [安全政策](SECURITY.md) · [MIT License](LICENSE)
+[macOS 使用指南](docs/macos-guide.md) · [Linux 使用指南](docs/linux-guide.md) · [配置与本地 API](docs/configuration.md) · [系统架构](docs/architecture.md) · [更新日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [安全政策](SECURITY.md) · [MITNC-1.0 协议（源码可用）](LICENSE)
