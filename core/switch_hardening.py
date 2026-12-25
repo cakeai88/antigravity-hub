@@ -10,6 +10,8 @@ core/switch_hardening.py - Antigravity v4.6.0 切号加固与设备指纹隔离�
 4. macOS Keychain security -i 标准输入管道命令构造，杜绝命令行 argv 暴露凭据。
 """
 
+import errno
+import fcntl
 import hashlib
 import json
 import logging
@@ -20,7 +22,9 @@ import subprocess
 import sys
 import time
 import uuid
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Union
+
+from core.credential_contract import get_hub_base_dir
 
 logger = logging.getLogger("AntigravitySwitchHardening")
 
@@ -83,6 +87,7 @@ def sync_credential_user_scope(
     if sys.platform != "darwin" and scope_path is None and not os.path.isfile(target_path):
         return False
 
+    tmp_path: Optional[str] = None
     try:
         if os.path.isfile(target_path):
             with open(target_path, "r", encoding="utf-8", errors="ignore") as rf:
@@ -91,7 +96,10 @@ def sync_credential_user_scope(
         tmp_path = f"{target_path}.tmp.{os.getpid()}.{time.time()}"
         with open(tmp_path, "w", encoding="utf-8") as wf:
             wf.write(scope_val)
+            wf.flush()
+            os.fsync(wf.fileno())
         os.replace(tmp_path, target_path)
+        tmp_path = None
         try:
             os.chmod(target_path, 0o600)
         except Exception:
@@ -99,6 +107,11 @@ def sync_credential_user_scope(
         logger.info(f"✅ [credential-user-scope] 已原子同步账号作用域: {target_path} -> {scope_val}")
         return True
     except Exception as exc:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
         logger.warning(f"⚠️ 同步 credential-user-scope 失败 ({target_path}): {exc}")
         return False
 
@@ -464,3 +477,326 @@ def build_macos_keychain_stdin_command(
         if any(ch in text for ch in forbidden):
             raise ValueError(f"Keychain {label} contains unsupported control, backslash, or quote characters")
     return f'add-generic-password -U -s "{clean_service}" -a "{clean_account}" -w "{clean_val}"\n'
+
+
+class _BaseProcessFileLock:
+    """跨进程 flock 文件锁基类，运行时解析锁路径，超时关闭句柄且防止未获锁误解锁。"""
+
+    LOCK_PATH: Optional[str] = None
+    DEFAULT_LOCK_FILENAME: str = "process.lock"
+
+    def __init__(
+        self,
+        lock_file: Optional[Union[str, float, int]] = None,
+        timeout: float = 15.0,
+    ) -> None:
+        if isinstance(lock_file, (int, float)):
+            timeout = float(lock_file)
+            lock_file = None
+        self._explicit_lock_file: Optional[str] = str(lock_file) if lock_file else None
+        self.timeout: float = float(timeout)
+        self.lock_file: str = self._resolve_lock_path()
+        self.fd: Optional[int] = None
+        self._acquired: bool = False
+
+    def _resolve_lock_path(self) -> str:
+        if self._explicit_lock_file:
+            return os.path.expanduser(self._explicit_lock_file)
+        if self.LOCK_PATH:
+            return os.path.expanduser(self.LOCK_PATH)
+        return os.path.join(get_hub_base_dir(), "locks", self.DEFAULT_LOCK_FILENAME)
+
+    def _close_fd(self) -> None:
+        if self.fd is not None:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            finally:
+                self.fd = None
+
+    def __enter__(self) -> "_BaseProcessFileLock":
+        self.lock_file = self._resolve_lock_path()
+        self._acquired = False
+        parent_dir = os.path.dirname(os.path.abspath(self.lock_file))
+        os.makedirs(parent_dir, mode=0o700, exist_ok=True)
+        try:
+            os.chmod(parent_dir, 0o700)
+        except OSError:
+            pass
+
+        self.fd = os.open(self.lock_file, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            try:
+                os.chmod(self.lock_file, 0o600)
+            except OSError:
+                pass
+            deadline = time.monotonic() + max(0.0, self.timeout)
+            while True:
+                try:
+                    fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    self._acquired = True
+                    return self
+                except OSError as exc:
+                    if exc.errno not in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                        raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._close_fd()
+                    raise TimeoutError(
+                        f"Timed out acquiring file lock {self.lock_file} after {self.timeout}s"
+                    )
+                time.sleep(min(0.02, remaining))
+        except Exception:
+            self._acquired = False
+            self._close_fd()
+            raise
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool:
+        if self.fd is not None:
+            try:
+                if self._acquired:
+                    try:
+                        fcntl.flock(self.fd, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+            finally:
+                self._acquired = False
+                self._close_fd()
+        return False
+
+
+class KeychainFileLock(_BaseProcessFileLock):
+    """统一跨进程 Keychain 互斥锁，默认路径按运行时 ANTIGRAVITY_HUB_DIR 动态解析。"""
+
+    LOCK_PATH: Optional[str] = None
+    DEFAULT_LOCK_FILENAME: str = "keychain.lock"
+
+
+class HubAccountsFileLock(_BaseProcessFileLock):
+    """跨进程 accounts_hub.json 账本互斥锁，供 switcher 与 importer 共同复用。"""
+
+    LOCK_PATH: Optional[str] = None
+    DEFAULT_LOCK_FILENAME: str = "hub_accounts.lock"
+
+
+class SwitchStateStore:
+    """纯脱敏切号状态机持久化存储，仅记录可观测元数据，不保存任何凭据或令牌。"""
+
+    STATE_IDLE = "IDLE"
+    STATE_SWITCHING = "SWITCHING"
+    STATE_COMMITTED = "COMMITTED"
+    STATE_DEGRADED = "DEGRADED"
+    STATE_ROLLED_BACK = "ROLLED_BACK"
+    VALID_STATES = (
+        STATE_IDLE,
+        STATE_SWITCHING,
+        STATE_COMMITTED,
+        STATE_DEGRADED,
+        STATE_ROLLED_BACK,
+    )
+    ALLOWED_FIELDS = (
+        "switch_epoch",
+        "switch_id",
+        "state",
+        "prev_email",
+        "target_email",
+        "old_ls_pids",
+        "pid",
+        "started_at",
+        "deadline_ts",
+        "last_error",
+        "updated_at",
+    )
+
+    def __init__(self, base_dir: Optional[str] = None, lock_timeout: float = 5.0) -> None:
+        self._base_dir: Optional[str] = str(base_dir) if base_dir else None
+        self.lock_timeout: float = float(lock_timeout)
+
+    def _hub_dir(self) -> str:
+        return get_hub_base_dir(self._base_dir)
+
+    @property
+    def state_file(self) -> str:
+        return os.path.join(self._hub_dir(), "switch_state.json")
+
+    @property
+    def lock_file(self) -> str:
+        return os.path.join(self._hub_dir(), "locks", "switch_state.lock")
+
+    def _default_state(self) -> Dict[str, Any]:
+        return {
+            "switch_epoch": 0,
+            "switch_id": "",
+            "state": self.STATE_IDLE,
+            "prev_email": "",
+            "target_email": "",
+            "old_ls_pids": [],
+            "pid": 0,
+            "started_at": 0.0,
+            "deadline_ts": 0.0,
+            "last_error": "",
+            "updated_at": 0.0,
+        }
+
+    def _sanitize(self, raw: Any) -> Dict[str, Any]:
+        base = self._default_state()
+        if not isinstance(raw, dict):
+            return base
+        state_val = str(raw.get("state") or self.STATE_IDLE)
+        if state_val not in self.VALID_STATES:
+            state_val = self.STATE_IDLE
+        raw_pids = raw.get("old_ls_pids")
+        clean_pids: List[str] = []
+        if isinstance(raw_pids, (list, tuple, set)):
+            for item in raw_pids:
+                s = str(item or "").strip()
+                if s:
+                    clean_pids.append(s)
+        return {
+            "switch_epoch": int(raw.get("switch_epoch") or 0),
+            "switch_id": str(raw.get("switch_id") or ""),
+            "state": state_val,
+            "prev_email": str(raw.get("prev_email") or ""),
+            "target_email": str(raw.get("target_email") or ""),
+            "old_ls_pids": clean_pids,
+            "pid": int(raw.get("pid") or 0),
+            "started_at": float(raw.get("started_at") or 0.0),
+            "deadline_ts": float(raw.get("deadline_ts") or 0.0),
+            "last_error": str(raw.get("last_error") or "")[:500],
+            "updated_at": float(raw.get("updated_at") or 0.0),
+        }
+
+    def _read_unlocked(self) -> Dict[str, Any]:
+        path = self.state_file
+        if not os.path.isfile(path):
+            return self._default_state()
+        try:
+            with open(path, "r", encoding="utf-8") as rf:
+                return self._sanitize(json.load(rf))
+        except Exception:
+            return self._default_state()
+
+    def _write_unlocked(self, record: Dict[str, Any]) -> None:
+        clean = self._sanitize(record)
+        path = self.state_file
+        parent_dir = os.path.dirname(os.path.abspath(path))
+        os.makedirs(parent_dir, mode=0o700, exist_ok=True)
+        tmp_path = f"{path}.tmp.{os.getpid()}.{time.time()}"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as wf:
+                json.dump(clean, wf, indent=2, ensure_ascii=False)
+                wf.flush()
+                os.fsync(wf.fileno())
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, path)
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+        except Exception:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            raise
+
+    def _lock(self) -> _BaseProcessFileLock:
+        return _BaseProcessFileLock(lock_file=self.lock_file, timeout=self.lock_timeout)
+
+    def read_state(self) -> Dict[str, Any]:
+        """读取当前脱敏切号状态。"""
+        with self._lock():
+            return self._read_unlocked()
+
+    def begin_switch(
+        self,
+        prev_email: str,
+        target_email: str,
+        old_ls_pids: Iterable[Any] = (),
+        ttl_sec: float = 30.0,
+    ) -> Dict[str, Any]:
+        """开启新一轮切号事务，单调递增 switch_epoch 并记录当前 PID 与截止时间。"""
+        with self._lock():
+            cur = self._read_unlocked()
+            now = time.time()
+            next_epoch = int(cur.get("switch_epoch") or 0) + 1
+            record = self._sanitize(
+                {
+                    "switch_epoch": next_epoch,
+                    "switch_id": uuid.uuid4().hex[:16],
+                    "state": self.STATE_SWITCHING,
+                    "prev_email": str(prev_email or ""),
+                    "target_email": str(target_email or ""),
+                    "old_ls_pids": list(old_ls_pids or ()),
+                    "pid": os.getpid(),
+                    "started_at": now,
+                    "deadline_ts": now + max(1.0, float(ttl_sec)),
+                    "last_error": "",
+                    "updated_at": now,
+                }
+            )
+            self._write_unlocked(record)
+            return record
+
+    def _transition(
+        self,
+        switch_epoch: int,
+        new_state: str,
+        error: str = "",
+        switch_id: str = "",
+    ) -> bool:
+        with self._lock():
+            cur = self._read_unlocked()
+            if int(cur.get("switch_epoch") or 0) != int(switch_epoch):
+                return False
+            if switch_id and str(cur.get("switch_id") or "") != str(switch_id):
+                return False
+            cur["state"] = new_state
+            cur["last_error"] = str(error or "")[:500]
+            cur["updated_at"] = time.time()
+            self._write_unlocked(cur)
+            return True
+
+    def commit_switch(self, switch_epoch: int, switch_id: str = "") -> bool:
+        """按 epoch 与可选 switch_id 执行 CAS 提交。"""
+        return self._transition(switch_epoch, self.STATE_COMMITTED, error="", switch_id=switch_id)
+
+    def rollback_switch(self, switch_epoch: int, error: str = "", switch_id: str = "") -> bool:
+        """按 epoch 与可选 switch_id 执行 CAS 回滚标记。"""
+        return self._transition(switch_epoch, self.STATE_ROLLED_BACK, error=error, switch_id=switch_id)
+
+    def mark_degraded(self, switch_epoch: int, error: str = "", switch_id: str = "") -> bool:
+        """按 epoch 与可选 switch_id 执行 CAS 降级标记。"""
+        return self._transition(switch_epoch, self.STATE_DEGRADED, error=error, switch_id=switch_id)
+
+    def is_switching(self, now_ts: Optional[float] = None) -> bool:
+        """判断当前是否处于有效切号窗口内（未超期且持锁进程存活）。"""
+        state = self.read_state()
+        if state.get("state") != self.STATE_SWITCHING:
+            return False
+        now = time.time() if now_ts is None else float(now_ts)
+        deadline = float(state.get("deadline_ts") or 0.0)
+        if now > deadline:
+            return False
+        owner_pid = int(state.get("pid") or 0)
+        return owner_pid > 0 and _pid_is_alive(str(owner_pid))
+
+    def recover_stale_switching_on_startup(self) -> Optional[Dict[str, Any]]:
+        """启动巡检：若残留 SWITCHING 且进程已死或超期，则标记 ROLLED_BACK 并返回记录。"""
+        with self._lock():
+            cur = self._read_unlocked()
+            if cur.get("state") != self.STATE_SWITCHING:
+                return None
+            now = time.time()
+            owner_pid = int(cur.get("pid") or 0)
+            pid_dead = owner_pid <= 0 or not _pid_is_alive(str(owner_pid))
+            expired = now > float(cur.get("deadline_ts") or 0.0)
+            if not (pid_dead or expired):
+                return None
+            cur["state"] = self.STATE_ROLLED_BACK
+            cur["last_error"] = "stale_switching_recovered_on_startup"
+            cur["updated_at"] = now
+            self._write_unlocked(cur)
+            return cur

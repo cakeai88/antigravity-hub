@@ -44,9 +44,25 @@ class TestSwitchPerformanceOptimizations(unittest.TestCase):
         self.tools_dir = os.path.join(self.root, "tools_accounts")
         os.makedirs(self.data_dir, exist_ok=True)
         os.makedirs(self.tools_dir, exist_ok=True)
+        self._orig_hub_dir = os.environ.get("ANTIGRAVITY_HUB_DIR")
+        os.environ["ANTIGRAVITY_HUB_DIR"] = self.root
 
     def tearDown(self):
+        if self._orig_hub_dir is None:
+            os.environ.pop("ANTIGRAVITY_HUB_DIR", None)
+        else:
+            os.environ["ANTIGRAVITY_HUB_DIR"] = self._orig_hub_dir
         self.tmp.cleanup()
+
+    @staticmethod
+    def _wait_physical_switch_workers(eng, timeout: float = 5.0) -> None:
+        deadline = time.monotonic() + timeout
+        while getattr(eng, "_switch_worker_running", False) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        for th in list(threading.enumerate()):
+            if th.name == "hub-physical-switch" and th.is_alive():
+                remaining = max(0.0, deadline - time.monotonic())
+                th.join(timeout=remaining)
 
     def test_scan_active_sessions_prunes_hundreds_of_idle_dirs_in_milliseconds(self):
         brain_dir = os.path.join(self.root, "brain")
@@ -156,6 +172,7 @@ class TestSwitchPerformanceOptimizations(unittest.TestCase):
             release_first.set()
 
             self.assertTrue(all_done.wait(timeout=2.0))
+            self._wait_physical_switch_workers(eng)
             saved = eng.load_accounts()
             self.assertEqual(saved["active_email"], "d@example.com")
             self.assertEqual(saved["last_switch_to"], "d@example.com")
@@ -230,6 +247,7 @@ class TestSwitchPerformanceOptimizations(unittest.TestCase):
                 finally:
                     srv.shutdown()
                     srv.server_close()
+                    self._wait_physical_switch_workers(eng)
 
     def test_jwt_sub_extraction_and_cached_writer_id(self):
         jwt_tok = _make_jwt({"sub": "109876543210987654321", "email": "x@example.com"})
