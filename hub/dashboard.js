@@ -120,7 +120,15 @@
             tosRotConfirmTitle: '服务条款与封号风险警告',
             tosRotConfirmBody: '开启自动轮转切号可能违反《Google Antigravity 附加服务条款》（规避配额限制或非官方运行时凭证切换），存在导致 Antigravity 访问受限或封禁的风险。\n\n公开版默认全部关闭，仅建议手动切换。继续开启即表示您充分知悉上述风险，并自行承担全部责任与后果。',
             tosEnableRiskOk: '我已知晓风险并启用',
-            tosKeepOffCancel: '取消（保持关闭）'
+            tosKeepOffCancel: '取消（保持关闭）',
+            rotUpdateFailed: '轮换模式更新失败: ',
+            rotOffUndoToast: '自动轮换已关闭，不再自动切号',
+            rotUndoBtn: '撤销关闭',
+            rotOffBannerTitle: '自动轮换已关闭',
+            rotOffBannerSub: '当前仅手动切号，配额耗尽后不会自动切换',
+            rotOffResumeBtn: '一键恢复',
+            rotOffSourceLabel: '来源',
+            settingsLoadingWait: '正在加载当前配置，请稍候...'
         },
         'en': {
             add: '+ Add',
@@ -233,7 +241,15 @@
             tosRotConfirmTitle: 'Terms of Service & Account Risk Warning',
             tosRotConfirmBody: 'Enabling auto-rotation may violate the Google Antigravity Additional Terms of Service (quota circumvention / automated credential switching) and can lead to Antigravity access restriction or suspension.\n\nAll automation features are disabled by default (manual switching only). Continuing means you accept full responsibility and all associated risks.',
             tosEnableRiskOk: 'Enable at My Own Risk',
-            tosKeepOffCancel: 'Cancel (Keep Off)'
+            tosKeepOffCancel: 'Cancel (Keep Off)',
+            rotUpdateFailed: 'Rotation update failed: ',
+            rotOffUndoToast: 'Auto-rotation turned OFF',
+            rotUndoBtn: 'Undo',
+            rotOffBannerTitle: 'Auto-rotation is OFF',
+            rotOffBannerSub: 'Manual switching only; depleted accounts will not auto-rotate',
+            rotOffResumeBtn: 'Resume',
+            rotOffSourceLabel: 'Source',
+            settingsLoadingWait: 'Loading current settings, please wait...'
         }
     };
 
@@ -272,7 +288,16 @@
         refreshWatchdogId: null,
         lastRefreshVersion: 0,
         refreshingEmails: new Set(),
-        lastEffectiveRowCount: -1
+        lastEffectiveRowCount: -1,
+        rotationInFlight: false,
+        unlockInFlight: false,
+        lastNonOffRotationMode: '',
+        rotationAudit: { updated_by: '', updated_at: 0 },
+        settingsLoading: false,
+        settingsSaving: false,
+        settingsLoadSeq: 0,
+        settingsLoadedRotMode: null,
+        settingsRotModeDirty: false
     };
 
     function lsGet(key, fallback) {
@@ -847,26 +872,49 @@
         if (cfgLang) cfgLang.value = state.langPref;
 
         localizeDynamicDom();
+        syncRotationOffBanner();
         applyMask();
         tickCountdowns();
         filterTable();
         syncAllCustomSelects();
     }
 
-    /* ------------------------------------------------------------
+    /* ============================================================
      * 2. Toast & Non-blocking Modals
-     * ------------------------------------------------------------ */
-    function showToast(msg, type, durationMs) {
+     * ============================================================ */
+    function showToast(msg, type, durationMs, opts) {
         const kind = type || 'info';
         const ttl = Number(durationMs) > 0 ? Number(durationMs) : (kind === 'error' ? 4200 : 2800);
+        const cfg = (opts && typeof opts === 'object') ? opts : null;
+        const hasAction = Boolean(cfg && cfg.actionText && typeof cfg.onAction === 'function');
         const container = document.getElementById('toast-container') || document.getElementById('toast');
         if (!container) return;
 
         if (container.id === 'toast-container') {
             container.innerHTML = '';
             const item = document.createElement('div');
-            item.className = 'toast-item toast-' + kind;
-            item.textContent = msg;
+            item.className = 'toast-item toast-' + kind + (hasAction ? ' has-action' : '');
+            if (hasAction) {
+                const textSpan = document.createElement('span');
+                textSpan.className = 'toast-msg';
+                textSpan.textContent = msg;
+                item.appendChild(textSpan);
+                const actBtn = document.createElement('button');
+                actBtn.type = 'button';
+                actBtn.className = 'toast-action-btn';
+                actBtn.textContent = String(cfg.actionText);
+                actBtn.addEventListener('click', (ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    clearTimeout(state.toastTimerId);
+                    container.classList.remove('show');
+                    container.innerHTML = '';
+                    try { cfg.onAction(); } catch (_) {}
+                });
+                item.appendChild(actBtn);
+            } else {
+                item.textContent = msg;
+            }
             container.appendChild(item);
             container.classList.add('show');
             clearTimeout(state.toastTimerId);
@@ -1508,11 +1556,13 @@
             const visibleRows = Math.max(9, Math.min(pageSize, count));
             const batchBar = document.getElementById('batch-action-bar');
             const offlineBar = document.getElementById('offline-banner');
+            const rotOffBar = document.getElementById('rotation-off-banner');
             const batchVisible = Boolean(batchBar && !batchBar.hidden);
             const offlineVisible = Boolean(offlineBar && !offlineBar.hidden);
-            const extraH = (batchVisible ? 38 : 0) + (offlineVisible ? 32 : 0);
+            const rotOffVisible = Boolean(rotOffBar && !rotOffBar.hidden);
+            const extraH = (batchVisible ? 38 : 0) + (offlineVisible ? 32 : 0) + (rotOffVisible ? 32 : 0);
             const chromeBase = 158;
-            const layoutKey = visibleRows + '|' + (batchVisible ? 1 : 0) + '|' + (offlineVisible ? 1 : 0);
+            const layoutKey = visibleRows + '|' + (batchVisible ? 1 : 0) + '|' + (offlineVisible ? 1 : 0) + '|' + (rotOffVisible ? 1 : 0);
 
             // Preserve manual user vertical resize on background polls when row count and banners are unchanged
             if (layoutKey === _lastHeightLayoutKey) {
@@ -1789,15 +1839,23 @@
             }
             if (!targetEl) return;
 
-            if (targetEl.id === 'btn-rotation-toggle' && (document.activeElement === targetEl || isCustomSelectOpenFor('btn-rotation-toggle'))) {
+            if (targetEl.id === 'btn-rotation-toggle' && (state.rotationInFlight || document.activeElement === targetEl || isCustomSelectOpenFor('btn-rotation-toggle'))) {
                 return;
             }
             targetEl.outerHTML = oob.outerHTML;
             if (oob.id === 'btn-rotation-toggle') {
                 const freshRot = document.getElementById('btn-rotation-toggle');
-                if (freshRot) enhanceCustomSelect(freshRot);
+                if (freshRot) {
+                    enhanceCustomSelect(freshRot);
+                    const m = freshRot.getAttribute('data-mode') || freshRot.value || 'off';
+                    if (m && m !== 'off' && ROTATION_MODES.includes(m)) {
+                        state.lastNonOffRotationMode = m;
+                        lsSet('hub_last_non_off_rot', m);
+                    }
+                }
             }
         });
+        syncRotationOffBanner();
 
         const tableDoc = parser.parseFromString('<table><tbody>' + html + '</tbody></table>', 'text/html');
         const trs = tableDoc.querySelectorAll('tbody > tr.acc-row, tbody > tr.account-row, tr.acc-row, tr.account-row');
@@ -2429,15 +2487,25 @@
     }
 
     async function clearManualLock() {
+        if (state.unlockInFlight) return;
+        state.unlockInFlight = true;
         showToast(t('unlocking'), 'info');
         try {
             const resp = await fetch('/api/unlock', { method: 'POST' });
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
             const html = await resp.text();
             applyTbodyAndOOB(html);
+            const lockPill = document.getElementById('manual-lock-pill');
+            if (lockPill && lockPill.parentNode) {
+                lockPill.hidden = true;
+            }
+            await fetchRotationStatus();
+            syncRotationOffBanner();
             showToast(t('unlockDone'), 'success');
         } catch (err) {
             showToast('Unlock failed: ' + err.message, 'error');
+        } finally {
+            state.unlockInFlight = false;
         }
     }
 
@@ -2472,34 +2540,246 @@
         }
     }
 
-    async function applyRotationMode(el, reqMode, acknowledgedRisk) {
-        if (!el) return;
-        el.disabled = true;
+    function getRotationModeLabel(mode) {
+        const map = {
+            gemini: 'rotGemini',
+            ultra_only: 'rotUltra',
+            pro_only: 'rotPro',
+            opus_55: 'rotOpus',
+            free_only: 'rotFree',
+            off: 'rotOff'
+        };
+        return map[mode] ? t(map[mode]) : String(mode || '');
+    }
+
+    function getResumeRotationMode() {
+        const saved = state.lastNonOffRotationMode || lsGet('hub_last_non_off_rot', '');
+        if (saved && saved !== 'off' && ROTATION_MODES.includes(saved)) {
+            return saved;
+        }
+        return 'gemini';
+    }
+
+    function formatRotationAuditTimestamp(epochSec) {
+        const ts = Number(epochSec || 0);
+        if (!Number.isFinite(ts) || ts <= 0) return '';
+        const d = new Date(ts * 1000);
+        const now = new Date();
+        const hhmm = pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+        const sameDay = d.getFullYear() === now.getFullYear()
+            && d.getMonth() === now.getMonth()
+            && d.getDate() === now.getDate();
+        if (sameDay) return hhmm;
+        return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + hhmm;
+    }
+
+    function ensureRotationOffBanner() {
+        let banner = document.getElementById('rotation-off-banner');
+        if (banner) return banner;
+        const tableWrap = getTableWrap();
+        if (!tableWrap || !tableWrap.parentNode) return null;
+        banner = document.createElement('div');
+        banner.id = 'rotation-off-banner';
+        banner.className = 'rotation-off-banner';
+        banner.setAttribute('role', 'status');
+        banner.hidden = true;
+
+        const main = document.createElement('div');
+        main.className = 'rotation-off-main';
+
+        const badge = document.createElement('span');
+        badge.className = 'rotation-off-badge';
+        badge.textContent = 'OFF';
+        main.appendChild(badge);
+
+        const title = document.createElement('span');
+        title.id = 'rotation-off-title';
+        title.className = 'rotation-off-title';
+        main.appendChild(title);
+
+        const meta = document.createElement('span');
+        meta.id = 'rotation-off-meta';
+        meta.className = 'rotation-off-meta';
+        main.appendChild(meta);
+
+        const actions = document.createElement('div');
+        actions.className = 'rotation-off-actions';
+
+        const resumeBtn = document.createElement('button');
+        resumeBtn.type = 'button';
+        resumeBtn.id = 'btn-rotation-off-resume';
+        resumeBtn.className = 'btn-rot-resume';
+        resumeBtn.addEventListener('click', () => { resumeRotationFromBanner(); });
+        actions.appendChild(resumeBtn);
+
+        banner.appendChild(main);
+        banner.appendChild(actions);
+        tableWrap.parentNode.insertBefore(banner, tableWrap);
+        return banner;
+    }
+
+    function syncRotationOffBanner() {
+        const rotSel = document.getElementById('btn-rotation-toggle');
+        const curMode = rotSel ? (rotSel.getAttribute('data-mode') || rotSel.value || 'off') : 'off';
+        const banner = ensureRotationOffBanner();
+        if (!banner) return;
+        const isOff = (curMode === 'off');
+        const wasHidden = banner.hidden;
+        banner.hidden = !isOff;
+        if (isOff) {
+            const titleEl = document.getElementById('rotation-off-title');
+            const metaEl = document.getElementById('rotation-off-meta');
+            const resumeBtn = document.getElementById('btn-rotation-off-resume');
+            if (titleEl) titleEl.textContent = t('rotOffBannerTitle');
+            const audit = state.rotationAudit || {};
+            const srcText = audit.updated_by ? (t('rotOffSourceLabel') + ': ' + String(audit.updated_by)) : '';
+            const tsText = formatRotationAuditTimestamp(audit.updated_at);
+            const metaParts = [];
+            if (srcText) metaParts.push(srcText);
+            if (tsText) metaParts.push(tsText);
+            if (metaEl) {
+                metaEl.textContent = metaParts.length ? metaParts.join(' · ') : t('rotOffBannerSub');
+            }
+            if (resumeBtn) {
+                const targetMode = getResumeRotationMode();
+                resumeBtn.textContent = t('rotOffResumeBtn') + ' (' + getRotationModeLabel(targetMode) + ')';
+                resumeBtn.disabled = Boolean(state.rotationInFlight);
+            }
+        }
+        if (wasHidden !== banner.hidden) {
+            notifyNativeWindowHeight(getEffectiveRowCountForHeight());
+            syncScrollbarGutter();
+        }
+    }
+
+    async function fetchRotationStatus() {
         try {
-            const payload = reqMode ? { mode: reqMode } : {};
+            const resp = await fetch('/api/rotation-status', { cache: 'no-store' });
+            if (!resp.ok) return null;
+            const cfg = await resp.json();
+            if (cfg && typeof cfg === 'object') {
+                state.rotationAudit = {
+                    updated_by: String(cfg.updated_by || ''),
+                    updated_at: Number(cfg.updated_at || 0)
+                };
+                const mode = ROTATION_MODES.includes(cfg.mode) ? cfg.mode : '';
+                if (mode && mode !== 'off') {
+                    state.lastNonOffRotationMode = mode;
+                    lsSet('hub_last_non_off_rot', mode);
+                }
+                syncRotationOffBanner();
+            }
+            return cfg;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function resumeRotationFromBanner() {
+        if (state.rotationInFlight) return;
+        const rotSel = document.getElementById('btn-rotation-toggle');
+        if (!rotSel) return;
+        const targetMode = getResumeRotationMode();
+        if (state.tosRiskAcknowledged) {
+            applyRotationMode(rotSel, targetMode, true, { skipUndoToast: true });
+            return;
+        }
+        openConfirmModal(
+            t('tosRotConfirmTitle'),
+            t('tosRotConfirmBody'),
+            () => applyRotationMode(rotSel, targetMode, true, { skipUndoToast: true }),
+            {
+                warning: true,
+                okText: t('tosEnableRiskOk'),
+                cancelText: t('tosKeepOffCancel')
+            }
+        );
+    }
+
+    function restoreRotationControlUI(el, mode) {
+        if (!el) return;
+        const safeMode = ROTATION_MODES.includes(mode) ? mode : 'off';
+        el.setAttribute('data-mode', safeMode);
+        if (el.tagName === 'SELECT') el.value = safeMode;
+        el.className = 'hdr-select rot-' + safeMode;
+        syncCustomSelect(el);
+    }
+
+    async function applyRotationMode(el, reqMode, acknowledgedRisk, extraOpts) {
+        if (!el) return false;
+        const prevMode = el.getAttribute('data-mode') || 'off';
+        if (state.rotationInFlight) {
+            restoreRotationControlUI(el, prevMode);
+            return false;
+        }
+        const optCfg = (extraOpts && typeof extraOpts === 'object') ? extraOpts : {};
+        state.rotationInFlight = true;
+        el.disabled = true;
+        syncCustomSelect(el);
+        const resumeBtn = document.getElementById('btn-rotation-off-resume');
+        if (resumeBtn) resumeBtn.disabled = true;
+
+        try {
+            const payload = { source: optCfg.source || 'web_header' };
+            if (reqMode) payload.mode = reqMode;
             if (acknowledgedRisk) payload.tos_risk_acknowledged = true;
-            const opts = Object.keys(payload).length
-                ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }
-                : { method: 'POST' };
-            const resp = await fetch('/api/toggle-rotation', opts);
-            if (!resp.ok) throw new Error('HTTP ' + resp.status);
-            const res = await resp.json();
-            const mode = ROTATION_MODES.includes(res.mode) ? res.mode : 'off';
+            const resp = await fetch('/api/toggle-rotation', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            let res = null;
+            try { res = await resp.json(); } catch (_) {}
+            if (!resp.ok) {
+                const detail = (res && (res.error || res.message)) ? String(res.error || res.message) : ('HTTP ' + resp.status);
+                throw new Error(detail);
+            }
+            const mode = (res && ROTATION_MODES.includes(res.mode)) ? res.mode : 'off';
             if (acknowledgedRisk) state.tosRiskAcknowledged = true;
-            el.setAttribute('data-mode', mode);
-            if (el.tagName === 'SELECT') el.value = mode;
-            el.className = 'hdr-select rot-' + mode;
+            state.rotationAudit = {
+                updated_by: String((res && res.updated_by) || payload.source || 'web_header'),
+                updated_at: Number((res && res.updated_at) || Math.floor(Date.now() / 1000))
+            };
+            if (prevMode !== 'off' && mode === 'off') {
+                state.lastNonOffRotationMode = prevMode;
+                lsSet('hub_last_non_off_rot', prevMode);
+            } else if (mode !== 'off') {
+                state.lastNonOffRotationMode = mode;
+                lsSet('hub_last_non_off_rot', mode);
+            }
+            restoreRotationControlUI(el, mode);
+            syncRotationOffBanner();
+            if (prevMode !== 'off' && mode === 'off' && !optCfg.skipUndoToast) {
+                showToast(t('rotOffUndoToast'), 'warning', 5000, {
+                    actionText: t('rotUndoBtn'),
+                    onAction: () => {
+                        const freshEl = document.getElementById('btn-rotation-toggle') || el;
+                        applyRotationMode(freshEl, prevMode, false, { skipUndoToast: true, source: 'web_header' });
+                    }
+                });
+            }
+            return true;
         } catch (err) {
-            showToast('Rotation update failed: ' + err.message, 'error');
+            restoreRotationControlUI(el, prevMode);
+            syncRotationOffBanner();
+            showToast(t('rotUpdateFailed') + (err && err.message ? err.message : 'unknown error'), 'error', 4500);
+            return false;
         } finally {
+            state.rotationInFlight = false;
             el.disabled = false;
             syncCustomSelect(el);
+            const freshResumeBtn = document.getElementById('btn-rotation-off-resume');
+            if (freshResumeBtn) freshResumeBtn.disabled = false;
         }
     }
 
     async function onRotationModeChange(el) {
         if (!el) return;
         const prevMode = el.getAttribute('data-mode') || 'off';
+        if (state.rotationInFlight) {
+            restoreRotationControlUI(el, prevMode);
+            return;
+        }
         const reqMode = el.tagName === 'SELECT' ? el.value : '';
         if (prevMode === 'off' && reqMode && reqMode !== 'off') {
             el.value = 'off';
@@ -3253,12 +3533,27 @@
         }
         if (collapseBtn) collapseBtn.hidden = !acked;
         const gated = risky && !acked;
-        if (saveBtn) saveBtn.classList.toggle('is-risk-gated', gated);
+        if (saveBtn) {
+            saveBtn.classList.toggle('is-risk-gated', gated);
+            if (state.settingsLoading || state.settingsSaving) {
+                saveBtn.disabled = true;
+            }
+        }
         syncScrollbarGutter();
         scheduleSyncScrollbarGutter();
     }
 
     function loadSettingsToUI() {
+        const seq = ++state.settingsLoadSeq;
+        state.settingsLoading = true;
+        state.settingsLoadedRotMode = null;
+        state.settingsRotModeDirty = false;
+        const saveBtn = document.getElementById('btn-settings-save');
+        if (saveBtn) {
+            saveBtn.disabled = true;
+            saveBtn.setAttribute('aria-busy', 'true');
+        }
+
         const rotSel = document.getElementById('btn-rotation-toggle');
         const cfgRot = document.getElementById('cfg-rot-mode');
         if (cfgRot && rotSel) cfgRot.value = rotSel.getAttribute('data-mode') || 'off';
@@ -3282,8 +3577,19 @@
         syncAllCustomSelects();
 
         fetch('/api/settings', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(cfg => {
-            if (!cfg) return;
+            if (seq !== state.settingsLoadSeq || !cfg) return;
             if (cfgRot && cfg.rotation_mode) cfgRot.value = cfg.rotation_mode;
+            state.settingsLoadedRotMode = ROTATION_MODES.includes(cfg.rotation_mode)
+                ? cfg.rotation_mode
+                : (cfgRot ? cfgRot.value : 'off');
+            state.settingsRotModeDirty = false;
+            if (cfg.rotation_updated_by || cfg.rotation_updated_at) {
+                state.rotationAudit = {
+                    updated_by: String(cfg.rotation_updated_by || state.rotationAudit.updated_by || ''),
+                    updated_at: Number(cfg.rotation_updated_at || state.rotationAudit.updated_at || 0)
+                };
+                syncRotationOffBanner();
+            }
             const cfgStrat = document.getElementById('cfg-rot-strategy');
             if (cfgStrat && cfg.rotation_strategy) cfgStrat.value = cfg.rotation_strategy;
             const thrSel = document.getElementById('cfg-gemini-threshold');
@@ -3343,7 +3649,16 @@
             updateSettingsTosBanner();
             syncAllCustomSelects();
             fetchUpdateStatus();
-        }).catch(() => {});
+        }).catch(() => {}).finally(() => {
+            if (seq !== state.settingsLoadSeq) return;
+            state.settingsLoading = false;
+            const btn = document.getElementById('btn-settings-save');
+            if (btn) {
+                btn.disabled = Boolean(state.settingsSaving);
+                btn.removeAttribute('aria-busy');
+            }
+            updateSettingsTosBanner();
+        });
     }
 
     function updateFleetSlotVisibility() {
@@ -3365,6 +3680,11 @@
     }
 
     async function saveSettings() {
+        if (state.settingsLoading) {
+            showToast(t('settingsLoadingWait'), 'info');
+            return;
+        }
+        if (state.settingsSaving) return;
         const rotMode = document.getElementById('cfg-rot-mode') ? document.getElementById('cfg-rot-mode').value : 'off';
         const gEl = document.getElementById('cfg-gemini-threshold');
         const gRaw = parseFloat(gEl ? gEl.value : '0');
@@ -3439,48 +3759,80 @@
         document.documentElement.setAttribute('data-page-size', String(chosenPageSize));
         filterTable();
 
+        const payload = {
+            source: 'web_settings',
+            rotation_strategy: rotStrategy,
+            gemini_threshold: gThreshold,
+            claude_threshold: cThreshold,
+            default_sort: defaultSort,
+            hourly_warmup: hourlyWarmup,
+            warmup_model: warmupModel,
+            warmup_stagger_sec: warmupStagger,
+            background_usage_polling: bgUsage,
+            fleet_sync_enabled: fleetSyncEnabled,
+            fleet_node_slot: fleetNodeSlot,
+            update_notify_enabled: updateNotifyEnabled,
+            auto_update_enabled: autoUpdateEnabled,
+            account_mask: maskChecked,
+            theme_mode: themeVal === 'auto' ? 'system' : themeVal,
+            language: langPref,
+            page_size: chosenPageSize,
+            quota_stale_refresh_sec: normAutoRefresh,
+            hide_exhausted: state.hideExhausted,
+            tos_risk_acknowledged: state.tosRiskAcknowledged
+        };
+        const baselineRot = state.settingsLoadedRotMode;
+        const rotExplicitlyChanged = Boolean(state.settingsRotModeDirty && baselineRot !== null && rotMode !== baselineRot);
+        if (rotExplicitlyChanged) {
+            payload.mode = rotMode;
+        }
+
+        state.settingsSaving = true;
+        const saveBtn = document.getElementById('btn-settings-save');
+        if (saveBtn) saveBtn.disabled = true;
         try {
             const resp = await fetch('/api/settings', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    mode: rotMode,
-                    rotation_strategy: rotStrategy,
-                    gemini_threshold: gThreshold,
-                    claude_threshold: cThreshold,
-                    default_sort: defaultSort,
-                    hourly_warmup: hourlyWarmup,
-                    warmup_model: warmupModel,
-                    warmup_stagger_sec: warmupStagger,
-                    background_usage_polling: bgUsage,
-                    fleet_sync_enabled: fleetSyncEnabled,
-                    fleet_node_slot: fleetNodeSlot,
-                    update_notify_enabled: updateNotifyEnabled,
-                    auto_update_enabled: autoUpdateEnabled,
-                    account_mask: maskChecked,
-                    theme_mode: themeVal === 'auto' ? 'system' : themeVal,
-                    language: langPref,
-                    page_size: chosenPageSize,
-                    quota_stale_refresh_sec: normAutoRefresh,
-                    hide_exhausted: state.hideExhausted,
-                    tos_risk_acknowledged: state.tosRiskAcknowledged
-                })
+                body: JSON.stringify(payload)
             });
-            if (!resp.ok) throw new Error('HTTP ' + resp.status);
             let savedData = null;
             try { savedData = await resp.json(); } catch (_) {}
-            const appliedRot = (savedData && savedData.rotation_mode) ? savedData.rotation_mode : rotMode;
-            const rotBtn = document.getElementById('btn-rotation-toggle');
-            if (rotBtn) {
-                rotBtn.setAttribute('data-mode', appliedRot);
-                if (rotBtn.tagName === 'SELECT') rotBtn.value = appliedRot;
-                rotBtn.className = 'hdr-select rot-' + appliedRot;
-                syncCustomSelect(rotBtn);
+            if (!resp.ok) {
+                const detail = (savedData && (savedData.error || savedData.message)) ? String(savedData.error || savedData.message) : ('HTTP ' + resp.status);
+                throw new Error(detail);
             }
+            const rotBtn = document.getElementById('btn-rotation-toggle');
+            const appliedRot = (savedData && ROTATION_MODES.includes(savedData.rotation_mode))
+                ? savedData.rotation_mode
+                : (rotExplicitlyChanged ? rotMode : (rotBtn ? (rotBtn.getAttribute('data-mode') || 'off') : 'off'));
+            if (rotBtn && (rotExplicitlyChanged || (savedData && savedData.rotation_mode))) {
+                restoreRotationControlUI(rotBtn, appliedRot);
+            }
+            if (rotExplicitlyChanged) {
+                state.settingsLoadedRotMode = appliedRot;
+                state.settingsRotModeDirty = false;
+                state.rotationAudit = {
+                    updated_by: String((savedData && savedData.rotation_updated_by) || 'web_settings'),
+                    updated_at: Number((savedData && savedData.rotation_updated_at) || Math.floor(Date.now() / 1000))
+                };
+                if (appliedRot !== 'off') {
+                    state.lastNonOffRotationMode = appliedRot;
+                    lsSet('hub_last_non_off_rot', appliedRot);
+                } else if (baselineRot && baselineRot !== 'off') {
+                    state.lastNonOffRotationMode = baselineRot;
+                    lsSet('hub_last_non_off_rot', baselineRot);
+                }
+            }
+            syncRotationOffBanner();
             closeSettingsModal();
             showToast(t('settingsSaved'), 'success');
         } catch (err) {
-            showToast(t('settingsFailed') + err.message, 'error');
+            showToast(t('settingsFailed') + (err && err.message ? err.message : 'unknown error'), 'error');
+        } finally {
+            state.settingsSaving = false;
+            const freshBtn = document.getElementById('btn-settings-save');
+            if (freshBtn) freshBtn.disabled = Boolean(state.settingsLoading);
         }
     }
 
@@ -4306,6 +4658,9 @@
                 updateSettingsTosBanner();
                 return;
             }
+            if (e.target && e.target.id === 'cfg-rot-mode') {
+                state.settingsRotModeDirty = true;
+            }
             if (e.target && e.target.matches('#cfg-rot-mode, #cfg-hourly-warmup, #cfg-auto-refresh-sec, #cfg-background-usage')) {
                 updateSettingsTosBanner();
             }
@@ -4377,6 +4732,16 @@
         updateSortHeaders();
         filterTable();
         syncAllCustomSelects();
+        const initRotSel = document.getElementById('btn-rotation-toggle');
+        const initRotMode = initRotSel ? (initRotSel.getAttribute('data-mode') || initRotSel.value || 'off') : 'off';
+        if (initRotMode && initRotMode !== 'off' && ROTATION_MODES.includes(initRotMode)) {
+            state.lastNonOffRotationMode = initRotMode;
+            lsSet('hub_last_non_off_rot', initRotMode);
+        } else {
+            state.lastNonOffRotationMode = lsGet('hub_last_non_off_rot', '');
+        }
+        syncRotationOffBanner();
+        fetchRotationStatus();
         applyMask();
         initDragSort();
         startCountdownTicker();
@@ -4669,7 +5034,9 @@
     window.doSubmitJsonImport = doSubmitJsonImport;
     window.doExportAccounts = doExportAccounts;
     window.onRotationModeChange = onRotationModeChange;
+    window.toggleRotation = onRotationModeChange;
     window.selectAutoRotation = onRotationModeChange;
+    window.resumeRotationFromBanner = resumeRotationFromBanner;
     window.filterTable = filterTable;
     window.clearSearch = clearSearch;
     window.resetAllFilters = resetAllFilters;

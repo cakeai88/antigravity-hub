@@ -30,6 +30,7 @@ OAUTH_CHANNEL_UNKNOWN = "unknown"
 
 ROTATION_MODES = ("gemini", "ultra_only", "pro_only", "opus_55", "free_only", "off")
 GEMINI_MODEL_PREFIXES = ("gemini-", "gemini-4-", "gemini-helium")
+RETIRED_GEMINI_MODELS = frozenset({"gemini-4-hydrogen-sonar"})
 GO_KEYRING_PREFIX = "go-keyring-base64:"
 
 _ORIG_URLOPEN = urllib.request.urlopen
@@ -49,6 +50,9 @@ def get_unified_session_flag_path(home_dir: Optional[str] = None) -> str:
     """运行时动态解析 antigravity-unified-session 标记文件路径。"""
     base_home = os.path.expanduser(str(home_dir)) if home_dir else os.path.expanduser("~")
     return os.path.join(base_home, ".gemini", "antigravity-unified-session")
+
+
+get_unified_flag_path = get_unified_session_flag_path
 
 
 def is_v243_unified_sync_enabled(base_dir: Optional[str] = None) -> bool:
@@ -140,26 +144,40 @@ def _generate_unified_writer_id() -> str:
 
 
 def build_legacy_keyring_payload(
-    token_dict: Dict[str, Any],
-    email: str,
+    token_dict: Optional[Dict[str, Any]] = None,
+    email: str = "",
     *,
     auth_method: str = "consumer",
     writer_id: Optional[str] = None,
     existing_payload: Optional[Dict[str, Any]] = None,
+    existing: Optional[Dict[str, Any]] = None,
+    access_token: Optional[str] = None,
+    refresh_token: Optional[str] = None,
+    expires_in: Optional[int] = None,
+    id_token: Optional[str] = None,
 ) -> Dict[str, Any]:
     """构建旧槽位 Go Struct 凭据负载，隔离 22B writer_id 且不写入 unified 标记。"""
+    prev_payload = existing_payload if isinstance(existing_payload, dict) else existing
     resolved_wid = (writer_id or "").strip()
-    if not resolved_wid and isinstance(existing_payload, dict):
-        cand = str(existing_payload.get("writer_id") or "").strip()
-        if cand and len(cand) < 36 and existing_payload.get("unified") is not True:
+    if not resolved_wid and isinstance(prev_payload, dict):
+        cand = str(prev_payload.get("writer_id") or "").strip()
+        if cand and len(cand) < 36 and prev_payload.get("unified") is not True:
             resolved_wid = cand
     if not resolved_wid:
         resolved_wid = _generate_legacy_writer_id()
 
+    flat_mode = token_dict is None
     src_token = dict(token_dict or {})
-    id_token = str(src_token.pop("id_token", "") or "")
-    if not id_token and isinstance(existing_payload, dict):
-        id_token = str(existing_payload.get("id_token") or "")
+    if access_token is not None and "access_token" not in src_token:
+        src_token["access_token"] = access_token
+    if refresh_token is not None and "refresh_token" not in src_token:
+        src_token["refresh_token"] = refresh_token
+    if expires_in is not None and "expires_in" not in src_token:
+        src_token["expires_in"] = expires_in
+
+    resolved_id_token = str((id_token if id_token is not None else src_token.pop("id_token", "")) or "")
+    if not resolved_id_token and isinstance(prev_payload, dict):
+        resolved_id_token = str(prev_payload.get("id_token") or "")
 
     token_out: Dict[str, Any] = dict(src_token)
     if "token_type" not in token_out or not token_out.get("token_type"):
@@ -167,35 +185,47 @@ def build_legacy_keyring_payload(
     if "expires_in" not in token_out:
         token_out["expires_in"] = 3599
 
-    return {
+    payload: Dict[str, Any] = {
         "auth_method": str(auth_method or "consumer"),
-        "id_token": id_token,
+        "id_token": resolved_id_token,
         "id_token_email": str(email or ""),
         "token": token_out,
         "writer_id": resolved_wid,
     }
+    if flat_mode and "expires_in" in token_out:
+        payload["expires_in"] = token_out["expires_in"]
+    return payload
 
 
 def build_unified_keyring_payload(
-    token_dict: Dict[str, Any],
-    email: str,
+    token_dict: Optional[Dict[str, Any]] = None,
+    email: str = "",
     *,
     auth_method: str = "consumer",
     writer_id: Optional[str] = None,
     existing_payload: Optional[Dict[str, Any]] = None,
+    existing: Optional[Dict[str, Any]] = None,
     user_tier: Optional[Any] = None,
+    access_token: Optional[str] = None,
+    refresh_token: Optional[str] = None,
+    id_token: Optional[str] = None,
 ) -> Dict[str, Any]:
     """构建统一槽位 Go Struct 凭据负载，遵循 omitempty，不写入空 id_token 或 expires_in。"""
+    prev_payload = existing_payload if isinstance(existing_payload, dict) else existing
     resolved_wid = (writer_id or "").strip()
-    if not resolved_wid and isinstance(existing_payload, dict):
-        cand = str(existing_payload.get("writer_id") or "").strip()
+    if not resolved_wid and isinstance(prev_payload, dict):
+        cand = str(prev_payload.get("writer_id") or "").strip()
         if len(cand) >= 36:
             resolved_wid = cand
     if not resolved_wid:
         resolved_wid = _generate_unified_writer_id()
 
     src_token = dict(token_dict or {})
-    id_token = str(src_token.pop("id_token", "") or "").strip()
+    if access_token is not None and "access_token" not in src_token:
+        src_token["access_token"] = access_token
+    if refresh_token is not None and "refresh_token" not in src_token:
+        src_token["refresh_token"] = refresh_token
+    resolved_id_token = str((id_token if id_token is not None else src_token.pop("id_token", "")) or "").strip()
     src_token.pop("expires_in", None)
 
     token_out: Dict[str, Any] = dict(src_token)
@@ -209,12 +239,12 @@ def build_unified_keyring_payload(
         "unified": True,
         "writer_id": resolved_wid,
     }
-    if id_token:
-        payload["id_token"] = id_token
+    if resolved_id_token:
+        payload["id_token"] = resolved_id_token
 
     resolved_tier = user_tier
-    if resolved_tier is None and isinstance(existing_payload, dict):
-        resolved_tier = existing_payload.get("user_tier")
+    if resolved_tier is None and isinstance(prev_payload, dict):
+        resolved_tier = prev_payload.get("user_tier")
     if resolved_tier is not None:
         payload["user_tier"] = resolved_tier
 
@@ -341,6 +371,46 @@ def clear_unified_slot(
         return (False, "ERROR")
 
 
+def read_keyring_secret(
+    account: str,
+    *,
+    service: str = KEYCHAIN_SERVICE,
+    timeout: float = 10.0,
+) -> Tuple[str, Optional[str]]:
+    """按 (status, value) 顺序返回指定 Keychain 槽位读取结果。"""
+    raw, status = read_keychain_slot_raw(account, service=service, timeout=timeout)
+    return (status, raw)
+
+
+def delete_keyring_secret(
+    account: str = UNIFIED_ACCOUNT,
+    *,
+    service: str = KEYCHAIN_SERVICE,
+    timeout: float = 10.0,
+) -> bool:
+    """幂等删除指定 Keychain 槽位，macOS 退出码 0 与 44 均视为成功。"""
+    try:
+        if sys.platform == "darwin":
+            res = subprocess.run(
+                ["security", "delete-generic-password", "-s", service, "-a", account],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+            return res.returncode in (0, 44)
+        if sys.platform.startswith("linux"):
+            res = subprocess.run(
+                ["secret-tool", "clear", "service", service, "username", account],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+            return res.returncode == 0
+        return False
+    except Exception:
+        return False
+
+
 def clear_unified_session_state(
     *,
     home_dir: Optional[str] = None,
@@ -422,24 +492,35 @@ def write_keychain_slot_raw(
 
 def build_direct_opener(ssl_ctx: Optional[ssl.SSLContext] = None) -> urllib.request.OpenerDirector:
     """构造强制绕过系统代理的直连 Opener，适用于回环与局域网请求。"""
-    handlers: List[Any] = [urllib.request.ProxyHandler({})]
+    empty_proxy = urllib.request.ProxyHandler({})
+    handlers: List[Any] = [empty_proxy]
     if ssl_ctx is not None:
         handlers.append(urllib.request.HTTPSHandler(context=ssl_ctx))
-    return urllib.request.build_opener(*handlers)
+    opener = urllib.request.build_opener(*handlers)
+    if not any(isinstance(h, urllib.request.ProxyHandler) for h in opener.handlers):
+        opener.handlers.append(empty_proxy)
+    return opener
 
 
 def direct_urlopen(
     req: Any,
-    *,
+    data: Optional[bytes] = None,
     timeout: float = 5.0,
+    *,
     context: Optional[ssl.SSLContext] = None,
 ) -> Any:
     """发起免代理直连 HTTP 请求；若检测到测试正在 patch urllib.request.urlopen 则自动回退。"""
     if urllib.request.urlopen is not _ORIG_URLOPEN:
+        kwargs: Dict[str, Any] = {"timeout": timeout}
         if context is not None:
-            return urllib.request.urlopen(req, timeout=timeout, context=context)
-        return urllib.request.urlopen(req, timeout=timeout)
-    return build_direct_opener(context).open(req, timeout=timeout)
+            kwargs["context"] = context
+        if data is not None:
+            return urllib.request.urlopen(req, data, **kwargs)
+        return urllib.request.urlopen(req, **kwargs)
+    opener = build_direct_opener(context)
+    if data is not None:
+        return opener.open(req, data=data, timeout=timeout)
+    return opener.open(req, timeout=timeout)
 
 
 def is_gemini_model_id(model_id: str) -> bool:
@@ -454,11 +535,11 @@ def pick_active_light_gemini_model(
     available_models: Iterable[str],
     fallback: str = "",
 ) -> str:
-    """从现役模型列表中挑选轻量 Gemini 模型，优先匹配 flash、helium-low、hydrogen-low、low。"""
+    """从现役模型列表中挑选轻量 Gemini 模型，排除已退役模型并优先匹配 flash、helium-low、hydrogen-low、low。"""
     candidates: List[str] = []
     for item in available_models or ():
         name = str(item or "").strip()
-        if name and is_gemini_model_id(name):
+        if name and is_gemini_model_id(name) and name.lower() not in RETIRED_GEMINI_MODELS:
             candidates.append(name)
     if not candidates:
         return str(fallback or "")

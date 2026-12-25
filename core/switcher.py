@@ -25,17 +25,41 @@ import urllib.request
 import urllib.parse
 import urllib.error
 import ssl
-import fcntl
+import socket
 import math
 import datetime
 import platform
 from typing import Dict, Any, List, Optional, Tuple
 
+from .credential_contract import (
+    KEYCHAIN_SERVICE,
+    LEGACY_ACCOUNT,
+    UNIFIED_ACCOUNT,
+    OAUTH_CHANNEL_LEGACY_10710,
+    OAUTH_CHANNEL_UNIFIED_884,
+    OAUTH_CHANNEL_UNKNOWN,
+    build_legacy_keyring_payload,
+    clear_unified_session_state,
+    decode_go_keyring,
+    detect_oauth_channel,
+    direct_urlopen,
+    encode_go_keyring,
+    get_unified_oauth_client_config,
+    get_unified_session_flag_path,
+    is_v243_unified_sync_enabled,
+    read_active_system_credential,
+    read_keychain_slot_raw,
+    write_keychain_slot_raw,
+)
 from .platform_utils import get_client_platform_user_agent as _get_dynamic_platform_ua
 from .switch_hardening import (
+    HubAccountsFileLock,
+    KeychainFileLock,
+    SwitchStateStore,
     build_macos_keychain_stdin_command,
     cleanup_stale_session_scope_caches,
     ensure_account_device_profile,
+    get_credential_user_scope_path,
     probe_language_server_pids,
     sync_credential_user_scope,
     sync_device_profile_to_storage,
@@ -260,33 +284,19 @@ _GLOBAL_LAST_SWITCH_TS: float = 0.0
 _HOT_SWITCH_SAFE_INTERVAL: float = 35.0  # 安全冷却窗口 (35s)，保护 Electron MAX_RESTARTS = 3 熔断保护线
 
 
-class KeychainFileLock:
-    """基于文件锁的并发控制，防止多个进程同时竞争写入 macOS Keychain"""
-    def __init__(self, lock_file: str = "/tmp/antigravity_keychain.lock", timeout: float = 5.0):
-        self.lock_file = lock_file
-        self.timeout = timeout
-        self.fd = None
-
-    def __enter__(self):
-        start = time.time()
-        self.fd = open(self.lock_file, "w")
-        while True:
-            try:
-                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return self
-            except (IOError, BlockingIOError):
-                if time.time() - start >= self.timeout:
-                    logger.warning(f"获取 Keychain 文件锁超时 ({self.timeout}s)，强制继续执行")
-                    return self
-                time.sleep(0.05)
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        if self.fd:
-            try:
-                fcntl.flock(self.fd, fcntl.LOCK_UN)
-                self.fd.close()
-            except Exception:
-                pass
+def clear_unified_session_slot(
+    unified_sync_enabled: bool = True,
+    oauth_channel: str = OAUTH_CHANNEL_LEGACY_10710,
+    *,
+    home_dir: Optional[str] = None,
+    timeout: float = 10.0,
+) -> Tuple[bool, str]:
+    """仅当本轮入口采样开启 v2.43 统一同步且目标通道非 unified_884 时，幂等清理 unified 槽位与标记文件"""
+    if not unified_sync_enabled:
+        return True, "SKIPPED_DISABLED"
+    if str(oauth_channel or "").strip().lower() == OAUTH_CHANNEL_UNIFIED_884:
+        return True, "SKIPPED_UNIFIED_884"
+    return clear_unified_session_state(home_dir=home_dir, timeout=timeout)
 
 
 class AntigravityPhysicalManager:
@@ -302,7 +312,10 @@ class AntigravityPhysicalManager:
             else os.path.join(self.hub_dir, "warmup_schedule.json")
         )
         self._warmup_dedup_guard = WarmupDedupGuard()
-        self._cached_writer_id: str = ""
+        self._cached_legacy_writer_id: str = ""
+        self._last_keychain_lock_warn_ts: float = 0.0
+        self._last_hot_switch_error: str = ""
+        self._switch_state_store = SwitchStateStore(base_dir=self.data_dir)
         os.makedirs(self.hub_dir, exist_ok=True)
 
     def load_hub_accounts(self) -> Dict[str, Any]:
@@ -317,8 +330,10 @@ class AntigravityPhysicalManager:
             return {"accounts": {}, "active_email": "", "last_updated": 0}
 
     def save_hub_accounts(self, data: Dict[str, Any]) -> bool:
-        """原子保存 Hub 数据库"""
-        return atomic_write_json(self.accounts_file, data)
+        """在 HubAccountsFileLock 保护下原子保存 Hub 数据库（严禁在 KeychainFileLock 内嵌套调用）"""
+        lock_path = os.path.join(self.data_dir, "locks", "hub_accounts.lock")
+        with HubAccountsFileLock(lock_file=lock_path, timeout=5.0):
+            return atomic_write_json(self.accounts_file, data, fsync=True)
 
     def ensure_fresh_token(self, account: Dict[str, Any], force: bool = False) -> Tuple[Optional[str], bool]:
         """
@@ -351,7 +366,13 @@ class AntigravityPhysicalManager:
             return None, False
 
         proxy_url = str(account.get("proxy_url") or "").strip()
-        tok = self.refresh_google_token(rt, proxy_url=proxy_url)
+        oauth_channel = str(account.get("oauth_channel") or "").strip().lower()
+        if not oauth_channel:
+            oauth_channel = detect_oauth_channel(account)
+        if oauth_channel == OAUTH_CHANNEL_UNIFIED_884:
+            tok = self.refresh_google_token(rt, proxy_url=proxy_url, oauth_channel=oauth_channel)
+        else:
+            tok = self.refresh_google_token(rt, proxy_url=proxy_url)
         if tok and "access_token" in tok:
             new_at = tok["access_token"]
             expires_in = tok.get("expires_in", 3600)
@@ -388,14 +409,31 @@ class AntigravityPhysicalManager:
             return new_at, True
         return None, False
 
-    def refresh_google_token(self, refresh_token: str, proxy_url: str = "") -> Optional[Dict[str, Any]]:
-        """向 Google OAuth 端点发起 refresh_token 续签（支持单账号独立代理出口）"""
+    def refresh_google_token(
+        self,
+        refresh_token: str,
+        proxy_url: str = "",
+        oauth_channel: str = OAUTH_CHANNEL_LEGACY_10710,
+    ) -> Optional[Dict[str, Any]]:
+        """向 Google OAuth 端点发起 refresh_token 续签（支持单账号独立代理出口、通道隔离与精准退避重试）"""
         if not refresh_token:
             return None
 
+        channel = str(oauth_channel or OAUTH_CHANNEL_LEGACY_10710).strip().lower()
+        if channel == OAUTH_CHANNEL_UNIFIED_884:
+            unified_cfg = get_unified_oauth_client_config()
+            if unified_cfg is None:
+                logger.warning(
+                    "⚠️ 检测到 unified_884 通道令牌且未配置 884 OAuth 客户端凭据，禁止使用 10710 客户端刷新，已跳过"
+                )
+                return None
+            client_id, client_secret = unified_cfg
+        else:
+            client_id, client_secret = GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
+
         post_data = urllib.parse.urlencode({
-            "client_id": GOOGLE_CLIENT_ID,
-            "client_secret": GOOGLE_CLIENT_SECRET,
+            "client_id": client_id,
+            "client_secret": client_secret,
             "refresh_token": refresh_token,
             "grant_type": "refresh_token"
         }).encode("utf-8")
@@ -407,35 +445,54 @@ class AntigravityPhysicalManager:
             "Accept-Encoding": "gzip, deflate, br"
         }
 
-        req = urllib.request.Request(
-            GOOGLE_TOKEN_ENDPOINT,
-            data=post_data,
-            headers=headers,
-            method="POST"
-        )
-        ctx = ssl.create_default_context()
-        try:
-            if proxy_url:
-                opener = build_account_opener(proxy_url, ctx)
-                resp_cm = opener.open(req, timeout=10)
-            else:
-                resp_cm = urllib.request.urlopen(req, timeout=10, context=ctx)
-            with resp_cm as resp:
-                body_str = _safe_decode_resp(resp.read())
-                data = json.loads(body_str)
-                if isinstance(data, dict) and data.get("id_token"):
-                    jwt_sub = _extract_sub_from_id_token(str(data.get("id_token") or ""))
-                    if jwt_sub:
-                        data["_jwt_sub"] = jwt_sub
-                logger.info(f"✅ Google OAuth Token 续签成功！有效期: {data.get('expires_in', 3600)}s")
-                return data
-        except urllib.error.HTTPError as e:
-            err_body = _safe_decode_resp(e.read())
-            logger.error(f"❌ Google OAuth 续签失败: HTTP {e.code}: {e.reason}: {err_body}")
-            return None
-        except Exception as e:
-            logger.error(f"❌ Google OAuth 续签网络异常: {e}")
-            return None
+        max_retries = 2
+        for attempt in range(max_retries + 1):
+            req = urllib.request.Request(
+                GOOGLE_TOKEN_ENDPOINT,
+                data=post_data,
+                headers=headers,
+                method="POST"
+            )
+            ctx = ssl.create_default_context()
+            try:
+                if proxy_url:
+                    opener = build_account_opener(proxy_url, ctx)
+                    resp_cm = opener.open(req, timeout=10)
+                else:
+                    resp_cm = urllib.request.urlopen(req, timeout=10, context=ctx)
+                with resp_cm as resp:
+                    body_str = _safe_decode_resp(resp.read())
+                    data = json.loads(body_str)
+                    if isinstance(data, dict) and data.get("id_token"):
+                        jwt_sub = _extract_sub_from_id_token(str(data.get("id_token") or ""))
+                        if jwt_sub:
+                            data["_jwt_sub"] = jwt_sub
+                    logger.info(f"✅ Google OAuth Token 续签成功！有效期: {data.get('expires_in', 3600)}s")
+                    return data
+            except urllib.error.HTTPError as e:
+                err_body = _safe_decode_resp(e.read())
+                err_low = err_body.lower()
+                if e.code == 400 and ("invalid_grant" in err_low or "unauthorized_client" in err_low):
+                    logger.error(
+                        f"❌ Google OAuth 续签触发不可恢复错误 (HTTP 400 invalid_grant/unauthorized_client)，立即止损禁重试: {err_body}"
+                    )
+                    return None
+                logger.error(f"❌ Google OAuth 续签失败: HTTP {e.code}: {e.reason}: {err_body}")
+                return None
+            except (ssl.SSLError, urllib.error.URLError, TimeoutError, socket.timeout) as e:
+                if attempt < max_retries:
+                    backoff = 0.5 * (2 ** attempt)
+                    logger.warning(
+                        f"⚠️ Google OAuth 续签瞬时网络异常 (第 {attempt + 1}/{max_retries + 1} 次): {e}，{backoff:.1f}s 后重建连接重试"
+                    )
+                    time.sleep(backoff)
+                    continue
+                logger.error(f"❌ Google OAuth 续签网络异常（已耗尽重试）: {e}")
+                return None
+            except Exception as e:
+                logger.error(f"❌ Google OAuth 续签未预期异常: {e}")
+                return None
+        return None
 
     def fetch_live_quota(self, access_token: str, project: str = "aicode-consumers") -> Tuple[Dict[str, float], Dict[str, str], Optional[str]]:
         """
@@ -536,48 +593,43 @@ class AntigravityPhysicalManager:
         email: str = "",
         expiry_str: str = "",
     ) -> Dict[str, Any]:
-        """构造对齐 Antigravity 2.37+ 原生密钥环/钥匙串的反序列化结构（Mac/Linux 共用）"""
-        existing_writer_id = str(getattr(self, "_cached_writer_id", "") or "")
+        """构造对齐 Antigravity 2.37+ 原生旧槽密钥环的反序列化结构（按槽位隔离 legacy 22B writer_id）"""
+        cached_wid = str(getattr(self, "_cached_legacy_writer_id", "") or "").strip()
+        if len(cached_wid) >= 36:
+            cached_wid = ""
+        curr_cred: Optional[Dict[str, Any]] = None
         existing_email = ""
-        if not existing_writer_id:
+        if not cached_wid:
             try:
-                curr_cred = self.read_system_credential()
-                if curr_cred and isinstance(curr_cred, dict):
-                    existing_writer_id = str(curr_cred.get("writer_id") or "")
-                    existing_email = str(curr_cred.get("id_token_email") or "")
+                cand = self.read_system_credential()
+                if isinstance(cand, dict):
+                    curr_cred = cand
+                    existing_email = str(cand.get("id_token_email") or "").strip()
             except Exception:
                 pass
 
-        import secrets
-        final_writer_id = existing_writer_id if existing_writer_id else secrets.token_urlsafe(16)
-        self._cached_writer_id = final_writer_id
         clean_expiry = format_rfc3339(expiry_str)
         final_email = str(email or existing_email or "").strip()
-
-        return {
-            "token": {
+        payload_obj = build_legacy_keyring_payload(
+            {
                 "access_token": str(access_token),
-                "token_type": "Bearer",
                 "refresh_token": str(refresh_token),
                 "expiry": clean_expiry,
                 "expires_in": 3599,
             },
-            "auth_method": "consumer",
-            "id_token_email": final_email,
-            "id_token": "",
-            "writer_id": final_writer_id,
-        }
+            email=final_email,
+            auth_method="consumer",
+            writer_id=cached_wid or None,
+            existing_payload=curr_cred,
+        )
+        self._cached_legacy_writer_id = str(payload_obj.get("writer_id") or "")
+        return payload_obj
 
     def write_to_linux_secret(self, access_token: str, refresh_token: str, email: str = "", expiry_str: str = "") -> bool:
         """
-        写入 Linux Secret Service (secret-tool)，100% 对齐官方 Go 语言服务器反序列化标准与上游 v5.0.3 规范：
-        1. 双集合双写 (Dual Collection Sync):
-           - 优先写入 '/org/freedesktop/secrets/collection/login' 集合 (供 agy CLI 及 IDE 核心语言服务检索)；
-           - 同时写入默认集合 (Default Collection) 保证全系统工具统一；
-        2. expiry: 必须为 RFC3339 标准纳秒/微秒时间戳；
-        3. expires_in: 3599 (整数)；
-        4. auth_method: "consumer"；
-        5. id_token_email: 当前账号。
+        写入 Linux Secret Service (secret-tool)，存储裸 JSON（严禁加 go-keyring-base64: 前缀）：
+        1. 双集合双写 (login 与 default 集合)；
+        2. expiry 为 RFC3339 时间戳，expires_in 为 3599，auth_method 为 consumer。
         """
         if not access_token or not refresh_token:
             logger.error("❌ write_to_linux_secret: access_token 或 refresh_token 为空")
@@ -587,25 +639,23 @@ class AntigravityPhysicalManager:
             access_token, refresh_token, email=email, expiry_str=expiry_str
         )
         clean_expiry = payload_obj["token"]["expiry"]
-        raw_val = json.dumps(payload_obj)
+        raw_val = json.dumps(payload_obj, separators=(",", ":"), ensure_ascii=False)
 
         global _LINUX_LOGIN_COLLECTION_MISSING
         commands_to_execute = []
         if not _LINUX_LOGIN_COLLECTION_MISSING:
-            # 1. 'login' collection (agy CLI)
             commands_to_execute.append([
                 "secret-tool", "store",
                 "--collection=/org/freedesktop/secrets/collection/login",
                 "--label=Password for 'antigravity' on 'gemini'",
-                "service", "gemini",
-                "username", "antigravity"
+                "service", KEYCHAIN_SERVICE,
+                "username", LEGACY_ACCOUNT
             ])
-        # 2. default collection
         commands_to_execute.append([
             "secret-tool", "store",
             "--label=Password for 'antigravity' on 'gemini'",
-            "service", "gemini",
-            "username", "antigravity"
+            "service", KEYCHAIN_SERVICE,
+            "username", LEGACY_ACCOUNT
         ])
 
         success_count = 0
@@ -637,35 +687,19 @@ class AntigravityPhysicalManager:
         return False
 
     def read_system_credential(self) -> Optional[Dict[str, Any]]:
-        """跨平台安全读取系统钥匙串/密钥环凭据"""
-        if sys.platform == "darwin":
-            try:
-                cmd = ["security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"]
-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-                if res.returncode == 0 and res.stdout.strip():
-                    raw = res.stdout.strip()
-                    if raw.startswith("go-keyring-base64:"):
-                        raw = raw[len("go-keyring-base64:"):]
-                    return json.loads(base64.b64decode(raw).decode("utf-8"))
-            except Exception:
-                pass
-        elif sys.platform.startswith("linux"):
-            try:
-                cmd = ["secret-tool", "lookup", "service", "gemini", "username", "antigravity"]
-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
-                if res.returncode == 0 and res.stdout.strip():
-                    raw = res.stdout.strip()
-                    if raw.startswith("go-keyring-base64:"):
-                        raw = base64.b64decode(raw[len("go-keyring-base64:"): ]).decode("utf-8")
-                    return json.loads(raw)
-            except Exception:
-                pass
+        """跨平台安全读取当前生效的系统钥匙串/密钥环凭据（统一接入 credential_contract）"""
+        try:
+            payload, _slot, _status = read_active_system_credential(timeout=10.0)
+            if isinstance(payload, dict):
+                return payload
+        except Exception as e:
+            logger.debug(f"读取系统凭据异常: {e}")
         return None
 
     def write_to_macos_keychain(self, access_token: str, refresh_token: str, expiry_str: str = "", email: str = "") -> bool:
         """
-        写入 macOS 系统钥匙串 (security -U)，严格对齐 Antigravity 2.37+ 原生 Keychain 结构
-        (含 expires_in, id_token_email, id_token, writer_id 与 RFC3339 expiry)，直接供语言服务读取。
+        写入 macOS 系统钥匙串 (security -i)，通过 credential_contract 构建旧槽 payload 与 go-keyring-base64 编码，
+        保留单次 security -i 调用并按槽位隔离 writer_id。
         """
         if not access_token or not refresh_token:
             logger.error("❌ write_to_macos_keychain: access_token 或 refresh_token 为空")
@@ -674,11 +708,10 @@ class AntigravityPhysicalManager:
         payload_obj = self._build_keyring_payload(
             access_token, refresh_token, email=email, expiry_str=expiry_str
         )
-        b64_str = base64.b64encode(json.dumps(payload_obj).encode("utf-8")).decode("utf-8")
-        full_val = f"go-keyring-base64:{b64_str}"
+        full_val = encode_go_keyring(payload_obj)
 
         cmd = ["security", "-i"]
-        stdin_cmd = build_macos_keychain_stdin_command(full_val, service="gemini", account="antigravity")
+        stdin_cmd = build_macos_keychain_stdin_command(full_val, service=KEYCHAIN_SERVICE, account=LEGACY_ACCOUNT)
         with KeychainFileLock(timeout=5.0):
             for attempt in range(1, 4):
                 try:
@@ -809,7 +842,7 @@ class AntigravityPhysicalManager:
                 "id_token_email": email or "",
                 "id_token": ""
             }
-            if atomic_write_json(jetski_path, jetski_payload, fsync=False, skip_if_unchanged=True):
+            if atomic_write_json(jetski_path, jetski_payload, fsync=True, skip_if_unchanged=True):
                 try:
                     os.chmod(jetski_path, 0o600)
                 except Exception:
@@ -835,7 +868,7 @@ class AntigravityPhysicalManager:
                     "auth_method": "consumer",
                     "id_token_email": email or ""
                 }
-                if atomic_write_json(cli_token_path, cli_payload, fsync=False, skip_if_unchanged=True):
+                if atomic_write_json(cli_token_path, cli_payload, fsync=True, skip_if_unchanged=True):
                     try:
                         os.chmod(cli_token_path, 0o600)
                     except Exception:
@@ -854,7 +887,7 @@ class AntigravityPhysicalManager:
                 "id_token": "",
                 "scope": "https://www.googleapis.com/auth/aicode https://www.googleapis.com/auth/userinfo.email openid https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs"
             }
-            if atomic_write_json(OAUTH_CREDS_PATH, oauth_payload, fsync=False, skip_if_unchanged=True):
+            if atomic_write_json(OAUTH_CREDS_PATH, oauth_payload, fsync=True, skip_if_unchanged=True):
                 try:
                     os.chmod(OAUTH_CREDS_PATH, 0o600)
                 except Exception:
@@ -866,7 +899,7 @@ class AntigravityPhysicalManager:
         # 3. 更新 google_accounts.json active 字段
         try:
             g_acc = {"active": email, "old": []}
-            if atomic_write_json(GOOGLE_ACCOUNTS_PATH, g_acc, fsync=False, skip_if_unchanged=True):
+            if atomic_write_json(GOOGLE_ACCOUNTS_PATH, g_acc, fsync=True, skip_if_unchanged=True):
                 try:
                     os.chmod(GOOGLE_ACCOUNTS_PATH, 0o600)
                 except Exception:
@@ -895,7 +928,7 @@ class AntigravityPhysicalManager:
                     storage_data["onboardingPersonaId"] = "engineering"
                     changed_app_storage = True
                 if changed_app_storage:
-                    atomic_write_json(app_storage_path, storage_data, fsync=False)
+                    atomic_write_json(app_storage_path, storage_data, fsync=True)
                     logger.info(f"✅ Electron 登录指针已成功注入: {app_storage_path} -> {email}")
         except Exception as e:
             logger.warning(f"⚠️ 同步 app_storage.json 登录指针异常: {e}")
@@ -928,6 +961,8 @@ class AntigravityPhysicalManager:
                     tmp_inst = f"{inst_path}.tmp.{os.getpid()}.{time.time()}"
                     with open(tmp_inst, "w", encoding="utf-8") as f:
                         f.write(inst_id)
+                        f.flush()
+                        os.fsync(f.fileno())
                     os.replace(tmp_inst, inst_path)
                     try:
                         os.chmod(inst_path, 0o600)
@@ -1013,25 +1048,34 @@ class AntigravityPhysicalManager:
         force: bool = False,
         target_account: Optional[Dict[str, Any]] = None,
         cancel_check: Optional[Any] = None,
+        unified_sync_enabled: Optional[bool] = None,
     ) -> bool:
         """
-        【原生热切号】平滑重启 language_server 子进程，并等待新进程拉起就绪。
-        IDE 主窗口、编辑器标签页与前端会话保持存活，language_server 重启后自动读取新钥匙串。
+        【原生热切号】平滑重启 language_server 子进程，并等待新进程拉起且通过 GetUserStatus 邮箱验真。
         自带全局安全频控门禁，防止短时间内频繁重启击穿 Electron MAX_RESTARTS = 3。
         """
         global _GLOBAL_LAST_SWITCH_TS
+        self._last_hot_switch_error = ""
         now = time.time()
         elapsed = now - _GLOBAL_LAST_SWITCH_TS
         if not force and elapsed < _HOT_SWITCH_SAFE_INTERVAL:
-            logger.warning(
-                f"🛡️ [安全频控门禁] 距离上次热切号仅经过 {elapsed:.1f}s (< {_HOT_SWITCH_SAFE_INTERVAL}s)！"
-                f"凭据已原子注入 Secret Service，暂缓重复发送 kill 信号以保护 Electron 进程守护安全。"
+            msg = (
+                f"DEFERRED: 距离上次热切号仅经过 {elapsed:.1f}s (< {_HOT_SWITCH_SAFE_INTERVAL}s)，"
+                f"暂缓重复重启以保护 Electron 进程守护安全"
             )
-            return True
-
-        if cancel_check is not None and cancel_check():
+            self._last_hot_switch_error = msg
+            logger.warning(f"🛡️ [安全频控门禁] {msg}")
             return False
 
+        if cancel_check is not None and cancel_check():
+            self._last_hot_switch_error = "CANCELLED: 切换已被更新操作取消"
+            return False
+
+        effective_unified_sync = (
+            bool(unified_sync_enabled)
+            if unified_sync_enabled is not None
+            else is_v243_unified_sync_enabled(self.data_dir)
+        )
         _GLOBAL_LAST_SWITCH_TS = now
         try:
             cleanup_stale_session_scope_caches()
@@ -1040,7 +1084,7 @@ class AntigravityPhysicalManager:
                 killed_pids = set()
                 for pid in old_pids:
                     logger.info(f"⚡ [Hot Switch] 发现旧 language_server (PID {pid})，发送平滑退出信号...")
-                    subprocess.run(["kill", "-TERM", pid], capture_output=True)
+                    subprocess.run(["kill", "-TERM", pid], capture_output=True, timeout=5)
                     killed_pids.add(pid)
 
                 # 杀进程后等待 100ms 并通过零开销 os.kill(pid, 0) 20ms 级确认旧进程彻底退出，再执行二次补写
@@ -1048,10 +1092,11 @@ class AntigravityPhysicalManager:
                 wait_for_pids_exit(killed_pids, timeout_sec=0.8, poll_interval_sec=0.02, max_checks=40)
 
                 if cancel_check is not None and cancel_check():
+                    self._last_hot_switch_error = "CANCELLED: 切换已被更新操作取消"
                     return False
 
-                # [Post-Kill Re-assert 权威二次断言] (对齐 upstream v5.0.3 规范)
-                # 语言服务子进程终止后立即补写一次凭据，覆盖退出钩子可能向 Keyring/文件回写陈旧 Session Token 的竞态！
+                # [Post-Kill Re-assert 权威二次断言]
+                # 语言服务子进程终止后立即补写一次凭据，覆盖退出钩子可能向 Keyring/文件回写陈旧 Session Token 的竞态
                 if target_account:
                     try:
                         t_email = target_account.get("email", "")
@@ -1061,11 +1106,18 @@ class AntigravityPhysicalManager:
                         t_inst = str(target_account.get("installation_id") or "")
                         t_dev_prof = target_account.get("device_profile") if isinstance(target_account.get("device_profile"), dict) else None
                         t_sub = str(target_account.get("google_sub") or "").strip()
+                        t_channel = str(target_account.get("oauth_channel") or "").strip().lower()
+                        if not t_channel:
+                            t_channel = detect_oauth_channel(target_account)
                         t_exp_rfc = format_rfc3339(t_exp)
                         if sys.platform == "darwin":
                             self.write_to_macos_keychain(t_at, t_rt, expiry_str=t_exp_rfc, email=t_email)
                         elif sys.platform.startswith("linux"):
                             self.write_to_linux_secret(t_at, t_rt, email=t_email, expiry_str=t_exp_rfc)
+                        clear_unified_session_slot(
+                            unified_sync_enabled=effective_unified_sync,
+                            oauth_channel=t_channel,
+                        )
                         self.sync_local_credentials(
                             t_email,
                             t_at,
@@ -1080,7 +1132,7 @@ class AntigravityPhysicalManager:
                     except Exception as rex:
                         logger.warning(f"⚠️ [Post-Kill Re-assert] 补写告警: {rex}")
 
-                # 有界轮询确认新 language_server PID 拉起 (80ms 高频 /proc 扫描，支持最新切换取消)
+                # 有界轮询确认新 language_server PID 拉起
                 wait_kwargs: Dict[str, Any] = {
                     "timeout_sec": timeout_sec,
                     "poll_interval_sec": 0.08,
@@ -1090,30 +1142,42 @@ class AntigravityPhysicalManager:
                 new_pid_found = wait_for_new_language_server_pid(killed_pids, **wait_kwargs)
 
                 if cancel_check is not None and cancel_check():
+                    self._last_hot_switch_error = "CANCELLED: 切换已被更新操作取消"
                     return False
 
-                if new_pid_found:
-                    logger.info(f"✨ [Hot Switch] 新 language_server 进程已成功拉起 (PID {new_pid_found})！")
-                    if cancel_check is not None:
-                        self._wait_for_language_server_ready(
-                            new_pid_found,
-                            target_email=(target_account or {}).get("email", ""),
-                            cancel_check=cancel_check,
-                        )
-                    else:
-                        self._wait_for_language_server_ready(
-                            new_pid_found,
-                            target_email=(target_account or {}).get("email", ""),
-                        )
+                if not new_pid_found:
+                    self._last_hot_switch_error = "在有界超时内未检测到新 language_server PID"
+                    logger.warning(f"⚠️ [Hot Switch] {self._last_hot_switch_error}")
+                    return False
+
+                logger.info(f"✨ [Hot Switch] 新 language_server 进程已成功拉起 (PID {new_pid_found})！")
+                if cancel_check is not None:
+                    ready_ok = self._wait_for_language_server_ready(
+                        new_pid_found,
+                        target_email=(target_account or {}).get("email", ""),
+                        cancel_check=cancel_check,
+                    )
                 else:
-                    logger.warning("⚠️ [Hot Switch] 在有界超时内未检测到新 language_server PID，跳过盲等继续收尾")
+                    ready_ok = self._wait_for_language_server_ready(
+                        new_pid_found,
+                        target_email=(target_account or {}).get("email", ""),
+                    )
+
+                if not ready_ok:
+                    self._last_hot_switch_error = (
+                        f"新 language_server (PID {new_pid_found}) 未就绪或目标邮箱失配"
+                    )
+                    logger.warning(f"⚠️ [Hot Switch] {self._last_hot_switch_error}")
+                    return False
 
                 return True
             else:
-                logger.warning("⚠️ 未发现正在运行的 language_server 进程，可能 IDE 处于关闭状态")
+                self._last_hot_switch_error = "未发现正在运行的 language_server 进程，可能 IDE 处于关闭状态"
+                logger.warning(f"⚠️ {self._last_hot_switch_error}")
                 return False
         except Exception as e:
-            logger.error(f"❌ 执行 Hot Switch 异常: {e}")
+            self._last_hot_switch_error = f"执行 Hot Switch 异常: {e}"
+            logger.error(f"❌ {self._last_hot_switch_error}")
             return False
 
     def _wait_for_language_server_ready(
@@ -1123,7 +1187,7 @@ class AntigravityPhysicalManager:
         max_wait_sec: float = 12.0,
         cancel_check: Optional[Any] = None,
     ) -> bool:
-        """等待新 language_server (含 Antigravity 2.36+ State refresh) 完成认证且模型清单就绪后再收尾"""
+        """等待新 language_server 完成认证且模型清单就绪；邮箱持续失配 1.5s 或连续 5 次立即速返 False"""
         from core.ls_discovery import find_live_daemon_entries, is_ssh_orphan_ls_pid
         daemon_dir = os.path.expanduser("~/.gemini/antigravity/daemon")
         if not os.path.isdir(daemon_dir):
@@ -1136,9 +1200,17 @@ class AntigravityPhysicalManager:
             return False
         if is_ssh_orphan_ls_pid(pid_int):
             return False
+
+        target_norm = str(target_email or "").strip().lower()
         deadline = time.time() + max_wait_sec
         seen_daemon = False
         email_ready_since = 0.0
+        mismatch_since = 0.0
+        mismatch_count = 0
+        last_mismatch_email = ""
+        last_err_summary = ""
+        err_count = 0
+
         while time.time() < deadline:
             if cancel_check is not None and cancel_check():
                 return False
@@ -1157,12 +1229,34 @@ class AntigravityPhysicalManager:
                         headers={"Content-Type": "application/json", "x-codeium-csrf-token": str(csrf)},
                         method="POST",
                     )
-                    with urllib.request.urlopen(req, timeout=1.5) as resp:
+                    with direct_urlopen(req, timeout=1.5) as resp:
                         payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
                     us = payload.get("userStatus") or {}
-                    u_email = us.get("email") or ""
+                    u_email = str(us.get("email") or "").strip()
+                    u_email_norm = u_email.lower()
                     models_list = ((us.get("cascadeModelConfigData") or {}).get("clientModelConfigs") or [])
-                    if u_email and (not target_email or u_email.strip().lower() == target_email.strip().lower()):
+
+                    if u_email and target_norm and u_email_norm != target_norm:
+                        now_mono = time.monotonic()
+                        if u_email_norm == last_mismatch_email:
+                            mismatch_count += 1
+                        else:
+                            last_mismatch_email = u_email_norm
+                            mismatch_count = 1
+                            mismatch_since = now_mono
+                        elapsed_mismatch = now_mono - mismatch_since
+                        if elapsed_mismatch >= 1.5 or mismatch_count >= 5:
+                            logger.warning(
+                                f"⚠️ [Hot Switch Mismatch] 新 language_server (PID {pid_int}) 持续返回非目标账号 "
+                                f"{u_email} (期望 {target_email}, 持续 {elapsed_mismatch:.2f}s, 连续 {mismatch_count} 次)，速返失败"
+                            )
+                            return False
+                        continue
+
+                    if u_email and (not target_norm or u_email_norm == target_norm):
+                        mismatch_since = 0.0
+                        mismatch_count = 0
+                        last_mismatch_email = ""
                         if len(models_list) > 0:
                             logger.info(
                                 f"✅ [Hot Switch Ready] 新 language_server (PID {pid_int}) 已完成状态认证与模型目录加载 ({len(models_list)} 模型): {u_email}"
@@ -1176,12 +1270,293 @@ class AntigravityPhysicalManager:
                                 f"⚠️ [Hot Switch Ready] 新 language_server (PID {pid_int}) 认证已就绪但模型目录为空: {u_email}"
                             )
                             return True
-                except Exception:
-                    pass
+                except Exception as ex:
+                    err_count += 1
+                    err_summary = f"{type(ex).__name__}: {ex}"
+                    if err_summary != last_err_summary:
+                        last_err_summary = err_summary
+                        logger.debug(
+                            f"[Hot Switch Probe] 探测 language_server (PID {pid_int}) GetUserStatus 异常: {err_summary}"
+                        )
             time.sleep(0.10)
+        if err_count > 0 and last_err_summary:
+            logger.warning(
+                f"⚠️ [Hot Switch Ready] 等待 language_server (PID {pid_int}) 超时，累计探测异常 {err_count} 次，最近错误: {last_err_summary}"
+            )
         if not seen_daemon:
             time.sleep(0.25)
         return False
+
+    @staticmethod
+    def _read_file_text_if_exists(file_path: str) -> Optional[str]:
+        """仅在进程内存中读取文件内容用于 2PC 快照，不存在返回 None"""
+        if not file_path or not os.path.isfile(file_path):
+            return None
+        try:
+            with open(file_path, "r", encoding="utf-8") as f:
+                return f.read()
+        except Exception:
+            return None
+
+    @staticmethod
+    def _restore_file_text_atomic(file_path: str, content: Optional[str], mode: int = 0o600) -> None:
+        """从内存快照原子恢复单个文件（带 fsync）；若原文件不存在则幂等清理"""
+        if not file_path:
+            return
+        try:
+            if content is None:
+                if os.path.exists(file_path):
+                    os.remove(file_path)
+                return
+            os.makedirs(os.path.dirname(os.path.abspath(file_path)), exist_ok=True)
+            tmp_path = f"{file_path}.restore.{os.getpid()}.{time.time()}"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                f.write(content)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, file_path)
+            if mode:
+                try:
+                    os.chmod(file_path, mode)
+                except Exception:
+                    pass
+        except Exception as ex:
+            logger.warning(f"⚠️ 2PC 回滚恢复文件 {file_path} 异常: {ex}")
+
+    def _capture_in_memory_2pc_snapshot(self, unified_sync_enabled: bool) -> Tuple[Optional[Dict[str, Any]], str]:
+        """
+        在进程纯内存 dict 中捕获切号前 2PC 凭据与状态快照（严禁将任何 token/secret 写入临时文件）。
+        若读取 Keychain 槽位遇 LOCKED (-25308 / exit 36)，立即中止并报错。
+        """
+        legacy_kc_raw: Optional[str] = None
+        legacy_kc_status = "NOT_FOUND"
+        unified_kc_raw: Optional[str] = None
+        unified_kc_status = "NOT_FOUND"
+
+        if sys.platform == "darwin" or sys.platform.startswith("linux"):
+            legacy_kc_raw, legacy_kc_status = read_keychain_slot_raw(LEGACY_ACCOUNT, service=KEYCHAIN_SERVICE, timeout=5.0)
+            if legacy_kc_status == "LOCKED":
+                return None, "系统 Keychain legacy 槽位已锁定 (-25308 / exit 36)，已中止切号"
+            unified_kc_raw, unified_kc_status = read_keychain_slot_raw(UNIFIED_ACCOUNT, service=KEYCHAIN_SERVICE, timeout=5.0)
+            if unified_kc_status == "LOCKED":
+                return None, "系统 Keychain unified 槽位已锁定 (-25308 / exit 36)，已中止切号"
+
+        flag_path = get_unified_session_flag_path()
+        user_scope_path = get_credential_user_scope_path()
+        jetski_path = os.path.expanduser("~/.gemini/jetski-standalone-oauth-token")
+        cli_token_path = os.path.expanduser("~/.gemini/antigravity-cli/antigravity-oauth-token")
+        app_storage_path = get_app_storage_path()
+
+        snapshot: Dict[str, Any] = {
+            "unified_sync_enabled": bool(unified_sync_enabled),
+            "legacy_kc_raw": legacy_kc_raw,
+            "legacy_kc_status": legacy_kc_status,
+            "unified_kc_raw": unified_kc_raw,
+            "unified_kc_status": unified_kc_status,
+            "unified_flag_path": flag_path,
+            "unified_flag_existed": os.path.exists(flag_path),
+            "credential_user_scope_path": user_scope_path,
+            "credential_user_scope": self._read_file_text_if_exists(user_scope_path),
+            "oauth_creds_path": OAUTH_CREDS_PATH,
+            "oauth_creds": self._read_file_text_if_exists(OAUTH_CREDS_PATH),
+            "jetski_token_path": jetski_path,
+            "jetski_token": self._read_file_text_if_exists(jetski_path),
+            "cli_token_path": cli_token_path,
+            "cli_token": self._read_file_text_if_exists(cli_token_path),
+            "google_accounts_path": GOOGLE_ACCOUNTS_PATH,
+            "google_accounts": self._read_file_text_if_exists(GOOGLE_ACCOUNTS_PATH),
+            "app_storage_path": app_storage_path,
+            "app_storage": self._read_file_text_if_exists(app_storage_path),
+            "installation_id_path": INSTALLATION_ID_PATH,
+            "installation_id": self._read_file_text_if_exists(INSTALLATION_ID_PATH),
+        }
+        return snapshot, ""
+
+    def _restore_in_memory_2pc_snapshot(self, snapshot: Optional[Dict[str, Any]]) -> None:
+        """无条件按进程内存快照原地恢复 Keychain、unified 标记及本地凭据文件（忽略中途开关变化）"""
+        if not isinstance(snapshot, dict):
+            return
+        try:
+            with KeychainFileLock(timeout=5.0):
+                if snapshot.get("legacy_kc_status") == "OK" and snapshot.get("legacy_kc_raw"):
+                    write_keychain_slot_raw(
+                        LEGACY_ACCOUNT,
+                        str(snapshot["legacy_kc_raw"]),
+                        service=KEYCHAIN_SERVICE,
+                        timeout=5.0,
+                    )
+                if snapshot.get("unified_kc_status") == "OK" and snapshot.get("unified_kc_raw"):
+                    write_keychain_slot_raw(
+                        UNIFIED_ACCOUNT,
+                        str(snapshot["unified_kc_raw"]),
+                        service=KEYCHAIN_SERVICE,
+                        timeout=5.0,
+                    )
+        except Exception as ex:
+            logger.warning(f"⚠️ 2PC 回滚恢复系统 Keychain 异常: {ex}")
+
+        flag_path = str(snapshot.get("unified_flag_path") or "")
+        if flag_path:
+            if snapshot.get("unified_flag_existed"):
+                self._restore_file_text_atomic(flag_path, "", mode=0o600)
+            else:
+                try:
+                    if os.path.exists(flag_path):
+                        os.remove(flag_path)
+                except Exception as ex:
+                    logger.warning(f"⚠️ 2PC 回滚清理 unified 标记文件异常: {ex}")
+
+        self._restore_file_text_atomic(
+            str(snapshot.get("credential_user_scope_path") or ""),
+            snapshot.get("credential_user_scope"),
+            mode=0o600,
+        )
+        self._restore_file_text_atomic(
+            str(snapshot.get("oauth_creds_path") or ""),
+            snapshot.get("oauth_creds"),
+            mode=0o600,
+        )
+        self._restore_file_text_atomic(
+            str(snapshot.get("jetski_token_path") or ""),
+            snapshot.get("jetski_token"),
+            mode=0o600,
+        )
+        if snapshot.get("cli_token") is not None:
+            self._restore_file_text_atomic(
+                str(snapshot.get("cli_token_path") or ""),
+                snapshot.get("cli_token"),
+                mode=0o600,
+            )
+        self._restore_file_text_atomic(
+            str(snapshot.get("google_accounts_path") or ""),
+            snapshot.get("google_accounts"),
+            mode=0o600,
+        )
+        if snapshot.get("app_storage") is not None:
+            self._restore_file_text_atomic(
+                str(snapshot.get("app_storage_path") or ""),
+                snapshot.get("app_storage"),
+                mode=0,
+            )
+        if snapshot.get("installation_id") is not None:
+            self._restore_file_text_atomic(
+                str(snapshot.get("installation_id_path") or ""),
+                snapshot.get("installation_id"),
+                mode=0o600,
+            )
+
+        for secret_key in ("legacy_kc_raw", "unified_kc_raw", "oauth_creds", "jetski_token", "cli_token"):
+            snapshot[secret_key] = None
+
+    @staticmethod
+    def _probe_electron_pids() -> set:
+        """探测当前宿主机 Antigravity Electron 主进程与子进程 PID 集合"""
+        pids = set()
+        if sys.platform != "darwin":
+            return pids
+        for cmd in (
+            ["pgrep", "-f", "Antigravity.app/Contents/MacOS/Electron"],
+            ["pgrep", "-x", "Antigravity"],
+        ):
+            try:
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
+                if res.returncode == 0:
+                    for line in (res.stdout or "").splitlines():
+                        p = line.strip()
+                        if p.isdigit():
+                            pids.add(p)
+            except Exception:
+                pass
+        return pids
+
+    def _attempt_safe_cold_restart(
+        self,
+        target_email: str,
+        final_at: str,
+        rt: str,
+        final_exp: int,
+        exp_rfc: str,
+        inst_id: str,
+        device_profile: Dict[str, str],
+        google_sub: str,
+        unified_sync_enabled: bool,
+        oauth_channel: str,
+        is_auto_rotation: bool = False,
+        cancel_check: Optional[Any] = None,
+    ) -> Tuple[bool, str]:
+        """
+        M2 安全冷重启兜底：
+        仅显式手动切号 (is_auto_rotation=False) 允许调用；自动轮换严禁退出或强杀 Electron。
+        通过 osascript 请求优雅退出并轮询确认 Electron 与 language_server 100% 退出 (上限 5s)；
+        超时严禁发 SIGTERM/SIGKILL 强杀 Electron，直接返回失败交由上层执行内存 2PC 回滚。
+        """
+        if is_auto_rotation:
+            return False, "自动轮换模式严禁退出或重启 Electron"
+        if sys.platform != "darwin":
+            return False, "当前平台不支持 macOS 安全冷重启兜底"
+
+        logger.warning(f"🧊 [M2 Safe Cold Restart] 手动切号热切未就绪，请求 Antigravity 优雅退出: {target_email}")
+        try:
+            subprocess.run(
+                ["osascript", "-e", 'tell application "Antigravity" to quit'],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+        except Exception as ex:
+            return False, f"请求 Antigravity 优雅退出失败: {ex}"
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if cancel_check is not None and cancel_check():
+                return False, f"切换已被更新操作取消: {target_email}"
+            alive_ls = probe_language_server_pids()
+            alive_electron = self._probe_electron_pids()
+            if not alive_ls and not alive_electron:
+                break
+            time.sleep(0.15)
+        else:
+            return False, "冷重启等待 Electron 与 language_server 优雅退出超时 (5s)，禁止强杀，已中止并回滚"
+
+        # 确认 0 存活进程后，原子写入 Keychain、清理 unified 槽位并同步所有本地文件 (均开启 fsync=True)
+        kc_ok = self.write_to_macos_keychain(final_at, rt, expiry_str=exp_rfc, email=target_email)
+        if not kc_ok:
+            return False, "冷重启阶段写入 macOS Keychain 失败"
+        clear_unified_session_slot(
+            unified_sync_enabled=unified_sync_enabled,
+            oauth_channel=oauth_channel,
+        )
+        self.sync_local_credentials(
+            target_email,
+            final_at,
+            rt,
+            final_exp,
+            installation_id=inst_id,
+            device_profile=device_profile,
+            google_sub=google_sub,
+            clear_stale_user_scope=True,
+        )
+
+        try:
+            subprocess.run(["open", "-a", "Antigravity"], capture_output=True, text=True, timeout=5)
+        except Exception as ex:
+            return False, f"冷重启重新拉起 Antigravity 失败: {ex}"
+
+        wait_kwargs: Dict[str, Any] = {"timeout_sec": 10.0, "poll_interval_sec": 0.1}
+        if cancel_check is not None:
+            wait_kwargs["cancel_check"] = cancel_check
+        new_pid = wait_for_new_language_server_pid(set(), **wait_kwargs)
+        if not new_pid:
+            return False, "冷重启后未检测到新 language_server PID"
+
+        ready_ok = self._wait_for_language_server_ready(
+            new_pid,
+            target_email=target_email,
+            cancel_check=cancel_check,
+        )
+        if not ready_ok:
+            return False, f"冷重启后 language_server (PID {new_pid}) 认证未就绪或邮箱失配"
+        return True, f"安全冷重启切换成功: {target_email}"
 
     def switch_account(
         self,
@@ -1191,8 +1566,9 @@ class AntigravityPhysicalManager:
         inject_recovery: bool = True,
         force: bool = False,
         cancel_check: Optional[Any] = None,
+        is_auto_rotation: bool = False,
     ) -> Tuple[bool, str]:
-        """完整账号切换流：并行(快照 + Token续签/凭据准备) -> 并行(Keychain + 本地文件) -> 原生热切号 -> 异步精准接力"""
+        """完整账号切换流：入口开关采样 + 纯内存 2PC 快照 + 凭据原子写入 + 热切/安全冷重启验真 + 延迟提交账本 + 精准接力"""
         from concurrent.futures import ThreadPoolExecutor
 
         hub_data = self.load_hub_accounts()
@@ -1202,7 +1578,30 @@ class AntigravityPhysicalManager:
         if not target_acc:
             return False, f"未在 Hub 账号池中找到目标账号: {target_email}"
 
-        # 0. 并行启动切号前快照捕获 (与 Token 续签、google_sub 及钥匙串写入完全重叠，节省 450ms 至 2500ms)
+        # B2 采样锁定：单次切号事务入口只采样一次 unified_sync_enabled 并绑定至本轮 switch_id
+        unified_sync_enabled = is_v243_unified_sync_enabled(self.data_dir)
+        prev_active_email = str(hub_data.get("active_email") or "").strip()
+        switch_rec = self._switch_state_store.begin_switch(
+            prev_active_email,
+            target_email,
+            old_ls_pids=(),
+        )
+        switch_epoch = int(switch_rec.get("switch_epoch") or 0)
+        switch_id = str(switch_rec.get("switch_id") or "")
+
+        # B4 纯内存 2PC 快照：写前捕获内存快照，遇 Keychain LOCKED 立即中止
+        mem_snapshot, snap_err = self._capture_in_memory_2pc_snapshot(unified_sync_enabled)
+        if mem_snapshot is None:
+            self._switch_state_store.rollback_switch(switch_epoch, error=snap_err, switch_id=switch_id)
+            return False, snap_err
+
+        def _rollback_and_fail(reason: str, restore_snapshot: bool = True) -> Tuple[bool, str]:
+            if restore_snapshot:
+                self._restore_in_memory_2pc_snapshot(mem_snapshot)
+            self._switch_state_store.rollback_switch(switch_epoch, error=reason, switch_id=switch_id)
+            return False, reason
+
+        # 0. 并行启动切号前会话快照捕获
         snap_pool = None
         snap_future = None
         if inject_recovery:
@@ -1218,6 +1617,8 @@ class AntigravityPhysicalManager:
             snap_pool = ThreadPoolExecutor(max_workers=1)
             snap_future = snap_pool.submit(_capture_snapshot)
 
+        wrote_credentials = False
+        snapshot_sessions = None
         try:
             tok = target_acc.get("token") if isinstance(target_acc.get("token"), dict) else {}
             rt = target_acc.get("refresh_token") or tok.get("refresh_token", "")
@@ -1231,12 +1632,13 @@ class AntigravityPhysicalManager:
                 at = top_at or sub_at
                 exp = max(top_exp, sub_exp) if (top_at or sub_at) else 0
 
-            # 确保每个账号拥有永久专属的独立 installation_id 与设备遥测指纹
             inst_id = ensure_account_installation_id(target_acc)
             device_profile = ensure_account_device_profile(target_acc)
             proxy_url = str(target_acc.get("proxy_url") or "").strip()
+            oauth_channel = str(target_acc.get("oauth_channel") or "").strip().lower()
+            if not oauth_channel:
+                oauth_channel = detect_oauth_channel(target_acc)
 
-            # 确保 Token 新鲜并回写更新账本，杜绝 Post-Kill Re-assert 或账本滞后回吐旧令牌
             google_sub = str(target_acc.get("google_sub") or "").strip()
             fresh_acc = {
                 "email": target_email,
@@ -1248,8 +1650,9 @@ class AntigravityPhysicalManager:
                 "device_profile": device_profile,
                 "proxy_url": proxy_url,
                 "google_sub": google_sub,
+                "oauth_channel": oauth_channel,
             }
-            live_at, refreshed = self.ensure_fresh_token(fresh_acc)
+            live_at, _refreshed = self.ensure_fresh_token(fresh_acc)
             final_at = live_at or at
             final_exp = int(fresh_acc.get("expiry_timestamp") or fresh_acc.get("expires_at") or exp)
             if not google_sub and fresh_acc.get("google_sub"):
@@ -1257,7 +1660,7 @@ class AntigravityPhysicalManager:
                 target_acc["google_sub"] = google_sub
 
             if not final_at or not rt:
-                return False, f"目标账号 {target_email} 缺少有效凭据"
+                return _rollback_and_fail(f"目标账号 {target_email} 缺少有效凭据", restore_snapshot=False)
 
             if not google_sub:
                 google_sub = self.fetch_google_sub(final_at, proxy_url=proxy_url)
@@ -1266,7 +1669,7 @@ class AntigravityPhysicalManager:
                     fresh_acc["google_sub"] = google_sub
 
             if cancel_check is not None and cancel_check():
-                return False, f"切换已被更新操作取消: {target_email}"
+                return _rollback_and_fail(f"切换已被更新操作取消: {target_email}", restore_snapshot=False)
 
             target_acc["access_token"] = final_at
             if final_exp > 0:
@@ -1281,14 +1684,21 @@ class AntigravityPhysicalManager:
 
             exp_rfc = format_rfc3339(final_exp)
 
-            # 1 & 2. 并发写入系统钥匙串与本地凭据文件（无资源冲突，提速 ~50%）
-            def _write_keychain():
+            # 1 & 2. 并发写入系统钥匙串与本地凭据文件（Keychain 写入后立即清理 unified 槽位）
+            def _write_keychain() -> bool:
+                ok_kc = True
                 if sys.platform == "darwin":
-                    self.write_to_macos_keychain(final_at, rt, expiry_str=exp_rfc, email=target_email)
+                    ok_kc = bool(self.write_to_macos_keychain(final_at, rt, expiry_str=exp_rfc, email=target_email))
                 elif sys.platform.startswith("linux"):
-                    self.write_to_linux_secret(final_at, rt, email=target_email, expiry_str=exp_rfc)
+                    ok_kc = bool(self.write_to_linux_secret(final_at, rt, email=target_email, expiry_str=exp_rfc))
+                if ok_kc:
+                    clear_unified_session_slot(
+                        unified_sync_enabled=unified_sync_enabled,
+                        oauth_channel=oauth_channel,
+                    )
+                return ok_kc
 
-            def _sync_files():
+            def _sync_files() -> None:
                 self.sync_local_credentials(
                     target_email,
                     final_at,
@@ -1300,53 +1710,91 @@ class AntigravityPhysicalManager:
                     clear_stale_user_scope=True,
                 )
 
+            wrote_credentials = True
             with ThreadPoolExecutor(max_workers=2) as io_pool:
                 f_kc = io_pool.submit(_write_keychain)
                 f_fs = io_pool.submit(_sync_files)
-                f_kc.result()
+                kc_write_ok = f_kc.result()
                 f_fs.result()
 
+            if not kc_write_ok:
+                return _rollback_and_fail(f"写入系统密钥环失败，已回滚至原账号: {prev_active_email or target_email}")
+
             if cancel_check is not None and cancel_check():
-                return False, f"切换已被更新操作取消: {target_email}"
+                return _rollback_and_fail(f"切换已被更新操作取消: {target_email}")
 
-            # 3. 更新 Hub 活跃标记、切号防回弹锚点与最近使用时间戳 (供 least-used 策略排序)
-            now_epoch = int(time.time())
-            prev_active_email = str(hub_data.get("active_email") or "").strip()
-            target_acc["last_used_time"] = now_epoch
-            hub_data["active_email"] = target_email
-            hub_data["last_updated"] = now_epoch
-            hub_data["last_switch_ts"] = now_epoch
-            if prev_active_email and prev_active_email != target_email:
-                hub_data["last_switch_from"] = prev_active_email
-            hub_data["last_switch_to"] = target_email
-            self.save_hub_accounts(hub_data)
-
-            # 等待切号前快照收敛（绝大多数情况已在 Token/凭据阶段同步完成，0 额外等待；硬上限 2.5s）
-            snapshot_sessions = None
             if snap_future is not None:
                 try:
                     snapshot_sessions = snap_future.result(timeout=2.5)
                 except Exception as ex:
                     logger.warning(f"切号前快照等待超时或异常: {ex}")
                     snapshot_sessions = None
+        except Exception as ex:
+            logger.error(f"❌ 切号准备或写盘阶段异常: {ex}")
+            return _rollback_and_fail(f"切号异常: {ex}", restore_snapshot=wrote_credentials)
         finally:
             if snap_pool is not None:
                 snap_pool.shutdown(wait=False)
 
         if cancel_check is not None and cancel_check():
-            return False, f"切换已被更新操作取消: {target_email}"
+            return _rollback_and_fail(f"切换已被更新操作取消: {target_email}")
 
-        # 4. 执行原生热切号 (带 post-kill 二次权威断言，支持手动强切 force=True 穿透 35s 防抖)
+        # 3. 执行原生热切号并强制验真（未就绪严禁提交账本或投递接力）
         if force_hot_switch:
             hot_kwargs: Dict[str, Any] = {"target_account": fresh_acc, "force": force}
             if cancel_check is not None:
                 hot_kwargs["cancel_check"] = cancel_check
-            self.execute_hot_switch(**hot_kwargs)
+            try:
+                hot_ok = bool(self.execute_hot_switch(**hot_kwargs))
+            except Exception as ex:
+                logger.error(f"❌ 执行热切换异常: {ex}")
+                hot_ok = False
+                self._last_hot_switch_error = f"执行热切换异常: {ex}"
+
+            if not hot_ok:
+                hot_err = str(getattr(self, "_last_hot_switch_error", "") or "热切换未通过 language_server 验真")
+                if (
+                    not is_auto_rotation
+                    and not hot_err.startswith("DEFERRED:")
+                    and not hot_err.startswith("CANCELLED:")
+                    and not (cancel_check is not None and cancel_check())
+                ):
+                    cold_ok, cold_msg = self._attempt_safe_cold_restart(
+                        target_email=target_email,
+                        final_at=final_at,
+                        rt=rt,
+                        final_exp=final_exp,
+                        exp_rfc=exp_rfc,
+                        inst_id=inst_id,
+                        device_profile=device_profile,
+                        google_sub=google_sub,
+                        unified_sync_enabled=unified_sync_enabled,
+                        oauth_channel=oauth_channel,
+                        is_auto_rotation=is_auto_rotation,
+                        cancel_check=cancel_check,
+                    )
+                    if not cold_ok:
+                        return _rollback_and_fail(f"{hot_err}; {cold_msg}")
+                else:
+                    return _rollback_and_fail(hot_err)
 
         if cancel_check is not None and cancel_check():
-            return False, f"切换已被更新操作取消: {target_email}"
+            return _rollback_and_fail(f"切换已被更新操作取消: {target_email}")
 
-        # 5. 原生断点接力投递（空快照瞬时收敛；有活跃会话则后台异步投递，避免阻塞响应）
+        # 4. B4 裂脑修复：仅在热切/冷启验真通过后，在 HubAccountsFileLock 下提交新 active_email 账本
+        now_epoch = int(time.time())
+        target_acc["last_used_time"] = now_epoch
+        hub_data["active_email"] = target_email
+        hub_data["last_updated"] = now_epoch
+        hub_data["last_switch_ts"] = now_epoch
+        if prev_active_email and prev_active_email != target_email:
+            hub_data["last_switch_from"] = prev_active_email
+        hub_data["last_switch_to"] = target_email
+        self.save_hub_accounts(hub_data)
+        self._switch_state_store.commit_switch(switch_epoch, switch_id=switch_id)
+        logger.info(f"✅ 物理切换生效: {prev_active_email or '(none)'} -> {target_email}")
+
+        # 5. 原生断点接力投递（仅在物理切换验真通过后执行，严禁向旧号投递）
         if inject_recovery:
             if snapshot_sessions is not None and len(snapshot_sessions) == 0:
                 try:
@@ -1387,6 +1835,7 @@ class AntigravityPhysicalManager:
         force: bool = False,
         inject_recovery: bool = True,
         cancel_check: Optional[Any] = None,
+        is_auto_rotation: bool = False,
     ) -> bool:
         """执行完整账号切换（兼容旧接口）"""
         sw_kwargs: Dict[str, Any] = {
@@ -1394,10 +1843,11 @@ class AntigravityPhysicalManager:
             "relay_prompt": relay_prompt,
             "inject_recovery": inject_recovery,
             "force": force,
+            "is_auto_rotation": is_auto_rotation,
         }
         if cancel_check is not None:
             sw_kwargs["cancel_check"] = cancel_check
-        ok, msg = self.switch_account(target_email, **sw_kwargs)
+        ok, _msg = self.switch_account(target_email, **sw_kwargs)
         return ok
 
     def load_warmup_schedule(self) -> Dict[str, Any]:

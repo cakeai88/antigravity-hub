@@ -24,6 +24,8 @@ ApplicationWindow {
         : (baseChromeHeight + maxPageRows * rowHeightPx)
     readonly property int extraChromeHeight: ((accountListView && accountListView.selectedCount > 0) ? 38 : 0)
         + ((offlineBanner && offlineBanner.visible) ? 32 : 0)
+        + ((rotationOffBanner && rotationOffBanner.visible) ? 32 : 0)
+        + ((manualLockBanner && manualLockBanner.visible) ? 32 : 0)
         + ((updateBanner && updateBanner.visible) ? 32 : 0)
     readonly property int adaptiveWindowHeight: Math.min(
         screenMaxContentHeight,
@@ -126,6 +128,7 @@ ApplicationWindow {
     property bool isModalOpen: (helpOverlay && helpOverlay.visible) ||
                                (settingsDialog && settingsDialog.visible) ||
                                (tosRiskConfirmDialog && tosRiskConfirmDialog.visible) ||
+                               (disableRotationConfirmDialog && disableRotationConfirmDialog.visible) ||
                                (headerBar && headerBar.isModalOpen) ||
                                (filterBar && filterBar.isModalOpen) ||
                                (accountListView && accountListView.isModalOpen)
@@ -292,7 +295,9 @@ ApplicationWindow {
         sequence: "Escape"
         context: Qt.ApplicationShortcut
         onActivated: {
-            if (tosRiskConfirmDialog && tosRiskConfirmDialog.visible && typeof tosRiskConfirmDialog.close === "function") {
+            if (disableRotationConfirmDialog && disableRotationConfirmDialog.visible && typeof disableRotationConfirmDialog.close === "function") {
+                disableRotationConfirmDialog.close();
+            } else if (tosRiskConfirmDialog && tosRiskConfirmDialog.visible && typeof tosRiskConfirmDialog.close === "function") {
                 tosRiskConfirmDialog.close();
             } else if (helpOverlay && helpOverlay.visible && typeof helpOverlay.close === "function") {
                 helpOverlay.close();
@@ -756,6 +761,9 @@ ApplicationWindow {
                     tosRiskConfirmDialog.pendingMode = targetMode;
                     tosRiskConfirmDialog.open();
                 }
+                onRotationDisableRequested: {
+                    disableRotationConfirmDialog.open();
+                }
             }
 
             // 1.5. Offline Backend Banner (26px, visible only when daemon is unreachable)
@@ -829,6 +837,177 @@ ApplicationWindow {
                         }
                     }
                 }
+
+            // 1.55. Auto-Rotation Disabled Observability Banner (26px, zero-blue amber style)
+            Rectangle {
+                id: rotationOffBanner
+                objectName: "rotationOffBanner"
+                readonly property bool isLight: Boolean(theme && theme.mode === "light")
+                readonly property string updatedByText: String((backend && backend.rotationUpdatedBy) || "").trim()
+                readonly property string updatedAtText: String((backend && backend.rotationUpdatedAt) || "").trim()
+                readonly property string metaSummary: {
+                    if (updatedByText.length > 0 && updatedAtText.length > 0) {
+                        return updatedByText + " · " + updatedAtText;
+                    }
+                    return updatedByText.length > 0 ? updatedByText : updatedAtText;
+                }
+                visible: Boolean(backend && backend.rotationMode === "off")
+                Layout.fillWidth: true
+                Layout.preferredHeight: visible ? 26 : 0
+                radius: 0
+                color: isLight ? "#FAF4E8" : "#1D1B14"
+                border.color: isLight ? "#C89D54" : "#8A6D3B"
+                border.width: 1
+                clip: true
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 8
+                    spacing: 8
+
+                    Rectangle {
+                        width: 5
+                        height: 5
+                        radius: 0
+                        Layout.alignment: Qt.AlignVCenter
+                        color: rotationOffBanner.isLight ? "#B45309" : "#E6B45A"
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: rotationOffBanner.metaSummary.length > 0
+                              ? qsTr("Auto-rotation is off (%1)").arg(rotationOffBanner.metaSummary)
+                              : qsTr("Auto-rotation is off")
+                        font.family: theme.uiFont
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                        renderType: Text.NativeRendering
+                        elide: Text.ElideRight
+                        color: rotationOffBanner.isLight ? "#7A5418" : "#E6C78A"
+                    }
+
+                    Rectangle {
+                        objectName: "bannerEnableRotationButton"
+                        height: 18
+                        implicitWidth: enableRotText.implicitWidth + 12
+                        radius: 0
+                        color: enableRotMouse.containsMouse ?
+                               (rotationOffBanner.isLight ? "#F0DFC0" : "#332A19") :
+                               (rotationOffBanner.isLight ? "#F5E9D3" : "#282115")
+                        border.color: rotationOffBanner.isLight ? "#B45309" : "#C89A48"
+                        border.width: 1
+
+                        Text {
+                            id: enableRotText
+                            anchors.centerIn: parent
+                            text: qsTr("Enable")
+                            font.family: theme.uiFont
+                            font.pixelSize: 10
+                            font.weight: Font.DemiBold
+                            renderType: Text.NativeRendering
+                            color: rotationOffBanner.isLight ? "#7A5418" : "#F0D399"
+                        }
+
+                        MouseArea {
+                            id: enableRotMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                tosRiskConfirmDialog.pendingMode = "gemini";
+                                tosRiskConfirmDialog.open();
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 1.56. Manual Override Lock Banner (26px, zero-blue terracotta style)
+            Rectangle {
+                id: manualLockBanner
+                objectName: "manualLockBanner"
+                readonly property bool isLight: Boolean(theme && theme.mode === "light")
+                readonly property int remSec: (backend && backend.manualLockRemaining) ? Number(backend.manualLockRemaining) : 0
+                readonly property string formattedRemaining: {
+                    var sec = Math.max(0, remSec);
+                    var mins = Math.floor(sec / 60);
+                    var s = sec % 60;
+                    if (mins > 0) {
+                        return mins + "m " + (s < 10 ? "0" : "") + s + "s";
+                    }
+                    return s + "s";
+                }
+                visible: Boolean(backend && backend.isManualLocked)
+                Layout.fillWidth: true
+                Layout.preferredHeight: visible ? 26 : 0
+                radius: 0
+                color: isLight ? "#FDF1E8" : "#241913"
+                border.color: isLight ? "#C97A40" : "#B86E38"
+                border.width: 1
+                clip: true
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 8
+                    spacing: 8
+
+                    Rectangle {
+                        width: 5
+                        height: 5
+                        radius: 0
+                        Layout.alignment: Qt.AlignVCenter
+                        color: manualLockBanner.isLight ? "#B45309" : "#EB9E5C"
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: qsTr("Manual lock active (%1 left)").arg(manualLockBanner.formattedRemaining)
+                        font.family: theme.uiFont
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                        renderType: Text.NativeRendering
+                        elide: Text.ElideRight
+                        color: manualLockBanner.isLight ? "#8C4214" : "#F0B684"
+                    }
+
+                    Rectangle {
+                        objectName: "bannerUnlockManualButton"
+                        height: 18
+                        implicitWidth: unlockManualText.implicitWidth + 12
+                        radius: 0
+                        color: unlockManualMouse.containsMouse ?
+                               (manualLockBanner.isLight ? "#F5D8C2" : "#3B261A") :
+                               (manualLockBanner.isLight ? "#FAE6D7" : "#2E1E15")
+                        border.color: manualLockBanner.isLight ? "#B45309" : "#D48448"
+                        border.width: 1
+
+                        Text {
+                            id: unlockManualText
+                            anchors.centerIn: parent
+                            text: qsTr("Unlock Override")
+                            font.family: theme.uiFont
+                            font.pixelSize: 10
+                            font.weight: Font.DemiBold
+                            renderType: Text.NativeRendering
+                            color: manualLockBanner.isLight ? "#8C4214" : "#F5C79B"
+                        }
+
+                        MouseArea {
+                            id: unlockManualMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (backend && typeof backend.unlockManualOverride === "function") {
+                                    backend.unlockManualOverride();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             // 1.6. Software Update Reminder Banner (26px, visible when update is available and enabled)
             Rectangle {
@@ -1241,12 +1420,176 @@ ApplicationWindow {
                                 tosRiskConfirmDialog.pendingMode = "";
                                 tosRiskConfirmDialog.close();
                                 if (backend && modeToApply.length > 0) {
-                                    if (typeof backend.persistPreferencePatch === "function") {
-                                        backend.persistPreferencePatch({ "tos_risk_acknowledged": true });
-                                    }
                                     if (typeof backend.setRotationMode === "function") {
-                                        backend.setRotationMode(modeToApply);
+                                        backend.setRotationMode(modeToApply, true, "qt_header");
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Lightweight Confirmation Dialog when disabling active auto-rotation from HeaderBar
+        Dialog {
+            id: disableRotationConfirmDialog
+            objectName: "disableRotationConfirmDialog"
+            readonly property bool isLight: Boolean(theme && theme.mode === "light")
+
+            title: ""
+            header: null
+            footer: null
+            modal: true
+            focus: true
+            dim: true
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+            parent: Overlay.overlay
+            anchors.centerIn: parent
+            width: Math.min(380, (Overlay.overlay ? Overlay.overlay.width : 544) - 48)
+            padding: 0
+
+            background: Rectangle {
+                radius: 0
+                color: disableRotationConfirmDialog.isLight ? "#FFFFFF" : "#111F1A"
+                border.color: disableRotationConfirmDialog.isLight ? "#C89D54" : "#8A6D3B"
+                border.width: 1
+            }
+
+            Overlay.modal: Rectangle {
+                color: "#90060C0A"
+            }
+
+            contentItem: ColumnLayout {
+                spacing: 0
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 36
+                    color: disableRotationConfirmDialog.isLight ? "#FAF4E8" : "#1D1B14"
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 12
+                        spacing: 8
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: qsTr("Disable Auto-Rotation")
+                            font.family: (theme && theme.uiFont) ? theme.uiFont : "sans-serif"
+                            font.pixelSize: 12
+                            font.weight: Font.Bold
+                            renderType: Text.NativeRendering
+                            color: disableRotationConfirmDialog.isLight ? "#7A5418" : "#E6C78A"
+                        }
+                    }
+
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 1
+                        color: disableRotationConfirmDialog.isLight ? "#C89D54" : "#8A6D3B"
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.margins: 14
+                    spacing: 6
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: qsTr("Switch to manual mode and turn off automatic account rotation?")
+                        font.family: (theme && theme.uiFont) ? theme.uiFont : "sans-serif"
+                        font.pixelSize: 11
+                        renderType: Text.NativeRendering
+                        wrapMode: Text.WordWrap
+                        lineHeight: 1.4
+                        color: (theme && theme.text1) ? theme.text1 : "#ECF2EE"
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 42
+                    color: (theme && theme.surfaceTop && theme.surfaceTop.charAt(0) === '#') ? theme.surfaceTop : (disableRotationConfirmDialog.isLight ? "#F7F6F1" : "#0D1A15")
+
+                    Rectangle {
+                        anchors.top: parent.top
+                        width: parent.width
+                        height: 1
+                        color: (theme && theme.border) ? theme.border : "#18E6F0EA"
+                    }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 14
+                        spacing: 8
+
+                        Item { Layout.fillWidth: true }
+
+                        Button {
+                            id: disableRotCancelBtn
+                            objectName: "disableRotCancelBtn"
+                            text: qsTr("Cancel")
+                            Layout.preferredHeight: 26
+                            Layout.minimumWidth: 72
+                            padding: 0
+                            leftPadding: 10
+                            rightPadding: 10
+                            flat: true
+                            focus: true
+                            background: Rectangle {
+                                radius: 0
+                                color: parent.hovered ? ((theme && theme.surface3) ? theme.surface3 : "#1A2E27") : "transparent"
+                                border.color: (theme && theme.controlBorder) ? theme.controlBorder : "#38E6F0EA"
+                                border.width: 1
+                            }
+                            contentItem: Text {
+                                text: parent.text
+                                font.family: (theme && theme.uiFont) ? theme.uiFont : "sans-serif"
+                                font.pixelSize: 11
+                                font.weight: Font.Medium
+                                renderType: Text.NativeRendering
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                color: (theme && theme.text2) ? theme.text2 : "#DCE7E1"
+                            }
+                            onClicked: disableRotationConfirmDialog.close()
+                        }
+
+                        Button {
+                            id: disableRotConfirmBtn
+                            objectName: "disableRotConfirmBtn"
+                            text: qsTr("Turn Off")
+                            Layout.preferredHeight: 26
+                            Layout.minimumWidth: 84
+                            padding: 0
+                            leftPadding: 12
+                            rightPadding: 12
+                            background: Rectangle {
+                                radius: 0
+                                color: disableRotationConfirmDialog.isLight ? "#B45309" : "#C88A38"
+                                border.color: disableRotationConfirmDialog.isLight ? "#92400E" : "#E6B45A"
+                                border.width: 1
+                                opacity: parent.pressed ? 0.86 : (parent.hovered ? 0.94 : 1.0)
+                            }
+                            contentItem: Text {
+                                text: parent.text
+                                font.family: (theme && theme.uiFont) ? theme.uiFont : "sans-serif"
+                                font.pixelSize: 11
+                                font.weight: Font.Bold
+                                renderType: Text.NativeRendering
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                color: disableRotationConfirmDialog.isLight ? "#FFFFFF" : "#120B05"
+                            }
+                            onClicked: {
+                                disableRotationConfirmDialog.close();
+                                if (backend && typeof backend.setRotationMode === "function") {
+                                    backend.setRotationMode("off", false, "qt_header");
                                 }
                             }
                         }

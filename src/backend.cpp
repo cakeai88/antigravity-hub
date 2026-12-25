@@ -15,7 +15,15 @@
 
 static QString normalizeRotationMode(const QString &raw)
 {
-    const QString m = raw.trimmed();
+    const QString m = raw.trimmed().toLower();
+    if (m.isEmpty() || m == QStringLiteral("off")) {
+        return QStringLiteral("off");
+    }
+    if (m == QStringLiteral("gemini") || m == QStringLiteral("ultra_only") ||
+        m == QStringLiteral("pro_only") || m == QStringLiteral("opus_55") ||
+        m == QStringLiteral("free_only")) {
+        return m;
+    }
     if (m == QStringLiteral("paid_pro") || m == QStringLiteral("paid_pro_only") ||
         m == QStringLiteral("all_pro") || m == QStringLiteral("all_pro_only") ||
         m == QStringLiteral("pro")) {
@@ -25,7 +33,13 @@ static QString normalizeRotationMode(const QString &raw)
         m == QStringLiteral("opus_55_only")) {
         return QStringLiteral("opus_55");
     }
-    return m.isEmpty() ? QStringLiteral("gemini") : m;
+    if (m == QStringLiteral("ultra") || m == QStringLiteral("20x_ultra")) {
+        return QStringLiteral("ultra_only");
+    }
+    if (m == QStringLiteral("free")) {
+        return QStringLiteral("free_only");
+    }
+    return QStringLiteral("off");
 }
 
 BackendController::BackendController(QObject *parent)
@@ -179,7 +193,8 @@ void BackendController::executePost(const QString &path,
                                     const QByteArray &data,
                                     const QString &contentType,
                                     const QString &opName,
-                                    std::function<void(const QByteArray &body, int statusCode)> onSuccess)
+                                    std::function<void(const QByteArray &body, int statusCode)> onSuccess,
+                                    std::function<void(const QString &errStr, int statusCode)> onError)
 {
     setBusy(true);
     QNetworkRequest request = createRequest(path);
@@ -188,7 +203,7 @@ void BackendController::executePost(const QString &path,
     }
 
     QNetworkReply *reply = m_nam->post(request, data);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, opName, onSuccess]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, opName, onSuccess, onError]() {
         setBusy(false);
         int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         QByteArray respBody = reply->readAll();
@@ -212,6 +227,22 @@ void BackendController::executePost(const QString &path,
                     emit daemonActiveChanged();
                 }
                 errStr = tr("Cannot connect to hub daemon (127.0.0.1:18088). Is antigravity-hub.service running?");
+            } else if (!respBody.isEmpty()) {
+                QJsonParseError errParse;
+                const QJsonDocument errDoc = QJsonDocument::fromJson(respBody, &errParse);
+                if (errParse.error == QJsonParseError::NoError && errDoc.isObject()) {
+                    const QJsonObject errObj = errDoc.object();
+                    const QString serverMsg = errObj.value(QStringLiteral("error")).toString().trimmed();
+                    const QString fallbackMsg = errObj.value(QStringLiteral("message")).toString().trimmed();
+                    if (!serverMsg.isEmpty()) {
+                        errStr = serverMsg;
+                    } else if (!fallbackMsg.isEmpty()) {
+                        errStr = fallbackMsg;
+                    }
+                }
+            }
+            if (onError) {
+                onError(errStr, statusCode);
             }
             emit notificationRequested(tr("%1 Failed").arg(opName), errStr, true);
             emit operationCompleted(opName, false, errStr);
@@ -322,26 +353,92 @@ void BackendController::toggleRotation()
     setRotationMode(QString());
 }
 
-void BackendController::setRotationMode(const QString &mode)
+void BackendController::updateRotationMetaFromJson(const QJsonObject &obj)
 {
-    const QString trimmed = mode.trimmed();
-    QByteArray payload;
-    QString contentType;
-    if (!trimmed.isEmpty()) {
-        QJsonObject obj;
-        obj.insert(QStringLiteral("mode"), trimmed);
-        payload = QJsonDocument(obj).toJson(QJsonDocument::Compact);
-        contentType = QStringLiteral("application/json");
+    QString updatedBy = obj.value(QStringLiteral("updated_by")).toString().trimmed();
+    if (updatedBy.isEmpty()) {
+        updatedBy = obj.value(QStringLiteral("source")).toString().trimmed();
     }
+    QString updatedAt;
+    const QJsonValue atVal = obj.value(QStringLiteral("updated_at"));
+    if (atVal.isString()) {
+        updatedAt = atVal.toString().trimmed();
+    } else if (atVal.isDouble()) {
+        const qint64 ts = atVal.toVariant().toLongLong();
+        if (ts > 0) {
+            updatedAt = QDateTime::fromSecsSinceEpoch(ts).toLocalTime().toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+        }
+    }
+    bool changed = false;
+    if (obj.contains(QStringLiteral("updated_by")) || obj.contains(QStringLiteral("source"))) {
+        if (m_rotationUpdatedBy != updatedBy) {
+            m_rotationUpdatedBy = updatedBy;
+            changed = true;
+        }
+    }
+    if (obj.contains(QStringLiteral("updated_at"))) {
+        if (m_rotationUpdatedAt != updatedAt) {
+            m_rotationUpdatedAt = updatedAt;
+            changed = true;
+        }
+    }
+    if (changed) {
+        emit rotationMetaChanged();
+    }
+}
+
+void BackendController::setRotationMode(const QString &mode, bool tosAck, const QString &source)
+{
+    if (m_rotationInFlight) {
+        return;
+    }
+    m_rotationInFlight = true;
+
+    const QString prevMode = m_rotationMode;
+    const QString trimmed = mode.trimmed();
+    const QString cleanSource = source.trimmed().isEmpty() ? QStringLiteral("qt_header") : source.trimmed();
+
+    QJsonObject reqObj;
+    if (!trimmed.isEmpty()) {
+        const QString normalizedTarget = normalizeRotationMode(trimmed);
+        reqObj.insert(QStringLiteral("mode"), normalizedTarget);
+        if (m_rotationMode != normalizedTarget) {
+            m_rotationMode = normalizedTarget;
+            emit rotationModeChanged();
+        }
+    }
+    reqObj.insert(QStringLiteral("source"), cleanSource);
+    if (tosAck) {
+        reqObj.insert(QStringLiteral("tos_risk_acknowledged"), true);
+    }
+
+    const QByteArray payload = QJsonDocument(reqObj).toJson(QJsonDocument::Compact);
+    const QString contentType = QStringLiteral("application/json; charset=utf-8");
+
     // 契约: POST /api/toggle-rotation
     executePost(QStringLiteral("/api/toggle-rotation"), payload, contentType,
-                tr("Toggle Rotation"), [this](const QByteArray &body, int) {
+                tr("Toggle Rotation"),
+                [this, prevMode, tosAck](const QByteArray &body, int) {
+        m_rotationInFlight = false;
         QJsonParseError parseErr;
         QJsonDocument doc = QJsonDocument::fromJson(body, &parseErr);
         if (parseErr.error == QJsonParseError::NoError && doc.isObject()) {
             QJsonObject obj = doc.object();
             m_rotationMode = normalizeRotationMode(obj.value(QStringLiteral("mode")).toString(QStringLiteral("off")));
             emit rotationModeChanged();
+            updateRotationMetaFromJson(obj);
+            bool settingsTouched = false;
+            if (m_settings.value(QStringLiteral("rotation_mode")).toString() != m_rotationMode) {
+                m_settings.insert(QStringLiteral("rotation_mode"), m_rotationMode);
+                settingsTouched = true;
+            }
+            if (tosAck && !m_settings.value(QStringLiteral("tos_risk_acknowledged")).toBool(false)) {
+                m_settings.insert(QStringLiteral("tos_risk_acknowledged"), true);
+                settingsTouched = true;
+            }
+            if (settingsTouched) {
+                emit settingsChanged();
+            }
             QString modeLabel = tr("Off");
             if (m_rotationMode == QStringLiteral("gemini")) {
                 modeLabel = tr("Global Gemini");
@@ -356,6 +453,15 @@ void BackendController::setRotationMode(const QString &mode)
             }
             emit notificationRequested(tr("Rotation Mode"),
                                       tr("Mode changed to: %1").arg(modeLabel), false);
+        } else if (m_rotationMode != prevMode) {
+            m_rotationMode = prevMode;
+            emit rotationModeChanged();
+        }
+    }, [this, prevMode](const QString &, int) {
+        m_rotationInFlight = false;
+        if (m_rotationMode != prevMode) {
+            m_rotationMode = prevMode;
+            emit rotationModeChanged();
         }
     });
 }
@@ -841,6 +947,9 @@ void BackendController::applySettingsObject(const QJsonObject &obj, bool emitSig
 
 void BackendController::saveSettings(const QJsonObject &settings)
 {
+    const QJsonObject prevSettings = m_settings;
+    const QString prevRotMode = m_rotationMode;
+
     // Optimistically reflect rotation_mode / language / theme / mask locally before HTTP round-trip
     QJsonObject merged = m_settings;
     for (auto it = settings.begin(); it != settings.end(); ++it) {
@@ -864,17 +973,27 @@ void BackendController::saveSettings(const QJsonObject &settings)
                 respObj.insert(QStringLiteral("rotation_mode"), merged.value(QStringLiteral("rotation_mode")));
             }
             applySettingsObject(respObj, true);
+            updateRotationMetaFromJson(respObj);
         } else {
             applySettingsObject(merged, true);
         }
         emit notificationRequested(tr("Settings Saved"),
                                   tr("Hub preferences updated successfully"), false);
+    }, [this, prevSettings, prevRotMode](const QString &, int) {
+        applySettingsObject(prevSettings, true);
+        if (m_rotationMode != prevRotMode) {
+            m_rotationMode = prevRotMode;
+            emit rotationModeChanged();
+        }
     });
 }
 
 void BackendController::persistPreferencePatch(const QJsonObject &patch)
 {
     if (patch.isEmpty()) return;
+
+    const QJsonObject prevSettings = m_settings;
+    const QString prevRotMode = m_rotationMode;
 
     QJsonObject merged = m_settings;
     for (auto it = patch.begin(); it != patch.end(); ++it) {
@@ -885,7 +1004,7 @@ void BackendController::persistPreferencePatch(const QJsonObject &patch)
     QNetworkRequest request = createRequest(QStringLiteral("/api/settings"));
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json; charset=utf-8"));
     QNetworkReply *reply = m_nam->post(request, QJsonDocument(patch).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, prevSettings, prevRotMode]() {
         const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray respBody = reply->readAll();
         if (reply->error() == QNetworkReply::NoError && statusCode >= 200 && statusCode < 300) {
@@ -897,7 +1016,24 @@ void BackendController::persistPreferencePatch(const QJsonObject &patch)
                     respObj.insert(QStringLiteral("rotation_mode"), m_settings.value(QStringLiteral("rotation_mode")));
                 }
                 applySettingsObject(respObj, true);
+                updateRotationMetaFromJson(respObj);
             }
+        } else {
+            applySettingsObject(prevSettings, true);
+            if (m_rotationMode != prevRotMode) {
+                m_rotationMode = prevRotMode;
+                emit rotationModeChanged();
+            }
+            QString errStr = reply->errorString();
+            if (reply->error() == QNetworkReply::ConnectionRefusedError) {
+                if (m_isDaemonActive) {
+                    m_isDaemonActive = false;
+                    emit daemonActiveChanged();
+                }
+                errStr = tr("Cannot connect to hub daemon (127.0.0.1:18088). Is antigravity-hub.service running?");
+            }
+            emit notificationRequested(tr("%1 Failed").arg(tr("Save Settings")), errStr, true);
+            emit operationCompleted(tr("Save Settings"), false, errStr);
         }
         reply->deleteLater();
     });
@@ -1316,10 +1452,12 @@ void BackendController::loadInitialState()
         const QJsonDocument rDoc = QJsonDocument::fromJson(rf.readAll(), &err);
         rf.close();
         if (err.error == QJsonParseError::NoError && rDoc.isObject()) {
-            const QString modeVal = rDoc.object().value(QStringLiteral("mode")).toString();
+            const QJsonObject rObj = rDoc.object();
+            const QString modeVal = rObj.value(QStringLiteral("mode")).toString();
             if (!modeVal.isEmpty()) {
                 diskSettings.insert(QStringLiteral("rotation_mode"), normalizeRotationMode(modeVal));
             }
+            updateRotationMetaFromJson(rObj);
         }
     }
 
@@ -1350,6 +1488,7 @@ void BackendController::fetchRotationStatus()
             QJsonObject obj = doc.object();
             m_rotationMode = normalizeRotationMode(obj.value(QStringLiteral("mode")).toString(QStringLiteral("off")));
             emit rotationModeChanged();
+            updateRotationMetaFromJson(obj);
         }
     });
 }

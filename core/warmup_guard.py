@@ -13,7 +13,9 @@ import re
 import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from core.credential_contract import pick_active_light_gemini_model
 
 PREFERRED_GEMINI_WARMUP_MODEL = "gemini-4-hydrogen-sonar"
 RETIRED_WARMUP_MODEL_PREFIXES = ("gemini-3.8",)
@@ -131,6 +133,22 @@ def is_retired_or_disabled_model(model_id: str, acc: Optional[Dict[str, Any]] = 
                 return True
 
     return False
+
+
+def select_gemini_warmup_model(
+    available_models: Optional[Iterable[str]],
+    acc: Optional[Dict[str, Any]] = None,
+) -> str:
+    """从现役可用模型清单中挑选轻量 Gemini 预热模型，委托 credential_contract 契约函数。"""
+    if not available_models:
+        return ""
+    raw_items = available_models.keys() if isinstance(available_models, dict) else available_models
+    filtered = [
+        str(m).strip()
+        for m in raw_items
+        if str(m or "").strip() and not is_retired_or_disabled_model(str(m), acc)
+    ]
+    return pick_active_light_gemini_model(filtered, fallback="")
 
 
 def pick_bucket_warmup_models(

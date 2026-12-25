@@ -42,6 +42,8 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
+from core.credential_contract import direct_urlopen, get_hub_base_dir
+
 logger = logging.getLogger("HubImport")
 
 FLEET_PORT = int(os.environ.get("ANTIGRAVITY_FLEET_PORT", "18089"))
@@ -107,11 +109,94 @@ def email_fingerprint(email: Any) -> str:
     return hashlib.sha256(f"aghub:v1:{em}".encode("utf-8")).hexdigest()[:24]
 
 
+FLEET_CLOCK_ROLLBACK_MAX_SEC = 60.0
+
+_CREDENTIAL_AND_CHANNEL_STRIP_FIELDS = frozenset(
+    {
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "expires_at",
+        "expiry_timestamp",
+        "oauth_channel",
+        "aicode_scope_missing",
+        "credentials_updated_ts",
+    }
+)
+_V1_INBOUND_BLOCK_STRIP_FIELDS = frozenset(
+    {
+        "validation_blocked",
+        "validation_url",
+        "validation_blocked_reason",
+        "validation_cooldown_until",
+        "validation_updated_ts",
+    }
+)
+
+
+def load_fleet_shared_secret(base_dir: Optional[str] = None) -> Optional[bytes]:
+    """Load optional fleet shared secret from env ANTIGRAVITY_FLEET_SECRET or data/fleet_secret.key."""
+    env_secret = str(os.environ.get("ANTIGRAVITY_FLEET_SECRET") or "").strip()
+    if env_secret:
+        return env_secret.encode("utf-8")
+    bdir = base_dir if base_dir else get_hub_base_dir()
+    key_path = os.path.join(bdir, "data", "fleet_secret.key")
+    try:
+        if os.path.isfile(key_path):
+            with open(key_path, "r", encoding="utf-8") as f:
+                raw = f.read().strip()
+            if raw:
+                return raw.encode("utf-8")
+    except Exception:
+        pass
+    return None
+
+
+def _strip_fields_recursive(obj: Any, forbidden_keys: Iterable[str]) -> Any:
+    forbidden = forbidden_keys if isinstance(forbidden_keys, (set, frozenset)) else set(forbidden_keys)
+    if isinstance(obj, dict):
+        return {
+            k: _strip_fields_recursive(v, forbidden)
+            for k, v in obj.items()
+            if k not in forbidden
+        }
+    if isinstance(obj, list):
+        return [_strip_fields_recursive(item, forbidden) for item in obj]
+    return copy.deepcopy(obj)
+
+
+def strip_credential_fields_for_v1(state: Dict[str, Any]) -> Dict[str, Any]:
+    """Recursively strip all credential and channel fields for unauthenticated v1 rolling upgrade."""
+    if not isinstance(state, dict):
+        return {}
+    cleaned = _strip_fields_recursive(state, _CREDENTIAL_AND_CHANNEL_STRIP_FIELDS)
+    return cleaned if isinstance(cleaned, dict) else {}
+
+
+def sanitize_v1_inbound_state(state: Dict[str, Any]) -> Dict[str, Any]:
+    """Strip credentials, channel metadata, and validation block fields from inbound v1 records."""
+    if not isinstance(state, dict):
+        return {}
+    cleaned = _strip_fields_recursive(
+        state,
+        _CREDENTIAL_AND_CHANNEL_STRIP_FIELDS | _V1_INBOUND_BLOCK_STRIP_FIELDS,
+    )
+    return cleaned if isinstance(cleaned, dict) else {}
+
+
 def _account_sync_keys(email: str) -> Tuple[bytes, bytes]:
-    """Derive per-account symmetric encryption and HMAC keys from canonical lowercased email."""
+    """Derive per-account symmetric encryption and HMAC keys from canonical lowercased email (v1)."""
     em = str(email or "").strip().lower()
     enc_key = hashlib.sha256(f"aghub:acct-sync-enc:v1:{em}".encode("utf-8")).digest()
     mac_key = hashlib.sha256(f"aghub:acct-sync-mac:v1:{em}".encode("utf-8")).digest()
+    return enc_key, mac_key
+
+
+def _account_sync_keys_v2(shared_secret: bytes, email: str) -> Tuple[bytes, bytes]:
+    """Derive per-account v2 encryption and HMAC keys from the fleet shared secret."""
+    em = str(email or "").strip().lower()
+    enc_key = hmac.new(shared_secret, f"aghub:acct-sync-enc:v2:{em}".encode("utf-8"), hashlib.sha256).digest()
+    mac_key = hmac.new(shared_secret, f"aghub:acct-sync-mac:v2:{em}".encode("utf-8"), hashlib.sha256).digest()
     return enc_key, mac_key
 
 
@@ -126,7 +211,7 @@ def _xor_keystream(enc_key: bytes, nonce: bytes, length: int) -> bytes:
 
 
 def encrypt_account_sync_record(email: str, state: Dict[str, Any]) -> str:
-    """Encrypt and authenticate a single account state snapshot so only peers holding the email can read it."""
+    """Encrypt and authenticate a single v1 account state snapshot (backward-compatible signature)."""
     em = str(email or "").strip().lower()
     if not em or not isinstance(state, dict):
         return ""
@@ -141,12 +226,15 @@ def encrypt_account_sync_record(email: str, state: Dict[str, Any]) -> str:
 
 
 def decrypt_account_sync_record(email: str, blob_b64: str) -> Optional[Dict[str, Any]]:
-    """Verify HMAC and decrypt an incoming per-account LAN sync record."""
+    """Verify HMAC and decrypt an incoming v1 per-account LAN sync record (accepts optional v1: prefix)."""
     em = str(email or "").strip().lower()
     if not em or not blob_b64:
         return None
+    raw_b64 = str(blob_b64).strip()
+    if raw_b64.startswith("v1:"):
+        raw_b64 = raw_b64[3:]
     try:
-        raw = base64.b64decode(blob_b64.encode("ascii"), validate=True)
+        raw = base64.b64decode(raw_b64.encode("ascii"), validate=True)
     except Exception:
         return None
     if len(raw) < 48:
@@ -168,12 +256,79 @@ def decrypt_account_sync_record(email: str, blob_b64: str) -> Optional[Dict[str,
     return obj if isinstance(obj, dict) else None
 
 
+def encrypt_account_sync_record_v2(
+    email: str,
+    state: Dict[str, Any],
+    shared_secret: bytes,
+    node_uid: str,
+    state_epoch: int,
+) -> str:
+    """Encrypt and authenticate a v2 account sync record with HMAC over node_uid, state_epoch, nonce, ciphertext."""
+    em = str(email or "").strip().lower()
+    uid = str(node_uid or "").strip()
+    if not em or not uid or not shared_secret or not isinstance(state, dict):
+        return ""
+    fp_bytes = email_fingerprint(em).encode("ascii")
+    uid_bytes = uid.encode("utf-8")
+    epoch_bytes = str(int(state_epoch)).encode("ascii")
+    enc_key, mac_key = _account_sync_keys_v2(shared_secret, em)
+    nonce = secrets.token_bytes(16)
+    plaintext = json.dumps(state, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    stream = _xor_keystream(enc_key, nonce, len(plaintext))
+    ciphertext = bytes(a ^ b for a, b in zip(plaintext, stream))
+    mac_input = b"v2:" + fp_bytes + b":" + uid_bytes + b":" + epoch_bytes + b":" + nonce + ciphertext
+    tag = hmac.new(mac_key, mac_input, hashlib.sha256).digest()
+    return "v2:" + base64.b64encode(nonce + tag + ciphertext).decode("ascii")
+
+
+def decrypt_account_sync_record_v2(
+    email: str,
+    blob: str,
+    shared_secret: bytes,
+    node_uid: str,
+    state_epoch: int,
+) -> Optional[Dict[str, Any]]:
+    """Verify v2 HMAC (covering node_uid, state_epoch, nonce, ciphertext) and decrypt account state."""
+    em = str(email or "").strip().lower()
+    uid = str(node_uid or "").strip()
+    if not em or not uid or not shared_secret or not blob:
+        return None
+    raw_blob = str(blob).strip()
+    if not raw_blob.startswith("v2:"):
+        return None
+    try:
+        raw = base64.b64decode(raw_blob[3:].encode("ascii"), validate=True)
+    except Exception:
+        return None
+    if len(raw) < 48:
+        return None
+    nonce = raw[:16]
+    tag = raw[16:48]
+    ciphertext = raw[48:]
+    fp_bytes = email_fingerprint(em).encode("ascii")
+    uid_bytes = uid.encode("utf-8")
+    epoch_bytes = str(int(state_epoch)).encode("ascii")
+    enc_key, mac_key = _account_sync_keys_v2(shared_secret, em)
+    mac_input = b"v2:" + fp_bytes + b":" + uid_bytes + b":" + epoch_bytes + b":" + nonce + ciphertext
+    expected_tag = hmac.new(mac_key, mac_input, hashlib.sha256).digest()
+    if not hmac.compare_digest(tag, expected_tag):
+        return None
+    stream = _xor_keystream(enc_key, nonce, len(ciphertext))
+    plaintext = bytes(a ^ b for a, b in zip(ciphertext, stream))
+    try:
+        obj = json.loads(plaintext.decode("utf-8"))
+    except Exception:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
 _SYNCABLE_CREDENTIAL_FIELDS = (
     "refresh_token",
     "access_token",
     "expires_at",
     "expiry_timestamp",
     "aicode_scope_missing",
+    "oauth_channel",
 )
 _SYNCABLE_QUOTA_FIELDS = (
     "gemini",
@@ -459,6 +614,7 @@ class FleetSyncGuard:
     ):
         cfg_slot, cfg_peers, cfg_port = load_static_peers_config(config_path=config_path, base_dir=base_dir)
         ephemeral = (port == 0)
+        self._base_dir: Optional[str] = base_dir
         self.node_uid: str = str(node_uid or _load_or_create_node_uid(base_dir=base_dir, ephemeral=ephemeral))
         self.preferred_slot: str = normalize_slot(preferred_slot if preferred_slot is not None else cfg_slot)
         self.static_peers: Dict[str, str] = dict(static_peers if static_peers is not None else cfg_peers)
@@ -473,6 +629,8 @@ class FleetSyncGuard:
         self._peers_cache: Dict[str, Dict[str, Any]] = {}
         self._discovered_addrs: Dict[str, Tuple[str, int]] = {}
         self._pool_emails: Set[str] = set()
+        self._state_epoch: int = 0
+        self._peer_state_epochs: Dict[str, Tuple[int, float]] = {}
 
         self._http_server: Optional[ThreadingHTTPServer] = None
         self._udp_sock: Optional[socket.socket] = None
@@ -756,7 +914,7 @@ class FleetSyncGuard:
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                with direct_urlopen(req, timeout=timeout_sec) as resp:
                     if resp.status == 200:
                         raw = resp.read().decode("utf-8", errors="ignore")
                         if raw.strip().startswith("{"):
@@ -784,7 +942,7 @@ class FleetSyncGuard:
                 return
             try:
                 req = urllib.request.Request(self._peer_url(ip, port, "/peer-lease"), method="GET")
-                with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                with direct_urlopen(req, timeout=timeout_sec) as resp:
                     if resp.status == 200:
                         raw = resp.read().decode("utf-8", errors="ignore")
                         if raw.strip().startswith("{"):
@@ -1024,9 +1182,19 @@ class FleetSyncGuard:
                 "updated_at": int(time.time() if now_ts is None else now_ts),
             }
             tmp_path = f"{target_path}.tmp.{os.getpid()}.{threading.get_ident()}"
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(out, f, ensure_ascii=False, indent=2)
-            os.replace(tmp_path, target_path)
+            try:
+                with open(tmp_path, "w", encoding="utf-8") as f:
+                    json.dump(out, f, ensure_ascii=False, indent=2)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp_path, target_path)
+            except Exception:
+                try:
+                    if os.path.exists(tmp_path):
+                        os.remove(tmp_path)
+                except OSError:
+                    pass
+                raise
             if state_path is None:
                 self._last_persisted_sig = sig
             return True
@@ -1101,12 +1269,24 @@ class FleetSyncGuard:
 
     def build_account_sync_bundle(self) -> Dict[str, Any]:
         """Build encrypted, per-account HMAC-authenticated LAN/VLAN state bundle (zero plaintext emails)."""
+        shared_secret = load_fleet_shared_secret(base_dir=self._base_dir)
         with self._lock:
             exp_fn = self._export_account_states_fn
             state_enabled = self._state_sync_enabled and self._enabled
             uid = self.node_uid
+            self._state_epoch += 1
+            epoch = self._state_epoch
+        bundle_v = 2 if shared_secret is not None else 1
+        now_ts = int(time.time())
         if not state_enabled or exp_fn is None:
-            return {"v": 1, "node_uid": uid, "digest": "", "items": [], "ts": int(time.time())}
+            return {
+                "v": bundle_v,
+                "node_uid": uid,
+                "state_epoch": epoch,
+                "digest": "",
+                "items": [],
+                "ts": now_ts,
+            }
         try:
             raw_states = exp_fn() or {}
         except Exception:
@@ -1119,24 +1299,31 @@ class FleetSyncGuard:
                 continue
             fp = email_fingerprint(em_l)
             sync_st = extract_syncable_account_state(raw_acc)
-            blob = encrypt_account_sync_record(em_l, sync_st)
+            if shared_secret is not None:
+                blob = encrypt_account_sync_record_v2(em_l, sync_st, shared_secret, uid, epoch)
+                wire_st = sync_st
+            else:
+                wire_st = strip_credential_fields_for_v1(sync_st)
+                raw_blob = encrypt_account_sync_record(em_l, wire_st)
+                blob = f"v1:{raw_blob}" if raw_blob else ""
             if blob:
                 items.append({"fp": fp, "blob": blob})
                 digest_rows.append(
-                    f"{fp}:{int(sync_st.get('validation_updated_ts') or 0)}:"
-                    f"{int(sync_st.get('credentials_updated_ts') or 0)}:"
-                    f"{int(sync_st.get('last_refreshed_ts') or 0)}:"
-                    f"{1 if sync_st.get('validation_blocked') else 0}:"
-                    f"{int(sync_st.get('last_warmup_ts') or 0)}"
+                    f"{fp}:{int(wire_st.get('validation_updated_ts') or 0)}:"
+                    f"{int(wire_st.get('credentials_updated_ts') or 0)}:"
+                    f"{int(wire_st.get('last_refreshed_ts') or 0)}:"
+                    f"{1 if wire_st.get('validation_blocked') else 0}:"
+                    f"{int(wire_st.get('last_warmup_ts') or 0)}"
                 )
         digest_rows.sort()
         digest = hashlib.sha256("|".join(digest_rows).encode("utf-8")).hexdigest()[:16] if digest_rows else ""
         return {
-            "v": 1,
+            "v": bundle_v,
             "node_uid": uid,
+            "state_epoch": epoch,
             "digest": digest,
             "items": items,
-            "ts": int(time.time()),
+            "ts": now_ts,
         }
 
     def ingest_account_sync_bundle(
@@ -1161,8 +1348,32 @@ class FleetSyncGuard:
         if not isinstance(raw_items, list) or not raw_items or apply_fn is None:
             return 0
 
+        shared_secret = load_fleet_shared_secret(base_dir=self._base_dir)
+        try:
+            bundle_epoch = int(bundle.get("state_epoch") or 0)
+        except Exception:
+            bundle_epoch = 0
+        try:
+            bundle_ts = float(bundle.get("ts") or 0.0)
+        except Exception:
+            bundle_ts = 0.0
+        now_ts = time.time()
+
+        v2_allowed = False
+        if shared_secret is not None and puid and bundle_epoch > 0:
+            with self._lock:
+                prev_epoch, prev_ts = self._peer_state_epochs.get(puid, (0, 0.0))
+            clock_ok = (
+                bundle_ts > 0.0
+                and (now_ts - bundle_ts) <= FLEET_CLOCK_ROLLBACK_MAX_SEC
+                and (prev_ts <= 0.0 or (prev_ts - bundle_ts) <= FLEET_CLOCK_ROLLBACK_MAX_SEC)
+            )
+            if bundle_epoch > prev_epoch and clock_ok:
+                v2_allowed = True
+
         fp_map = self._get_fp_to_email_map()
         decrypted: Dict[str, Dict[str, Any]] = {}
+        v2_verified = False
         for entry in raw_items:
             if not isinstance(entry, dict):
                 continue
@@ -1171,9 +1382,24 @@ class FleetSyncGuard:
             em_l = fp_map.get(fp, "")
             if not em_l or not blob:
                 continue
-            st = decrypt_account_sync_record(em_l, blob)
-            if isinstance(st, dict):
-                decrypted[em_l] = st
+            if blob.startswith("v2:"):
+                if not v2_allowed or shared_secret is None:
+                    continue
+                st = decrypt_account_sync_record_v2(em_l, blob, shared_secret, puid, bundle_epoch)
+                if isinstance(st, dict):
+                    decrypted[em_l] = st
+                    v2_verified = True
+            else:
+                st = decrypt_account_sync_record(em_l, blob)
+                if isinstance(st, dict):
+                    decrypted[em_l] = sanitize_v1_inbound_state(st)
+
+        if v2_verified and puid:
+            with self._lock:
+                prev_epoch, _ = self._peer_state_epochs.get(puid, (0, 0.0))
+                if bundle_epoch > prev_epoch:
+                    self._peer_state_epochs[puid] = (bundle_epoch, bundle_ts)
+
         if not decrypted:
             return 0
         try:
@@ -1226,7 +1452,7 @@ class FleetSyncGuard:
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                with direct_urlopen(req, timeout=timeout_sec) as resp:
                     if resp.status == 200:
                         raw = resp.read().decode("utf-8", errors="ignore")
                         if raw.strip().startswith("{"):

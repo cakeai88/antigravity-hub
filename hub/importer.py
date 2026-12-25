@@ -29,6 +29,16 @@ import urllib.parse
 import ssl
 from typing import Dict, Any, List, Optional, Tuple, Union
 
+from core.credential_contract import (
+    OAUTH_CHANNEL_LEGACY_10710,
+    OAUTH_CHANNEL_UNIFIED_884,
+    OAUTH_CHANNEL_UNKNOWN,
+    get_unified_oauth_client_config,
+    is_unified_channel,
+    read_active_system_credential,
+)
+from core.switch_hardening import HubAccountsFileLock
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] [HubImport] %(message)s"
@@ -459,6 +469,8 @@ def normalize_account_record(raw: Dict[str, Any], default_email: str = "") -> Op
         rec["claude_disabled"] = bool(raw["claude_disabled"])
     if "hdy_only" in raw:
         rec["hdy_only"] = bool(raw["hdy_only"])
+    if raw.get("oauth_channel") in (OAUTH_CHANNEL_LEGACY_10710, OAUTH_CHANNEL_UNIFIED_884):
+        rec["oauth_channel"] = str(raw["oauth_channel"])
     return rec
 
 
@@ -913,9 +925,11 @@ def import_accounts_payload_detailed(
     payload: Union[str, bytes, dict, list, None] = None,
     accounts_file: str = HUB_ACCOUNTS_FILE,
     files: Optional[List[Dict[str, Any]]] = None,
+    clear_blocked: bool = False,
 ) -> Dict[str, Any]:
     """
     批量导入或合并账号，返回结构化详情字典。
+    默认保留已有账号的 validation_blocked 显式阻断标记，仅在 clear_blocked=True 时清除。
     """
     res = parse_accounts_data_detailed(payload, files=files)
     parsed = res["accounts"]
@@ -933,65 +947,95 @@ def import_accounts_payload_detailed(
             "message": err_msg,
         }
 
-    # 读取现有数据
-    hub_data = {"active_email": "", "accounts": {}, "last_updated": int(time.time())}
-    if os.path.exists(accounts_file):
-        try:
-            with open(accounts_file, "r", encoding="utf-8") as f:
-                hub_data = json.load(f)
-        except Exception:
-            pass
-
-    existing_accounts = hub_data.get("accounts", {})
+    has_unified_client = get_unified_oauth_client_config() is not None
     added_count = 0
     updated_count = 0
 
-    for email, new_rec in parsed.items():
-        if email in existing_accounts:
-            # 智能更新已有账号凭据与元数据，保留原有的调度与预热进度
-            cur = existing_accounts[email]
-            now_imp_ts = int(time.time())
-            if new_rec.get("refresh_token"):
-                if cur.get("refresh_token") != new_rec["refresh_token"]:
-                    cur["credentials_updated_ts"] = now_imp_ts
-                cur["refresh_token"] = new_rec["refresh_token"]
-                cur["validation_blocked"] = bool(new_rec.get("validation_blocked", False))
-                if not cur["validation_blocked"]:
-                    cur["validation_url"] = None
-                    cur["validation_blocked_reason"] = None
-                    cur["validation_cooldown_until"] = 0
-                cur["validation_updated_ts"] = now_imp_ts
-            if new_rec.get("access_token"):
-                cur["access_token"] = new_rec["access_token"]
-                cur["expires_at"] = new_rec.get("expires_at") or cur.get("expires_at")
-                cur["expiry_timestamp"] = new_rec.get("expiry_timestamp") or cur.get("expiry_timestamp")
-                cur.setdefault("credentials_updated_ts", now_imp_ts)
-            if new_rec.get("tier"):
-                cur["tier"] = new_rec["tier"]
-                cur["pro"] = bool(new_rec.get("pro"))
-                cur["has_5h"] = bool(new_rec.get("has_5h", True))
-            if new_rec.get("is_ultra"):
-                cur["is_ultra"] = True
-            for meta_key in ("paid_tier_id", "paid_tier_name", "tier_display", "proxy_url"):
-                if new_rec.get(meta_key):
-                    cur[meta_key] = new_rec[meta_key]
-            # 若已有配额为初始占位值 (1.0 且无 reset)，而新导入有真实配额，则更新
-            if new_rec.get("gemini", {}).get("reset_time_5h") and not cur.get("gemini", {}).get("reset_time_5h"):
-                cur["gemini"] = new_rec["gemini"]
-            if new_rec.get("claude", {}).get("reset_time_5h") and not cur.get("claude", {}).get("reset_time_5h"):
-                cur["claude"] = new_rec["claude"]
-            updated_count += 1
-        else:
-            # 全新账号
-            existing_accounts[email] = new_rec
-            added_count += 1
+    with HubAccountsFileLock(timeout=15.0):
+        # 读取现有数据
+        hub_data = {"active_email": "", "accounts": {}, "last_updated": int(time.time())}
+        if os.path.exists(accounts_file):
+            try:
+                with open(accounts_file, "r", encoding="utf-8") as f:
+                    hub_data = json.load(f)
+            except Exception:
+                pass
 
-    hub_data["accounts"] = existing_accounts
-    if not hub_data.get("active_email") and existing_accounts:
-        hub_data["active_email"] = next(iter(existing_accounts.keys()))
-    hub_data["last_updated"] = int(time.time())
+        existing_accounts = hub_data.get("accounts", {})
 
-    ok = _atomic_write_json(accounts_file, hub_data)
+        for email, new_rec in parsed.items():
+            if email in existing_accounts:
+                # 智能更新已有账号凭据与元数据，保留原有的调度与预热进度
+                cur = existing_accounts[email]
+                now_imp_ts = int(time.time())
+                cur_channel = str(cur.get("oauth_channel") or "")
+                new_channel = str(new_rec.get("oauth_channel") or "")
+                is_cur_legacy = cur_channel == OAUTH_CHANNEL_LEGACY_10710 or (
+                    not cur_channel and bool(cur.get("refresh_token"))
+                )
+                block_channel_overwrite = (
+                    is_cur_legacy
+                    and is_unified_channel(new_channel)
+                    and not has_unified_client
+                )
+                if block_channel_overwrite:
+                    logger.warning(
+                        f"保护 legacy_10710 凭据不被无密钥 unified_884 覆盖: {email}"
+                    )
+                else:
+                    if new_channel in (OAUTH_CHANNEL_LEGACY_10710, OAUTH_CHANNEL_UNIFIED_884):
+                        cur["oauth_channel"] = new_channel
+                    if new_rec.get("refresh_token"):
+                        if cur.get("refresh_token") != new_rec["refresh_token"]:
+                            cur["credentials_updated_ts"] = now_imp_ts
+                        cur["refresh_token"] = new_rec["refresh_token"]
+                    if new_rec.get("access_token"):
+                        cur["access_token"] = new_rec["access_token"]
+                        cur["expires_at"] = new_rec.get("expires_at") or cur.get("expires_at")
+                        cur["expiry_timestamp"] = new_rec.get("expiry_timestamp") or cur.get("expiry_timestamp")
+                        cur.setdefault("credentials_updated_ts", now_imp_ts)
+
+                # 保留原账本已存在的 validation_blocked=True，除非显式传入 clear_blocked=True
+                if cur.get("validation_blocked") is True:
+                    if clear_blocked:
+                        cur["validation_blocked"] = False
+                        cur["validation_url"] = None
+                        cur["validation_blocked_reason"] = None
+                        cur["validation_cooldown_until"] = 0
+                        cur["validation_updated_ts"] = now_imp_ts
+                elif new_rec.get("validation_blocked"):
+                    cur["validation_blocked"] = True
+                    cur["validation_url"] = new_rec.get("validation_url")
+                    cur["validation_blocked_reason"] = new_rec.get("validation_blocked_reason")
+                    cur["validation_updated_ts"] = now_imp_ts
+
+                if new_rec.get("tier"):
+                    cur["tier"] = new_rec["tier"]
+                    cur["pro"] = bool(new_rec.get("pro"))
+                    cur["has_5h"] = bool(new_rec.get("has_5h", True))
+                if new_rec.get("is_ultra"):
+                    cur["is_ultra"] = True
+                for meta_key in ("paid_tier_id", "paid_tier_name", "tier_display", "proxy_url"):
+                    if new_rec.get(meta_key):
+                        cur[meta_key] = new_rec[meta_key]
+                # 若已有配额为初始占位值 (1.0 且无 reset)，而新导入有真实配额，则更新
+                if new_rec.get("gemini", {}).get("reset_time_5h") and not cur.get("gemini", {}).get("reset_time_5h"):
+                    cur["gemini"] = new_rec["gemini"]
+                if new_rec.get("claude", {}).get("reset_time_5h") and not cur.get("claude", {}).get("reset_time_5h"):
+                    cur["claude"] = new_rec["claude"]
+                updated_count += 1
+            else:
+                # 全新账号
+                existing_accounts[email] = new_rec
+                added_count += 1
+
+        hub_data["accounts"] = existing_accounts
+        if not hub_data.get("active_email") and existing_accounts:
+            hub_data["active_email"] = next(iter(existing_accounts.keys()))
+        hub_data["last_updated"] = int(time.time())
+
+        ok = _atomic_write_json(accounts_file, hub_data)
+
     if ok:
         skip_suffix = f"，跳过无效: {res['skipped_count']}" if res["skipped_count"] > 0 else ""
         msg = f"成功导入 {added_count + updated_count} 个账号（新增: {added_count}，更新: {updated_count}{skip_suffix}）"
@@ -1024,12 +1068,18 @@ def import_accounts_payload(
     payload: Union[str, dict, list],
     accounts_file: str = HUB_ACCOUNTS_FILE,
     files: Optional[List[Dict[str, Any]]] = None,
+    clear_blocked: bool = False,
 ) -> Tuple[bool, int, int, str]:
     """
     批量导入或合并账号（向后兼容 4 元组返回值）：
     返回: (成功状态, 新增数量, 更新数量, 消息文本)
     """
-    detail = import_accounts_payload_detailed(payload, accounts_file=accounts_file, files=files)
+    detail = import_accounts_payload_detailed(
+        payload,
+        accounts_file=accounts_file,
+        files=files,
+        clear_blocked=clear_blocked,
+    )
     return bool(detail["ok"]), int(detail["added"]), int(detail["updated"]), str(detail["message"])
 
 
@@ -1232,59 +1282,44 @@ def probe_ide_import_sources(accounts_file: str = HUB_ACCOUNTS_FILE) -> Dict[str
 def ingest_system_keychain_or_creds(accounts_file: str = HUB_ACCOUNTS_FILE) -> Tuple[bool, str, str]:
     """
     【从当前 IDE/系统钥匙串一键吸纳】
-    检测当前 macOS Keychain 或 Google 凭据中的活跃账号并热纳管。
+    通过 credential_contract 统一读取活跃槽位凭据与通道标识，无 884 密钥时严禁覆盖 legacy_10710。
     返回: (成功状态, email, 消息文本)
     """
     at = ""
     rt = ""
     detected_email = ""
+    detected_channel = OAUTH_CHANNEL_UNKNOWN
 
-    # 1. 尝试从 macOS Keychain 或 Linux Secret Service 抓取
+    # 1. 通过统一凭据契约按 active() 语义读取系统钥匙串
     try:
-        if sys.platform == "darwin":
-            cmd = ["security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-            if res.returncode == 0 and res.stdout.strip():
-                raw = res.stdout.strip()
-                if raw.startswith("go-keyring-base64:"):
-                    raw = raw.replace("go-keyring-base64:", "")
-                dec = base64.b64decode(raw).decode("utf-8")
-                kd = json.loads(dec)
-                at = kd.get("token", {}).get("access_token") or kd.get("access_token") or ""
-                rt = kd.get("token", {}).get("refresh_token") or kd.get("refresh_token") or ""
-        elif sys.platform.startswith("linux"):
-            cmd = ["secret-tool", "lookup", "service", "gemini", "username", "antigravity"]
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
-            if res.returncode == 0 and res.stdout.strip():
-                raw = res.stdout.strip()
-                if raw.startswith("go-keyring-base64:"):
-                    raw = base64.b64decode(raw[len("go-keyring-base64:"): ]).decode("utf-8")
-                kd = json.loads(raw)
-                at = kd.get("token", {}).get("access_token") or kd.get("access_token") or ""
-                rt = kd.get("token", {}).get("refresh_token") or kd.get("refresh_token") or ""
-                if kd.get("id_token_email"):
-                    detected_email = kd.get("id_token_email", "").strip().lower()
+        kd, detected_channel, kc_status = read_active_system_credential(timeout=10.0)
+        if kc_status == "OK" and isinstance(kd, dict):
+            tok = kd.get("token") if isinstance(kd.get("token"), dict) else {}
+            at = str(tok.get("access_token") or kd.get("access_token") or "").strip()
+            rt = str(tok.get("refresh_token") or kd.get("refresh_token") or "").strip()
+            if kd.get("id_token_email"):
+                detected_email = str(kd.get("id_token_email") or "").strip().lower()
     except Exception:
         pass
 
     # 2. 探测 Token 所属邮箱
-    if at:
+    if at and not detected_email:
         try:
             t_url = f"https://oauth2.googleapis.com/tokeninfo?access_token={at}"
             req = urllib.request.Request(t_url, headers={"User-Agent": "AntigravityHub/2.28"})
             ctx = ssl.create_default_context()
             with urllib.request.urlopen(req, timeout=3, context=ctx) as r:
                 t_info = json.loads(r.read().decode("utf-8"))
-                detected_email = t_info.get("email", "").strip().lower()
+                detected_email = str(t_info.get("email") or "").strip().lower()
         except Exception:
             pass
 
-    # 3. 兜底从 ~/.gemini/google_accounts.json 获取
+    # 3. 兜底从 google_accounts.json 获取
     if not detected_email and os.path.exists(GOOGLE_ACCOUNTS_PATH):
         try:
             with open(GOOGLE_ACCOUNTS_PATH, "r", encoding="utf-8") as f:
                 g_acc = json.load(f)
-                detected_email = g_acc.get("active", "").strip().lower()
+                detected_email = str(g_acc.get("active") or "").strip().lower()
         except Exception:
             pass
 
@@ -1294,13 +1329,15 @@ def ingest_system_keychain_or_creds(accounts_file: str = HUB_ACCOUNTS_FILE) -> T
     if not rt and not at:
         return False, detected_email, f"探测到账号 {detected_email}，但未能获取到有效凭据 Token"
 
-    # 组装账号记录并导入
-    record = {
+    # 组装账号记录并导入（附带 oauth_channel，无 884 密钥时由合并层阻止覆盖 legacy_10710）
+    record: Dict[str, Any] = {
         "email": detected_email,
         "tier": "PRO",
         "refresh_token": rt,
-        "access_token": at
+        "access_token": at,
     }
+    if detected_channel in (OAUTH_CHANNEL_LEGACY_10710, OAUTH_CHANNEL_UNIFIED_884):
+        record["oauth_channel"] = detected_channel
     ok, added, updated, msg = import_accounts_payload([record], accounts_file=accounts_file)
     if ok:
         action_desc = "新账号纳管入库" if added > 0 else "凭据同步更新"
@@ -1310,7 +1347,7 @@ def ingest_system_keychain_or_creds(accounts_file: str = HUB_ACCOUNTS_FILE) -> T
 
 def legacy_import_antigravity_tools(accounts_file: str = HUB_ACCOUNTS_FILE) -> bool:
     """
-    旧版 ~/.antigravity_tools 单向只读迁移适配器（仅在无数据时作为初始化检测）。
+    旧版 .antigravity_tools 单向只读迁移适配器（仅在无数据时作为初始化检测）。
     """
     if not os.path.exists(LEGACY_INDEX):
         return False
@@ -1347,11 +1384,12 @@ def legacy_import_antigravity_tools(accounts_file: str = HUB_ACCOUNTS_FILE) -> b
         ok, added, updated, _ = import_accounts_payload(records, accounts_file=accounts_file)
         if ok and ext_idx.get("active_email"):
             try:
-                with open(accounts_file, "r", encoding="utf-8") as f:
-                    cur = json.load(f)
-                if ext_idx["active_email"] in cur.get("accounts", {}):
-                    cur["active_email"] = ext_idx["active_email"]
-                    _atomic_write_json(accounts_file, cur)
+                with HubAccountsFileLock(timeout=15.0):
+                    with open(accounts_file, "r", encoding="utf-8") as f:
+                        cur = json.load(f)
+                    if ext_idx["active_email"] in cur.get("accounts", {}):
+                        cur["active_email"] = ext_idx["active_email"]
+                        _atomic_write_json(accounts_file, cur)
             except Exception:
                 pass
         return ok

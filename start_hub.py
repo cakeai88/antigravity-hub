@@ -110,11 +110,15 @@ def main():
 
     # 1. 启动后台配额看门狗 (可选)
     if not args.no_rotator:
-        def rotator_worker():
-            rotator = AntigravityQuotaRotator(check_interval=10, data_dir=os.environ["ANTIGRAVITY_HUB_DIR"])
-            rotator.run_daemon()
+        rotator = AntigravityQuotaRotator(check_interval=10, data_dir=os.environ["ANTIGRAVITY_HUB_DIR"])
+        try:
+            import hub.server as _hub_server_mod
+            if hasattr(_hub_server_mod, "set_shared_rotator"):
+                _hub_server_mod.set_shared_rotator(rotator)
+        except Exception as _sr_err:
+            logger.debug(f"注入共享轮换器跳过: {_sr_err}")
 
-        t_rot = threading.Thread(target=rotator_worker, daemon=True)
+        t_rot = threading.Thread(target=rotator.run_daemon, daemon=True)
         t_rot.start()
         logger.info("🛡️ 后台 5 小时配额看门狗守护线程已成功就绪")
 

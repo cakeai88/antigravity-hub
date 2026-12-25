@@ -33,9 +33,33 @@ import hashlib
 import secrets
 from html import escape as html_escape
 from http.server import ThreadingHTTPServer as _StdlibThreadingHTTPServer, BaseHTTPRequestHandler
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional, Set, Tuple
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+
+from core import credential_contract
+from core.credential_contract import (
+    OAUTH_CHANNEL_LEGACY_10710,
+    OAUTH_CHANNEL_UNIFIED_884,
+    OAUTH_CHANNEL_UNKNOWN,
+    ROTATION_MODES as CONTRACT_ROTATION_MODES,
+)
+from core.switch_hardening import KeychainFileLock, SwitchStateStore
+
+_LAST_QUOTA_FETCH_STATUS = threading.local()
+_SHARED_ROTATOR_LOCK = threading.Lock()
+_SHARED_ROTATOR: Any = None
+
+
+def set_shared_rotator(rotator: Any) -> None:
+    global _SHARED_ROTATOR
+    with _SHARED_ROTATOR_LOCK:
+        _SHARED_ROTATOR = rotator
+
+
+def get_shared_rotator() -> Any:
+    with _SHARED_ROTATOR_LOCK:
+        return _SHARED_ROTATOR
 
 
 def _load_repo_version(default: str = "5.9.3") -> str:
@@ -375,22 +399,22 @@ def atomic_write_json(file_path: str, data: Any, indent: int = 2, fsync: bool = 
                     os.fsync(f.fileno())
             try:
                 os.replace(tmp_path, file_path)
-            except OSError:
+            except OSError as ex:
+                logger.error(f"原子替换 {file_path} 失败: {ex}")
                 try:
-                    import shutil
-                    shutil.move(tmp_path, file_path)
-                except Exception as ex:
-                    logger.warning(f"原子替换失败回退写入: {ex}")
-                    with open(file_path, "w", encoding="utf-8") as f:
-                        f.write(serialized)
-                    try:
-                        if os.path.exists(tmp_path):
-                            os.remove(tmp_path)
-                    except Exception:
-                        pass
+                    if os.path.exists(tmp_path):
+                        os.remove(tmp_path)
+                except Exception:
+                    pass
+                return False
             return True
         except Exception as e:
             logger.error(f"原子写入 {file_path} 失败: {e}")
+            try:
+                if "tmp_path" in locals() and tmp_path and os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except Exception:
+                pass
             return False
 
 
@@ -530,7 +554,7 @@ def _normalize_legacy_account_tier_fields(acc: Dict[str, Any]) -> None:
 def get_manual_override_lock() -> Optional[Dict[str, Any]]:
     """
     【人工干预保护锁】检查是否存在有效的用户手动切换锁。
-    若存在且未过期，返回锁数据字典；否则返回 None。
+    若存在且未过期，返回锁数据字典；若已过期则原子清理陈旧锁文件并返回 None。
     """
     if not os.path.exists(MANUAL_OVERRIDE_LOCK_PATH):
         return None
@@ -540,6 +564,12 @@ def get_manual_override_lock() -> Optional[Dict[str, Any]]:
         now_ts = time.time()
         if data.get("locked_until", 0) > now_ts:
             return data
+        try:
+            os.remove(MANUAL_OVERRIDE_LOCK_PATH)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
         return None
     except Exception:
         return None
@@ -557,7 +587,7 @@ def set_manual_override_lock(account_email: str, duration_sec: int = 7200, reaso
         "duration_sec": duration_sec,
         "reason": reason
     }
-    atomic_write_json(MANUAL_OVERRIDE_LOCK_PATH, payload, fsync=False)
+    atomic_write_json(MANUAL_OVERRIDE_LOCK_PATH, payload, fsync=True)
     return payload
 
 
@@ -576,20 +606,12 @@ def clear_manual_override_lock() -> bool:
 
 def get_auto_rotation_config() -> Dict[str, Any]:
     """
-    【全局自动轮换配置】读取自动轮换七态模式配置。
-    七态模式:
-      - 'gemini':     默认，全局 Gemini 轮转 (全池参与)
-      - 'ultra_only': 仅限 Ultra 轮转 (仅限 Google AI Ultra 账号参与，按 Gemini 桶触发)
-      - 'paid_pro':   付费 PRO 轮转 (仅限黄金满血 PRO 账号参与，按 Gemini 桶触发)
-      - 'opus_55':    Opus 5.5 轮转 (仅限具备 Opus 5.5 的 PRO 账号，专盯 Claude 桶并按周重置时间优先)
-      - 'all_pro':    所有 PRO 轮转 (涵盖全部黄金满血 PRO 与普通免费 PRO，排除纯 FREE)
-      - 'free_only':  仅限免费账号轮转 (仅限非黄金普通免费 PRO 与 FREE 账号参与)
-      - 'off':        彻底关闭轮转功能 (看门狗完全冻结)
-    历史遗留的 'claude' / 'claude_first' 自动平滑降级至默认 'gemini'。
+    【全局自动轮换配置】读取自动轮换六态模式配置。
+    六态模式: gemini / ultra_only / pro_only / opus_55 / free_only / off。
     """
     from core.rotator import normalize_rotation_mode
 
-    cfg = {"mode": "off", "enabled": False, "policy": "off", "updated_at": 0}
+    cfg = {"mode": "off", "enabled": False, "policy": "off", "updated_at": 0, "updated_by": "default"}
     if os.path.exists(AUTO_ROTATION_CONFIG_PATH):
         try:
             with open(AUTO_ROTATION_CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -607,6 +629,8 @@ def get_auto_rotation_config() -> Dict[str, Any]:
     cfg["mode"] = m
     cfg["enabled"] = (m != "off")
     cfg["policy"] = p
+    cfg.setdefault("updated_by", "unknown")
+    cfg.setdefault("updated_at", 0)
     return cfg
 
 
@@ -662,22 +686,32 @@ def _normalize_page_size(raw_val: Any) -> int:
     return n if n in (10, 15, 20) else 20
 
 
-def set_auto_rotation_config(mode: str = "gemini", enabled: Optional[bool] = None, policy: Optional[str] = None) -> Dict[str, Any]:
+def set_auto_rotation_config(
+    mode: str = "off",
+    enabled: Optional[bool] = None,
+    policy: Optional[str] = None,
+    source: str = "unknown",
+    reason: str = "",
+) -> Dict[str, Any]:
     """
-    【全局自动轮换配置】持久化原子保存自动轮换七态模式 ('gemini' | 'ultra_only' | 'paid_pro' | 'opus_55' | 'all_pro' | 'free_only' | 'off')。
+    【全局自动轮换配置】持久化原子保存自动轮换六态模式 (gemini / ultra_only / pro_only / opus_55 / free_only / off)。
     """
     from core.rotator import normalize_rotation_mode
 
     norm_mode, norm_policy = normalize_rotation_mode(mode=mode, enabled=enabled, policy=policy)
+    clean_source = str(source or "unknown").strip() or "unknown"
+    clean_reason = str(reason or "").strip()
     cfg = {
         "mode": norm_mode,
         "enabled": (norm_mode != "off"),
         "policy": norm_policy,
         "updated_at": int(time.time()),
-        "updated_by": "hub_ui"
+        "updated_by": clean_source,
     }
+    if clean_reason:
+        cfg["reason"] = clean_reason
     with _HUB_SETTINGS_LOCK:
-        atomic_write_json(AUTO_ROTATION_CONFIG_PATH, cfg)
+        atomic_write_json(AUTO_ROTATION_CONFIG_PATH, cfg, fsync=True)
         # 清理 hub_settings.json 中历史残留的 mode / rotation_mode 副本，确保 auto_rotation_config.json 为唯一真源
         if os.path.isfile(HUB_SETTINGS_PATH):
             try:
@@ -686,10 +720,13 @@ def set_auto_rotation_config(mode: str = "gemini", enabled: Optional[bool] = Non
                 if isinstance(saved_s, dict) and ("mode" in saved_s or "rotation_mode" in saved_s):
                     saved_s.pop("mode", None)
                     saved_s.pop("rotation_mode", None)
-                    atomic_write_json(HUB_SETTINGS_PATH, saved_s)
+                    atomic_write_json(HUB_SETTINGS_PATH, saved_s, fsync=True)
             except Exception:
                 pass
-    logger.info(f"💾 [轮换配置持久化] 七态模式已保存: mode={norm_mode} (enabled={cfg['enabled']}, policy={cfg['policy']}) -> {AUTO_ROTATION_CONFIG_PATH}")
+    logger.info(
+        f"💾 [轮换配置持久化] 六态模式已保存: mode={norm_mode} (enabled={cfg['enabled']}, policy={cfg['policy']}, "
+        f"source={clean_source}, reason={clean_reason or 'none'}) -> {AUTO_ROTATION_CONFIG_PATH}"
+    )
     return cfg
 
 
@@ -864,33 +901,7 @@ def sync_fleet_runtime_from_settings(cfg: Optional[Dict[str, Any]] = None) -> No
         logger.debug(f"同步多机防撞号运行态跳过: {e}")
 
 
-
-class KeychainFileLock:
-    LOCK_PATH = "/tmp/antigravity_keychain_hub.lock"
-
-    def __init__(self, timeout: float = 5.0):
-        self.timeout = timeout
-        self._fd = None
-
-    def __enter__(self):
-        start = time.time()
-        self._fd = os.open(self.LOCK_PATH, os.O_CREAT | os.O_RDWR | os.O_TRUNC, 0o600)
-        while True:
-            try:
-                fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return self
-            except (BlockingIOError, OSError):
-                if time.time() - start >= self.timeout:
-                    raise TimeoutError(f"获取 Keychain 锁超时 ({self.timeout}s)")
-                time.sleep(0.05)
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        if self._fd is not None:
-            try:
-                fcntl.flock(self._fd, fcntl.LOCK_UN)
-                os.close(self._fd)
-            except Exception:
-                pass
+# KeychainFileLock 已统一由 core.switch_hardening 导入并 re-export（兼容 timeout 参数与 LOCK_PATH 属性）
 
 
 def _parse_iso_to_epoch(iso_str: str) -> int:
@@ -1076,7 +1087,43 @@ class HubEngine:
             "updated_at": 0.0,
             "error": "",
         }
+        self._net_state_lock = threading.Lock()
+        self._dns_errno8_streak: int = 0
+        self._offline_circuit_until: float = 0.0
+        self._token_invalid_grant_cooldown: Dict[str, float] = {}
         self._ensure_storage()
+
+    @staticmethod
+    def _is_dns_errno8(exc: BaseException) -> bool:
+        candidates = [exc]
+        reason = getattr(exc, "reason", None)
+        if isinstance(reason, BaseException):
+            candidates.append(reason)
+        for err in candidates:
+            if getattr(err, "errno", None) == 8:
+                return True
+            msg = str(err).lower()
+            if "nodename nor servname" in msg or "[errno 8]" in msg:
+                return True
+        return False
+
+    def _record_dns_errno8(self) -> None:
+        with self._net_state_lock:
+            self._dns_errno8_streak += 1
+            if self._dns_errno8_streak >= 2:
+                self._offline_circuit_until = time.time() + 60.0
+                logger.warning(
+                    f"连续 DNS Errno 8 解析失败 ({self._dns_errno8_streak} 次)，触发离线熔断退避 60s"
+                )
+
+    def _reset_dns_errno8(self) -> None:
+        with self._net_state_lock:
+            self._dns_errno8_streak = 0
+            self._offline_circuit_until = 0.0
+
+    def _is_offline_circuit_open(self) -> bool:
+        with self._net_state_lock:
+            return time.time() < self._offline_circuit_until
 
     def _get_token_lock(self, key: str) -> threading.Lock:
         k = str(key or "").strip().lower()
@@ -1731,6 +1778,9 @@ class HubEngine:
         GetUserStatus 接口实时读取当前活跃账号的 Gemini 4 Argon 周额度与 Claude 5.5 模型矩阵。
         100% 本地回环通信，0 外部网络请求，0 风控风险！
         """
+        if SwitchStateStore(base_dir=BASE_DATA_DIR).is_switching():
+            logger.debug("检测到切号事务 SWITCHING 进行中，跳过本轮本地 language_server 同步")
+            return False
         from core.ls_discovery import find_live_daemon_entries
         daemon_dir = os.path.expanduser("~/.gemini/antigravity/daemon")
 
@@ -1760,7 +1810,7 @@ class HubEngine:
                     },
                     method="POST"
                 )
-                with urllib.request.urlopen(req, timeout=2) as resp:
+                with credential_contract.direct_urlopen(req, timeout=2) as resp:
                     resp_j = json.loads(resp.read().decode("utf-8", errors="ignore"))
 
                 u_status = resp_j.get("userStatus", {})
@@ -1849,7 +1899,7 @@ class HubEngine:
                     def _num_changed(old_v: Any, new_v: float) -> bool:
                         return not isinstance(old_v, (int, float)) or abs(float(old_v) - new_v) > 1e-6
 
-                    with urllib.request.urlopen(q_req, timeout=3) as q_resp:
+                    with credential_contract.direct_urlopen(q_req, timeout=3) as q_resp:
                         q_res = json.loads(q_resp.read().decode("utf-8", errors="ignore"))
                         q_groups = q_res.get("response", {}).get("groups", [])
                         ls_seen_any_bucket = False
@@ -2027,8 +2077,10 @@ class HubEngine:
                         or "hydrogen" in m_id_low
                         or "argon" in m_id_low
                         or "carbon" in m_id_low
+                        or "helium" in m_id_low
                         or "argon" in m_lbl_low
                         or "hydrogen" in m_lbl_low
+                        or "helium" in m_lbl_low
                     )
                     if is_g4_model:
                         if "disabled" in m_id_low or rem is None:
@@ -2045,7 +2097,7 @@ class HubEngine:
                                     "reset_time_weekly": reset
                                 }
 
-                    if ("gemini" in m_id_low or "hydrogen" in m_id_low) and "tab_" not in m_id_low and "disabled" not in m_id_low and rem is not None:
+                    if (credential_contract.is_gemini_model_id(m_id) or "hydrogen" in m_id_low) and "tab_" not in m_id_low and "disabled" not in m_id_low and rem is not None:
                         g_pairs.append((float(rem), reset))
 
                 # 当 RetrieveUserQuotaSummary 省略 Gemini Models 分组时，优先用 Hydrogen (hyd) 实时分数更新 5H，避免无关子模型污染
@@ -2136,7 +2188,7 @@ class HubEngine:
                     acc["last_refreshed_ts"] = now_ls_end
                     acc["last_quota_source"] = "local_ls"
             except Exception as e:
-                logger.debug(f"本地 language_server 状态同步跳过 ({jf}): {e}")
+                logger.debug(f"本地 language_server 状态同步跳过 ({d_info.get('_filename') or d_info.get('pid')}): {e}")
 
         need_periodic_save = (time.time() - self._last_ls_save_ts >= 300.0)
         if (updated_any or need_periodic_save) and own_data:
@@ -2219,7 +2271,7 @@ class HubEngine:
                     headers={"Content-Type": "application/json", "x-codeium-csrf-token": str(csrf_token)},
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=1.5) as resp:
+                with credential_contract.direct_urlopen(req, timeout=1.5) as resp:
                     u_status = json.loads(resp.read().decode("utf-8", errors="ignore")).get("userStatus", {})
                 em = str(u_status.get("email") or "").strip().lower()
                 if em:
@@ -2237,8 +2289,21 @@ class HubEngine:
         at = str(acc.get("access_token") or tok.get("access_token") or "").strip()
         rt = str(acc.get("refresh_token") or tok.get("refresh_token") or "").strip()
         exp = float(acc.get("expiry_timestamp") or acc.get("expires_at") or tok.get("expiry_timestamp") or 0)
-        if at and rt:
-            self.sync_active_credentials_to_system(target_email, at, rt, exp)
+        if not (at and rt):
+            return
+        now_t = time.time()
+        if exp <= (now_t + 60.0):
+            if self._is_offline_circuit_open():
+                logger.warning(f"回锚账号 {target_email} 的 Token 已过期且处于离线熔断期，跳过写入钥匙串")
+                return
+            fresh_at, _ = self.ensure_fresh_token(acc)
+            if fresh_at:
+                at = str(fresh_at).strip()
+                exp = float(acc.get("expiry_timestamp") or acc.get("expires_at") or (time.time() + 3600))
+        if exp <= time.time():
+            logger.warning(f"回锚账号 {target_email} 的 Token 仍处于过期状态，禁止将过期凭据写回钥匙串")
+            return
+        self.sync_active_credentials_to_system(target_email, at, rt, exp)
 
     def auto_ingest_system_account(self) -> Optional[Tuple[str, bool]]:
         """
@@ -2259,26 +2324,14 @@ class HubEngine:
             return 0
 
         try:
-            kd_sys = None
-            if sys.platform == "darwin":
-                cmd = ["security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"]
-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-                if res.returncode == 0 and res.stdout.strip():
-                    raw = res.stdout.strip()
-                    if raw.startswith("go-keyring-base64:"):
-                        raw = raw.replace("go-keyring-base64:", "")
-                    dec = base64.b64decode(raw).decode("utf-8")
-                    kd_sys = json.loads(dec)
-            elif sys.platform.startswith("linux"):
-                cmd = ["secret-tool", "lookup", "service", "gemini", "username", "antigravity"]
-                res = subprocess.run(cmd, capture_output=True, text=True, timeout=3)
-                if res.returncode == 0 and res.stdout.strip():
-                    raw = res.stdout.strip()
-                    if raw.startswith("go-keyring-base64:"):
-                        raw = base64.b64decode(raw[len("go-keyring-base64:"): ]).decode("utf-8")
-                    kd_sys = json.loads(raw)
+            if SwitchStateStore(base_dir=BASE_DATA_DIR).is_switching():
+                logger.debug("检测到切号事务 SWITCHING 进行中，跳过本轮热维护自动纳管")
+                return None
+
+            kd_sys, sys_src, sys_ch = credential_contract.read_active_system_credential()
 
             kd_cli = None
+            cli_ch = OAUTH_CHANNEL_UNKNOWN
             cli_path = CLI_OAUTH_TOKEN_PATH
             if cli_path and os.path.isfile(cli_path):
                 try:
@@ -2286,20 +2339,29 @@ class HubEngine:
                         parsed_cli = json.load(cf)
                     if isinstance(parsed_cli, dict):
                         kd_cli = parsed_cli
+                        cli_ch = credential_contract.detect_oauth_channel(kd_cli)
                 except Exception:
                     pass
 
             kd = kd_sys
+            active_ch = sys_ch
             cli_was_newer = False
             if kd_cli:
                 cli_exp = _extract_kd_exp(kd_cli)
                 sys_exp = _extract_kd_exp(kd_sys)
-                if not kd_sys or (cli_exp > 0 and cli_exp > sys_exp + 30):
+                if not kd_sys:
                     kd = kd_cli
+                    active_ch = cli_ch
+                    cli_was_newer = True
+                elif cli_ch == sys_ch and cli_exp > 0 and cli_exp > sys_exp + 30:
+                    kd = kd_cli
+                    active_ch = cli_ch
                     cli_was_newer = True
 
             if not kd:
                 return None
+            if active_ch == OAUTH_CHANNEL_UNKNOWN:
+                active_ch = credential_contract.detect_oauth_channel(kd)
 
             at = kd.get("token", {}).get("access_token") or kd.get("access_token")
             rt = kd.get("token", {}).get("refresh_token") or kd.get("refresh_token")
@@ -2334,11 +2396,22 @@ class HubEngine:
             now_ts = int(time.time())
             is_new = detected_email not in accounts
 
+            unified_client_missing = (
+                credential_contract.is_unified_channel(active_ch)
+                and credential_contract.get_unified_oauth_client_config() is None
+            )
+
             if is_new:
+                if unified_client_missing:
+                    logger.warning(
+                        f"检测到 unified_884 通道新登录账号 {detected_email}，但未配置 unified OAuth client，拒绝纳管为可轮换活跃账号"
+                    )
+                    return None
                 logger.info(f"✨ [热维护自动纳管] 发现新登录账号: {detected_email}，正在自动纳管...")
                 new_acc = {
                     "email": detected_email,
                     "pro": True,
+                    "oauth_channel": active_ch,
                     "refresh_token": rt,
                     "access_token": at,
                     "expires_at": now_ts + 3600,
@@ -2378,7 +2451,16 @@ class HubEngine:
             else:
                 # 已存在，检查是否需要同步更新 refresh_token 或基于时间戳单调双向同步 access_token
                 existing = accounts[detected_email]
+                existing_ch = str(existing.get("oauth_channel") or credential_contract.detect_oauth_channel(existing))
+                if unified_client_missing and not credential_contract.is_unified_channel(existing_ch):
+                    logger.warning(
+                        f"检测到系统凭据为 unified_884 且未配置 unified OAuth client，拒绝覆盖已有 legacy_10710 账号 {detected_email}"
+                    )
+                    return None
                 updated = False
+                if active_ch != OAUTH_CHANNEL_UNKNOWN and existing.get("oauth_channel") != active_ch:
+                    existing["oauth_channel"] = active_ch
+                    updated = True
                 kd_exp = 0
                 exp_str = kd.get("token", {}).get("expiry") or kd.get("expiry") or ""
                 if exp_str:
@@ -2515,40 +2597,89 @@ class HubEngine:
                 return detected_email, False
 
         except Exception as e:
-            logger.error(f"热维护自动纳管检查异常: {e}")
+            logger.error(f"热维护自动纳管检查异常: {e}", exc_info=True)
             return None
 
-    def refresh_google_token(self, refresh_token: str) -> Optional[Dict[str, Any]]:
+    def refresh_google_token(
+        self,
+        refresh_token: str,
+        oauth_channel: str = "",
+        proxy_url: str = "",
+    ) -> Optional[Dict[str, Any]]:
         if not refresh_token:
             return None
+        if credential_contract.is_unified_channel(oauth_channel):
+            unified_cfg = credential_contract.get_unified_oauth_client_config()
+            if unified_cfg is None:
+                logger.warning(
+                    "CHANNEL_CLIENT_UNAVAILABLE: unified_884 通道未配置 OAuth client，禁止回退使用 10710 client 刷新"
+                )
+                return None
+            client_id, client_secret = unified_cfg
+        else:
+            client_id, client_secret = GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
+
+        rt_key = hashlib.sha256(str(refresh_token).encode("utf-8")).hexdigest()[:16]
+        with self._net_state_lock:
+            cd_until = float(self._token_invalid_grant_cooldown.get(rt_key, 0.0))
+        if time.time() < cd_until:
+            logger.debug(f"refresh_token({rt_key}) 处于 invalid_grant 冷却期，跳过重复刷新")
+            return None
+
         post_data = urllib.parse.urlencode({
-            "client_id": GOOGLE_CLIENT_ID,
-            "client_secret": GOOGLE_CLIENT_SECRET,
+            "client_id": client_id,
+            "client_secret": client_secret,
             "refresh_token": refresh_token,
             "grant_type": "refresh_token"
         }).encode("utf-8")
 
-        req = urllib.request.Request(
-            GOOGLE_TOKEN_ENDPOINT,
-            data=post_data,
-            headers={
-                "Content-Type": "application/x-www-form-urlencoded",
-                "User-Agent": NATIVE_OAUTH_USER_AGENT
-            },
-            method="POST"
-        )
-        ctx = ssl.create_default_context()
-        try:
-            with urllib.request.urlopen(req, timeout=10, context=ctx) as resp:
-                body_str = _safe_decode_resp(resp.read())
+        fast_test = (os.environ.get("ANTIGRAVITY_FAST_TEST") == "1")
+        for attempt in range(3):
+            req = urllib.request.Request(
+                GOOGLE_TOKEN_ENDPOINT,
+                data=post_data,
+                headers={
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "User-Agent": NATIVE_OAUTH_USER_AGENT
+                },
+                method="POST"
+            )
+            ctx = ssl.create_default_context()
+            try:
+                if proxy_url:
+                    opener = build_account_opener(proxy_url, ctx)
+                    resp_cm = opener.open(req, timeout=10)
+                else:
+                    resp_cm = urllib.request.urlopen(req, timeout=10, context=ctx)
+                with resp_cm as resp:
+                    body_str = _safe_decode_resp(resp.read())
+                self._reset_dns_errno8()
                 return json.loads(body_str)
-        except urllib.error.HTTPError as he:
-            body = _safe_decode_resp(he.read())
-            logger.error(f"Google Token 刷新 HTTP 异常 {he.code}: {body}")
-            return None
-        except Exception as e:
-            logger.error(f"Google Token 刷新失败: {e}")
-            return None
+            except urllib.error.HTTPError as he:
+                body = _safe_decode_resp(he.read())
+                body_low = body.lower()
+                if he.code == 400 and ("invalid_grant" in body_low or "unauthorized_client" in body_low):
+                    with self._net_state_lock:
+                        self._token_invalid_grant_cooldown[rt_key] = time.time() + 1800.0
+                    logger.error(f"Google Token 刷新永久拒绝 HTTP 400 (停止重试并冷却 30m): {body}")
+                    return None
+                logger.error(f"Google Token 刷新 HTTP 异常 {he.code}: {body}")
+                return None
+            except (ssl.SSLError, urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError) as ne:
+                if self._is_dns_errno8(ne):
+                    self._record_dns_errno8()
+                if attempt < 2:
+                    backoff = 0.0 if fast_test else (0.5 * (2 ** attempt))
+                    logger.warning(f"Google Token 刷新网络瞬断 (第 {attempt + 1}/3 次): {ne}，准备重试")
+                    if backoff > 0:
+                        time.sleep(backoff)
+                    continue
+                logger.error(f"Google Token 刷新网络失败 (已重试 2 次): {ne}")
+                return None
+            except Exception as e:
+                logger.error(f"Google Token 刷新失败: {e}")
+                return None
+        return None
 
     def _record_last_403(self, access_token: str, triage: Dict[str, Any]) -> None:
         if not access_token or not isinstance(triage, dict):
@@ -2571,6 +2702,7 @@ class HubEngine:
         兼容 FREE 账号在空请求体返回 403 SUBSCRIPTION_REQUIRED 时自动回退携带 {"project": "aicode-consumers"}。
         """
         self._pop_last_403(access_token)
+        _LAST_QUOTA_FETCH_STATUS.status = None
         ctx = ssl.create_default_context()
 
         def _do_quota_req(proj_val: Optional[str]) -> Dict[str, Any]:
@@ -2606,6 +2738,14 @@ class HubEngine:
                     data = _do_quota_req("aicode-consumers")
                 else:
                     logger.warning(f"获取官方配额 HTTP 异常 {he.code}: {body}")
+                    if he.code == 401:
+                        _LAST_QUOTA_FETCH_STATUS.status = "HTTP_401"
+                    elif he.code == 429:
+                        _LAST_QUOTA_FETCH_STATUS.status = "HTTP_429"
+                    elif he.code == 403:
+                        _LAST_QUOTA_FETCH_STATUS.status = "HTTP_403"
+                    else:
+                        _LAST_QUOTA_FETCH_STATUS.status = f"HTTP_{he.code}"
                     val_url = None
                     if he.code == 403:
                         triage = classify_403_body(body)
@@ -2671,10 +2811,20 @@ class HubEngine:
                 except Exception:
                     pass
 
+            _LAST_QUOTA_FETCH_STATUS.status = "OK"
+            self._reset_dns_errno8()
             return quotas, resets, None
         except urllib.error.HTTPError as he:
             body = _safe_decode_resp(he.read())
             logger.warning(f"获取官方配额 HTTP 异常 {he.code}: {body}")
+            if he.code == 401:
+                _LAST_QUOTA_FETCH_STATUS.status = "HTTP_401"
+            elif he.code == 429:
+                _LAST_QUOTA_FETCH_STATUS.status = "HTTP_429"
+            elif he.code == 403:
+                _LAST_QUOTA_FETCH_STATUS.status = "HTTP_403"
+            else:
+                _LAST_QUOTA_FETCH_STATUS.status = f"HTTP_{he.code}"
             val_url = None
             if he.code == 403:
                 triage = classify_403_body(body)
@@ -2683,6 +2833,9 @@ class HubEngine:
                     val_url = triage.get("validation_url") or ""
             return {}, {}, val_url
         except Exception as e:
+            _LAST_QUOTA_FETCH_STATUS.status = "NET_ERROR"
+            if self._is_dns_errno8(e):
+                self._record_dns_errno8()
             logger.warning(f"获取官方配额失败: {e}")
             return {}, {}, None
 
@@ -2770,8 +2923,8 @@ class HubEngine:
                             has_46 = True
                     if rem_raw is not None:
                         c_pairs.append((float(rem_raw), rst_raw))
-                elif ("gemini" in ml or "hydrogen" in ml) and "tab_" not in ml and "disabled" not in ml:
-                    if "gemini-4" in ml or "hydrogen" in ml or "argon" in ml or "carbon" in ml:
+                elif (credential_contract.is_gemini_model_id(m_id) or "hydrogen" in ml) and "tab_" not in ml and "disabled" not in ml:
+                    if "gemini-4" in ml or "hydrogen" in ml or "argon" in ml or "carbon" in ml or "helium" in ml:
                         if rem_raw is not None:
                             result["has_hydrogen"] = True
                             g4_pairs.append((float(rem_raw), rst_raw))
@@ -2923,6 +3076,8 @@ class HubEngine:
                 tmp_f = f"{detail_path}.tmp.{os.getpid()}"
                 with open(tmp_f, "w", encoding="utf-8") as f:
                     json.dump(d, f, indent=2, ensure_ascii=False)
+                    f.flush()
+                    os.fsync(f.fileno())
                 os.replace(tmp_f, detail_path)
 
                 # 同步持久化到 accounts_hub.json，杜绝 Hub 状态脱节与死锁
@@ -2961,6 +3116,20 @@ class HubEngine:
         6. credential-user-scope (防账号作用域错配)
         """
         try:
+            resolved_sub = str(google_sub or "").strip()
+            if not resolved_sub:
+                try:
+                    resolved_sub = str((self.load_accounts().get("accounts", {}).get(email) or {}).get("google_sub") or "").strip()
+                except Exception:
+                    resolved_sub = ""
+
+            _, _cur_src, _cur_ch = credential_contract.read_active_system_credential()
+            if credential_contract.is_unified_channel(_cur_ch):
+                logger.warning(
+                    f"检测到系统当前运行 unified_884 会话 ({_cur_src})，停止覆盖写入底层钥匙串（禁止调用 removeUnified）"
+                )
+                return False
+
             from core.switcher import AntigravityPhysicalManager, format_rfc3339
             mgr = AntigravityPhysicalManager()
             exp_rfc = format_rfc3339(expiry_ts or (time.time() + 3600))
@@ -2968,12 +3137,6 @@ class HubEngine:
                 mgr.write_to_macos_keychain(access_token, refresh_token, expiry_str=exp_rfc, email=email)
             elif sys.platform.startswith("linux"):
                 mgr.write_to_linux_secret(access_token, refresh_token, email=email, expiry_str=exp_rfc)
-            resolved_sub = str(google_sub or "").strip()
-            if not resolved_sub:
-                try:
-                    resolved_sub = str((self.load_accounts().get("accounts", {}).get(email) or {}).get("google_sub") or "").strip()
-                except Exception:
-                    resolved_sub = ""
             if resolved_sub:
                 mgr.sync_local_credentials(email, access_token, refresh_token, expiry_ts, google_sub=resolved_sub)
             else:
@@ -2981,7 +3144,7 @@ class HubEngine:
             logger.info(f"🔄 [活跃凭据自愈同步] 账号 {email} 最新 Token 已原子同步至系统钥匙串与 ~/.gemini/ 凭据池！")
             return True
         except Exception as e:
-            logger.error(f"❌ 同步活跃凭据至系统失败: {e}")
+            logger.error(f"❌ 同步活跃凭据至系统失败: {e}", exc_info=True)
             return False
 
     @staticmethod
@@ -3591,7 +3754,12 @@ class HubEngine:
                         acc["expiry_timestamp"] = c_exp
                         return c_at, False
 
-            refreshed = self.refresh_google_token(rt)
+            if getattr(self.refresh_google_token, "__func__", None) is HubEngine.refresh_google_token:
+                acc_ch = str(acc.get("oauth_channel") or credential_contract.detect_oauth_channel(acc))
+                acc_proxy = str(acc.get("proxy_url") or "").strip()
+                refreshed = self.refresh_google_token(rt, oauth_channel=acc_ch, proxy_url=acc_proxy)
+            else:
+                refreshed = self.refresh_google_token(rt)
             if not refreshed or "access_token" not in refreshed:
                 logger.error(f"账号 {email} 刷新 Google Token 失败")
                 return None, False
@@ -3645,6 +3813,9 @@ class HubEngine:
         if (not ignore_validation_cooldown) and val_cd > now_ts_chk:
             logger.debug(f"账号 {email} 处于临时验证冷却期 (剩余 {val_cd - now_ts_chk}s)，跳过本次配额探测")
             return False
+        if self._is_offline_circuit_open():
+            logger.warning(f"网络离线熔断窗口内，跳过账号 {email} 的配额探测")
+            return False
 
         # 1. 严格先通过 ensure_fresh_token 确保 token 新鲜 (彻底消除因 401 导致的假死与死锁)
         at, was_refreshed = self.ensure_fresh_token(acc)
@@ -3654,17 +3825,26 @@ class HubEngine:
 
         # 2. 向端点发起探测（有配置独立代理时透传 proxy_url，否则保持纯净单参调用）
         proxy_url = str(acc.get("proxy_url") or "").strip()
+        _LAST_QUOTA_FETCH_STATUS.status = None
         quotas, resets, val_url = (
             self.fetch_live_quota(at, proxy_url=proxy_url) if proxy_url else self.fetch_live_quota(at)
         )
+        last_fetch_status = getattr(_LAST_QUOTA_FETCH_STATUS, "status", None)
         triage = self._pop_last_403(at)
-        if not quotas and not val_url and triage is None and rt:
-            # 捕获 401 或无效 Token，启动强制刷新一次性自愈
+        if (
+            not quotas
+            and not val_url
+            and triage is None
+            and rt
+            and last_fetch_status not in ("NET_ERROR", "HTTP_429", "HTTP_403")
+        ):
+            # 捕获 401 或无效 Token，启动强制刷新一次性自愈（网络错误/429/403 绝不误触发刷新）
             logger.warning(f"⚠️ 账号 {email} 探测配额返回空或 401，立即启动强制 Token 续签自愈...")
             new_at, ok = self.ensure_fresh_token(acc, force=True)
             if ok and new_at:
                 at = new_at
                 was_refreshed = True
+                _LAST_QUOTA_FETCH_STATUS.status = None
                 quotas, resets, val_url = (
                     self.fetch_live_quota(at, proxy_url=proxy_url) if proxy_url else self.fetch_live_quota(at)
                 )
@@ -4020,6 +4200,10 @@ class HubEngine:
         except Exception:
             pass
 
+        if not quotas and not model_meta.get("ok"):
+            logger.warning(f"账号 {email} 配额与模型矩阵探测均未返回有效数据，拦截假绿并保持上次刷新时间戳")
+            return False
+
         acc["last_refreshed_ts"] = int(time.time())
         acc["last_quota_source"] = "live_api"
         return True
@@ -4203,8 +4387,8 @@ class HubEngine:
                 with self.lock:
                     latest_data = self.load_accounts()
                     calibrate_pro_cohort_weekly_resets(latest_data.get("accounts") or {}, int(time.time()))
-                    self.sync_from_local_language_server(latest_data)
                     self.save_accounts(latest_data)
+                self.sync_from_local_language_server()
 
             st_snap = self.get_refresh_status()
             self._last_refresh_summary = {
@@ -4487,7 +4671,11 @@ class HubEngine:
                 and (int(time.time()) - new_ls_ts) <= 10
             )
 
-        rotator = AntigravityQuotaRotator(data_dir=BASE_DATA_DIR)
+        shared_rot = get_shared_rotator()
+        if shared_rot is not None and getattr(shared_rot, "data_dir", None) == BASE_DATA_DIR:
+            rotator = shared_rot
+        else:
+            rotator = AntigravityQuotaRotator(data_dir=BASE_DATA_DIR)
         rot_mode, depletion_thresh, rot_strategy = rotator._load_runtime_settings()
         primary_bkt = "claude" if rot_mode == "opus_55" else "gemini"
         if not bucket_explicit or not str(bucket or "").strip():
@@ -5263,8 +5451,22 @@ def render_active_pill_html(
 
 
 def render_manual_lock_pill_html(active_email: str, oob: bool = False) -> str:
-    """v5.4.3 已移除顶栏人工保护锁胶囊，保留空实现兼容既有调用"""
-    return ""
+    """渲染顶栏人工保护锁状态胶囊，手动锁激活时展示剩余时间并提供 clearManualLock() 解锁按钮。"""
+    lock_info = get_manual_override_lock()
+    oob_attr = ' hx-swap-oob="true"' if oob else ""
+    if not lock_info:
+        return f'<span id="manual-lock-pill"{oob_attr} style="display:none;"></span>'
+    locked_until = float(lock_info.get("locked_until") or 0)
+    rem_sec = max(0, int(locked_until - time.time()))
+    rem_min = max(1, (rem_sec + 59) // 60) if rem_sec > 0 else 0
+    locked_acc = html_escape(str(lock_info.get("manual_account") or active_email or ""))
+    return (
+        f'<span id="manual-lock-pill"{oob_attr} class="manual-lock-pill" '
+        f'title="手动锁定账号: {locked_acc} (剩余约 {rem_min}m)">'
+        f'<span>🔒 手动锁 {rem_min}m</span> '
+        f'<button type="button" class="manual-lock-clear-btn" onclick="clearManualLock()">解锁</button>'
+        f'</span>'
+    )
 
 
 def _format_live_5h_reset_str(raw_iso: str, now_ts: int) -> str:
@@ -6593,11 +6795,31 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(summary, ensure_ascii=False).encode("utf-8"))
             return
         elif parsed.path == "/api/rotation-status":
-            cfg = get_auto_rotation_config()
+            cfg = dict(get_auto_rotation_config())
+            lock_info = get_manual_override_lock()
+            if lock_info:
+                rem_sec = max(0, int(float(lock_info.get("locked_until") or 0) - time.time()))
+                manual_lock_payload = {
+                    "active": True,
+                    "manual_account": str(lock_info.get("manual_account") or ""),
+                    "remaining_sec": rem_sec,
+                    "reason": str(lock_info.get("reason") or ""),
+                }
+            else:
+                manual_lock_payload = {
+                    "active": False,
+                    "manual_account": "",
+                    "remaining_sec": 0,
+                    "reason": "",
+                }
+            cfg.setdefault("updated_by", "unknown")
+            cfg.setdefault("updated_at", 0)
+            cfg["manual_lock"] = manual_lock_payload
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self._send_no_cache_headers()
             self.end_headers()
-            self.wfile.write(json.dumps(cfg).encode("utf-8"))
+            self.wfile.write(json.dumps(cfg, ensure_ascii=False).encode("utf-8"))
             return
         elif parsed.path == "/api/export":
             self._send_json_error(
@@ -6880,9 +7102,27 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                 data = json.loads(post_data)
                 if not isinstance(data, dict):
                     raise ValueError("Settings payload must be a JSON object")
+                if "mode" in data:
+                    from core.rotator import ROTATION_MODES
+                    raw_mode = str(data.get("mode") or "").strip()
+                    if not raw_mode or raw_mode not in ROTATION_MODES:
+                        err_bytes = json.dumps(
+                            {"ok": False, "error": "invalid_rotation_mode", "allowed_modes": list(ROTATION_MODES)},
+                            ensure_ascii=False,
+                        ).encode("utf-8")
+                        self.send_response(400)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self._send_no_cache_headers()
+                        self.end_headers()
+                        self.wfile.write(err_bytes)
+                        return
                 updated = save_hub_settings(data)
                 if "mode" in data:
-                    rot_cfg = set_auto_rotation_config(mode=data["mode"])
+                    rot_cfg = set_auto_rotation_config(
+                        mode=str(data.get("mode") or "").strip(),
+                        source="settings_api",
+                        reason=str(data.get("reason") or ""),
+                    )
                 else:
                     rot_cfg = get_auto_rotation_config()
                 if "fleet_sync_enabled" in data or "fleet_node_slot" in data or "fleet_state_sync_enabled" in data:
@@ -6929,19 +7169,27 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                 pass
 
             from core.rotator import ROTATION_MODES
-            if req_mode in ROTATION_MODES:
-                next_mode = req_mode
-            else:
-                idx = ROTATION_MODES.index(cur_mode) if cur_mode in ROTATION_MODES else -1
-                next_mode = ROTATION_MODES[(idx + 1) % len(ROTATION_MODES)]
+            if not req_mode or req_mode not in ROTATION_MODES:
+                err_bytes = json.dumps(
+                    {"ok": False, "error": "invalid_rotation_mode", "allowed_modes": list(ROTATION_MODES)},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self._send_no_cache_headers()
+                self.end_headers()
+                self.wfile.write(err_bytes)
+                return
+            next_mode = req_mode
 
-            new_cfg = set_auto_rotation_config(mode=next_mode)
+            new_cfg = set_auto_rotation_config(mode=next_mode, source="toggle_api")
             if req_tos_ack is True:
                 save_hub_settings({"tos_risk_acknowledged": True})
-            logger.info(f"🔄 [轮换开关七态切换] 用户通过 Web UI 切换自动轮换模式: {cur_mode} -> {next_mode}")
-            resp_bytes = json.dumps(new_cfg).encode("utf-8")
+            logger.info(f"🔄 [轮换开关六态切换] 用户通过 Web UI 切换自动轮换模式: {cur_mode} -> {next_mode}")
+            resp_bytes = json.dumps(new_cfg, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self._send_no_cache_headers()
             self.end_headers()
             self.wfile.write(resp_bytes)
             return
@@ -7503,8 +7751,7 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                         archived_data[e] = rec
 
                     try:
-                        with open(archive_file, "w", encoding="utf-8") as af:
-                            json.dump(archived_data, af, ensure_ascii=False, indent=2)
+                        atomic_write_json(archive_file, archived_data, fsync=True)
                     except Exception as e:
                         logger.error(f"归档已删除账号数据异常: {e}")
 
@@ -7523,8 +7770,7 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                                 cur_order = json.load(of)
                             if isinstance(cur_order, list):
                                 new_order = [x for x in cur_order if x not in deletable_emails]
-                                with open(order_file, "w", encoding="utf-8") as of:
-                                    json.dump(new_order, of, ensure_ascii=False, indent=2)
+                                atomic_write_json(order_file, new_order, fsync=True)
                         except Exception:
                             pass
 
@@ -7616,6 +7862,19 @@ def wait_for_upstream_network_ready(
 
 def start_background_workers():
     """启动后台自动并发刷新与平滑预热常驻守护线程"""
+    try:
+        recovered_sw = SwitchStateStore(base_dir=BASE_DATA_DIR).recover_stale_switching_on_startup()
+        if isinstance(recovered_sw, dict):
+            prev_em = str(recovered_sw.get("prev_email") or "").strip()
+            with ENGINE.lock:
+                cur_data = ENGINE.load_accounts()
+                if prev_em and prev_em in (cur_data.get("accounts") or {}):
+                    cur_data["active_email"] = prev_em
+                    ENGINE.save_accounts(cur_data)
+            logger.warning(f"ROLLED_BACK: 启动检测到残留 SWITCHING 状态，已回滚恢复 active_email={prev_em}")
+    except Exception as e:
+        logger.error(f"启动恢复残留切号事务异常: {e}", exc_info=True)
+
     def auto_ingest_worker():
         logger.info("后台新账号自动热维护线程已启动 (周期: 15 秒)")
         while True:
@@ -7717,7 +7976,7 @@ def start_background_workers():
                             last_stale_sweep = now_t
                             ENGINE.start_refresh_job(emails=stale_emails, ignore_validation_cooldown=False, probe_meta=True)
             except Exception as e:
-                logger.error(f"后台本地配额同步异常: {e}")
+                logger.error(f"后台本地配额同步异常: {e}", exc_info=True)
 
     def warmup_worker():
         logger.info("后台每小时智能随机错峰预热守卫已启动 (5h 真实 1-token 激活与到期续热)")

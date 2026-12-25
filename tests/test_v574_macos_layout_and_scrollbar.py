@@ -249,7 +249,7 @@ class TestV574RealBrowserLayoutGeometry(unittest.TestCase):
                 f,
             )
         with open(self.rot_path, "w", encoding="utf-8") as f:
-            json.dump({"mode": "off"}, f)
+            json.dump({"mode": "gemini"}, f)
 
         self.patches = [
             patch.object(server, "HUB_SETTINGS_PATH", self.settings_path),
@@ -277,6 +277,8 @@ class TestV574RealBrowserLayoutGeometry(unittest.TestCase):
         swift_file = os.path.join(self.tmp.name, "wk_geom_probe.swift")
         bin_file = os.path.join(self.tmp.name, "wk_geom_probe")
         base_url = f"http://127.0.0.1:{self.port}"
+        rot_path_literal = json.dumps(self.rot_path)
+        rot_off_json_literal = json.dumps('{"mode": "off"}')
         swift_code = f"""
 import Cocoa
 import WebKit
@@ -328,6 +330,10 @@ final class GeomDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate 
             return
         }}
         let tc = cases[idx]
+        if tc.name == "584x766_settings_en" {{
+            let rotURL = URL(fileURLWithPath: {rot_path_literal})
+            try? {rot_off_json_literal}.write(to: rotURL, atomically: true, encoding: .utf8)
+        }}
         window.setContentSize(NSSize(width: tc.width, height: tc.height))
         let cfg = WKWebViewConfiguration()
         if tc.nativeMacOS {{

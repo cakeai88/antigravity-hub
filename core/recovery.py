@@ -78,13 +78,20 @@ class AntigravitySessionRecoveryManager:
                 self._live_ls_env = env
                 return env
 
-        # 2. 回退机制：通过 ps aux 查找
+        # 2. 回退机制: v2.43+ 已移除 CLI csrf_token 参数并迁至环境变量 ANTIGRAVITY_SERVER_CSRF_TOKEN
         try:
-            ps_out = subprocess.check_output(["ps", "aux"], text=True)
+            csrf = (
+                os.environ.get("ANTIGRAVITY_SERVER_CSRF_TOKEN")
+                or os.environ.get("ANTIGRAVITY_CSRF_TOKEN")
+                or ""
+            ).strip()
+            if not csrf:
+                return env
+
+            ps_out = subprocess.check_output(["ps", "aux"], text=True, timeout=5)
             ls_pid = None
-            csrf = None
             for line in ps_out.splitlines():
-                if "language_server" in line and "--csrf_token" in line:
+                if "language_server" in line:
                     if "/.antigravity-hub-server/" in line or re.search(r"--workspace_id(?:\s+|=)agy-hub-ssh\b", line):
                         continue
                     parts = line.split()
@@ -92,25 +99,22 @@ class AntigravitySessionRecoveryManager:
                     if not cand_pid or is_ssh_orphan_ls_pid(cand_pid):
                         continue
                     ls_pid = cand_pid
-                    m = re.search(r"--csrf_token\s+([a-f0-9-]+)", line)
-                    if m:
-                        csrf = m.group(1)
                     break
 
-            if not ls_pid or not csrf:
+            if not ls_pid:
                 return env
 
             ports = []
             # Linux ss 探测
             if sys.platform.startswith("linux") and shutil.which("ss"):
                 try:
-                    ss_out = subprocess.check_output(["ss", "-tlpn"], text=True)
+                    ss_out = subprocess.check_output(["ss", "-tlpn"], text=True, timeout=5)
                     for l in ss_out.splitlines():
                         if f"pid={ls_pid}," in l or f"pid={ls_pid})" in l:
                             m = re.search(r"127\.0\.0\.1:(\d+)", l)
                             if m:
                                 ports.append(m.group(1))
-                except Exception:
+                except (subprocess.TimeoutExpired, Exception):
                     pass
 
             # 回退 lsof 探测
@@ -118,13 +122,14 @@ class AntigravitySessionRecoveryManager:
                 try:
                     lsof_out = subprocess.check_output(
                         ["lsof", "-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-p", ls_pid],
-                        text=True
+                        text=True,
+                        timeout=5,
                     )
                     for l in lsof_out.splitlines():
                         m = re.search(r":(\d+)\s+\(LISTEN\)", l)
                         if m:
                             ports.append(m.group(1))
-                except Exception:
+                except (subprocess.TimeoutExpired, Exception):
                     pass
 
             for p in sorted(ports, reverse=True):
@@ -134,6 +139,9 @@ class AntigravitySessionRecoveryManager:
                 self._live_ls_env = env
                 return env
 
+        except subprocess.TimeoutExpired:
+            logger.debug("嗅探 language_server 子进程超时，安全降级返回空")
+            return {}
         except Exception as e:
             logger.debug(f"嗅探 language_server 异常: {e}")
 
@@ -708,6 +716,8 @@ class AntigravitySessionRecoveryManager:
             tmp_path = f"{self.snapshot_path}.tmp.{os.getpid()}"
             with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(payload, f, indent=2, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
             os.replace(tmp_path, self.snapshot_path)
             logger.info(f"📸 [轮换前快照] 精准锁定 {len(sessions)} 个真正活跃的主会话 -> {self.snapshot_path}")
         except Exception as e:

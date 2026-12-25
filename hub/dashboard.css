@@ -707,6 +707,92 @@ html:not([data-theme-pref]) #btn-theme-toggle .icon-theme-auto {
     font-weight: 600;
 }
 
+/* Rotation Off Prominent Banner (Zero-Blue Neo-Brutalism) */
+.rotation-off-banner {
+    min-height: 28px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 3px 8px;
+    background: var(--ag-offline-bg);
+    color: var(--ag-offline-fg);
+    border: 1px solid var(--ag-offline-border);
+    border-left: 3px solid var(--ag-accent-blocked);
+    font-size: 11px;
+}
+
+.rotation-off-banner[hidden] {
+    display: none !important;
+}
+
+.rotation-off-main {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.rotation-off-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 5px;
+    background: var(--ag-accent-blocked);
+    color: #FFFFFF;
+    font-family: var(--ag-font-mono);
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    flex-shrink: 0;
+}
+
+.rotation-off-title {
+    font-weight: 700;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.rotation-off-meta {
+    font-family: var(--ag-font-mono);
+    font-size: 10px;
+    opacity: 0.85;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.rotation-off-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.btn-rot-resume {
+    height: 20px;
+    padding: 0 8px;
+    border: 1px solid var(--ag-offline-border);
+    background: var(--ag-surface-top);
+    color: var(--ag-text-1);
+    font-family: var(--ag-font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.btn-rot-resume:hover:not(:disabled) {
+    border-color: var(--ag-border-strong);
+    background: var(--ag-bg-modal);
+}
+
+.btn-rot-resume:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
 /* Update Available Banner */
 .update-banner {
     min-height: 30px;
@@ -2054,8 +2140,43 @@ kbd,
 .toast.toast-info { border-left-color: var(--ag-focus-ring); }
 .toast-item.toast-warmup,
 .toast.toast-warmup { border-left-color: var(--ag-accent-ultra); }
+.toast-item.toast-warning,
+.toast.toast-warning { border-left-color: var(--ag-accent-ultra); }
 .toast-item.toast-error,
 .toast.toast-error { border-left-color: var(--ag-accent-blocked); }
+
+.toast-item.has-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.toast-msg {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.toast-action-btn {
+    flex-shrink: 0;
+    padding: 2px 7px;
+    border: 1px solid var(--ag-border-strong);
+    background: var(--ag-surface-top);
+    color: var(--ag-text-1);
+    font-family: var(--ag-font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.toast-action-btn:hover {
+    background: var(--ag-bg-modal);
+}
+
+#btn-settings-save:disabled {
+    opacity: 0.55;
+    cursor: wait;
+}
 
 /* Right-Click Context Menu */
 .ctx-menu {

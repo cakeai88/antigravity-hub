@@ -435,7 +435,7 @@ class HubUpdateManager:
 
         src_app = os.path.join(mount_dir, "Antigravity Hub.app")
         if not os.path.isdir(src_app):
-            subprocess.run(["/usr/bin/hdiutil", "detach", mount_dir, "-force"], capture_output=True)
+            subprocess.run(["/usr/bin/hdiutil", "detach", mount_dir, "-force"], capture_output=True, timeout=15)
             shutil.rmtree(mount_dir, ignore_errors=True)
             raise RuntimeError("Mounted DMG does not contain Antigravity Hub.app")
 
@@ -448,9 +448,11 @@ class HubUpdateManager:
         q_bak = shlex.quote(f"{app_path}.bak")
         q_mnt = shlex.quote(mount_dir)
         q_wrk = shlex.quote(work_dir)
+        norm_target_ver = normalize_version(target_version) or str(target_version or "").lstrip("v").strip()
+        q_target_ver = shlex.quote(norm_target_ver)
         cur_pid = os.getpid()
 
-        script_body = f"""#!/usr/bin/env bash
+        script_template = """#!/usr/bin/env bash
 set -euo pipefail
 sleep 0.8
 rm -rf {q_new} {q_bak}
@@ -463,10 +465,9 @@ if [ -d {q_dst} ]; then
 fi
 if ! mv {q_new} {q_dst}; then
   if [ -d {q_bak} ]; then mv {q_bak} {q_dst}; fi
+  rm -rf {q_wrk}
   exit 1
 fi
-rm -rf {q_bak}
-rm -rf {q_wrk}
 /usr/bin/osascript -e 'tell application "Antigravity Hub" to quit' >/dev/null 2>&1 || true
 for _ in 1 2 3 4 5 6; do
   if ! /usr/bin/pgrep -f "Antigravity Hub.app/Contents/MacOS/AntigravityHub" >/dev/null 2>&1; then
@@ -480,15 +481,66 @@ for pid in $(/usr/bin/pgrep -f "start_hub\\.py.*--port 18088" 2>/dev/null || tru
   if [ "$pid" != "$$" ]; then kill -TERM "$pid" >/dev/null 2>&1 || true; fi
 done
 sleep 0.4
+TARGET_VER={q_target_ver}
+probe_health() {{
+  local want_ver="$1"
+  local i body ver
+  for i in $(seq 1 30); do
+    body=$(NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost /usr/bin/curl -sf --max-time 2 http://127.0.0.1:18088/api/health 2>/dev/null || true)
+    if [ -n "$body" ]; then
+      ver=$(printf '%s' "$body" | /usr/bin/sed -nE 's/.*"version"[[:space:]]*:[[:space:]]*"v?([^"]+)".*/\\1/p')
+      if [ -n "$want_ver" ]; then
+        if [ "$ver" = "$want_ver" ]; then
+          return 0
+        fi
+      elif [ -n "$ver" ]; then
+        return 0
+      fi
+    fi
+    sleep 0.5
+  done
+  return 1
+}}
 PLIST="$HOME/Library/LaunchAgents/com.dunova.antigravity-hub.daemon.plist"
 if [ -f "$PLIST" ]; then
-  /bin/launchctl kickstart -k "gui/{uid}/com.dunova.antigravity-hub.daemon" >/dev/null 2>&1 || true
+  DAEMON_STARTED=0
+  if /bin/launchctl kickstart -k "gui/{uid}/com.dunova.antigravity-hub.daemon" >/dev/null 2>&1; then
+    DAEMON_STARTED=1
+  elif /bin/launchctl bootstrap "gui/{uid}" "$PLIST" >/dev/null 2>&1; then
+    DAEMON_STARTED=1
+  fi
+  if [ "$DAEMON_STARTED" -eq 1 ] && probe_health "$TARGET_VER"; then
+    rm -rf {q_bak} {q_wrk}
+    /usr/bin/open -a {q_dst} >/dev/null 2>&1 || true
+  else
+    if [ -d {q_bak} ]; then
+      rm -rf {q_dst}
+      mv {q_bak} {q_dst}
+    fi
+    rm -rf {q_wrk}
+    /bin/launchctl kickstart -k "gui/{uid}/com.dunova.antigravity-hub.daemon" >/dev/null 2>&1 || /bin/launchctl bootstrap "gui/{uid}" "$PLIST" >/dev/null 2>&1 || true
+    probe_health "" || true
+    /usr/bin/open -a {q_dst} >/dev/null 2>&1 || true
+    exit 1
+  fi
 else
   kill -TERM {cur_pid} >/dev/null 2>&1 || true
   sleep 0.5
+  rm -rf {q_bak} {q_wrk}
+  /usr/bin/open -a {q_dst} >/dev/null 2>&1 || true
 fi
-/usr/bin/open -a {q_dst} >/dev/null 2>&1 || true
 """
+        script_body = script_template.format(
+            q_new=q_new,
+            q_bak=q_bak,
+            q_src=q_src,
+            q_mnt=q_mnt,
+            q_dst=q_dst,
+            q_wrk=q_wrk,
+            q_target_ver=q_target_ver,
+            uid=uid,
+            cur_pid=cur_pid,
+        )
         with open(script_path, "w", encoding="utf-8") as f:
             f.write(script_body)
         os.chmod(script_path, 0o700)

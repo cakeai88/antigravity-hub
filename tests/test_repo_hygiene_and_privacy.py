@@ -2,6 +2,7 @@ import pathlib
 import re
 import struct
 import subprocess
+import sys
 import unittest
 from urllib.parse import unquote
 
@@ -189,6 +190,21 @@ class RepoHygieneAndPrivacyTests(unittest.TestCase):
                 seen_lower[top] = (rel, is_dir)
         self.assertEqual(bad, [], f"Obsolete backup files tracked in git: {bad}")
         self.assertEqual(collisions, [], f"macOS APFS case-insensitive path collisions: {collisions}")
+
+    def test_static_gates_script_exits_zero(self):
+        gate_script = ROOT / "scripts" / "check_static_gates.py"
+        self.assertTrue(gate_script.is_file(), f"Missing static gates script: {gate_script}")
+        res = subprocess.run(
+            [sys.executable, "-B", str(gate_script), "--root", str(ROOT)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(
+            res.returncode,
+            0,
+            f"Static gates failed (exit={res.returncode}):\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}",
+        )
 
 
 if __name__ == "__main__":

@@ -38,6 +38,8 @@ class BackendController : public QObject
     Q_PROPERTY(QString activeEmail READ activeEmail NOTIFY activeEmailChanged)
     Q_PROPERTY(QString switchingEmail READ switchingEmail NOTIFY switchingEmailChanged)
     Q_PROPERTY(QString rotationMode READ rotationMode NOTIFY rotationModeChanged)
+    Q_PROPERTY(QString rotationUpdatedBy READ rotationUpdatedBy NOTIFY rotationMetaChanged)
+    Q_PROPERTY(QString rotationUpdatedAt READ rotationUpdatedAt NOTIFY rotationMetaChanged)
     Q_PROPERTY(bool isDaemonActive READ isDaemonActive NOTIFY daemonActiveChanged)
     Q_PROPERTY(bool isManualLocked READ isManualLocked NOTIFY manualLockedChanged)
     Q_PROPERTY(int manualLockRemaining READ manualLockRemaining NOTIFY manualLockRemainingChanged)
@@ -65,6 +67,8 @@ public:
     QString activeEmail() const { return m_activeEmail; }
     QString switchingEmail() const { return m_switchingEmail; }
     QString rotationMode() const { return m_rotationMode; }
+    QString rotationUpdatedBy() const { return m_rotationUpdatedBy; }
+    QString rotationUpdatedAt() const { return m_rotationUpdatedAt; }
     bool isDaemonActive() const { return m_isDaemonActive; }
     bool isManualLocked() const { return m_isManualLocked; }
     int manualLockRemaining() const { return m_manualLockRemaining; }
@@ -89,7 +93,9 @@ public:
     // QML 调用的核心业务控制方法 (Q_INVOKABLE)
     Q_INVOKABLE void switchAccount(const QString &email);
     Q_INVOKABLE void toggleRotation();
-    Q_INVOKABLE void setRotationMode(const QString &mode);
+    Q_INVOKABLE void setRotationMode(const QString &mode,
+                                     bool tosAck = false,
+                                     const QString &source = QStringLiteral("qt_header"));
     Q_INVOKABLE void refreshQuota(bool force = false);
     Q_INVOKABLE void refreshAccount(const QString &email);
     Q_INVOKABLE void triggerPrewarm();
@@ -134,6 +140,7 @@ signals:
     void activeEmailChanged();
     void switchingEmailChanged();
     void rotationModeChanged();
+    void rotationMetaChanged();
     void daemonActiveChanged();
     void manualLockedChanged();
     void manualLockRemainingChanged();
@@ -170,12 +177,14 @@ private:
     void applySettingsObject(const QJsonObject &obj, bool emitSignals = true);
     void fetchSettings();
     void fetchRotationStatus();
+    void updateRotationMetaFromJson(const QJsonObject &obj);
 
     void executePost(const QString &path,
                      const QByteArray &data,
                      const QString &contentType,
                      const QString &opName,
-                     std::function<void(const QByteArray &body, int statusCode)> onSuccess);
+                     std::function<void(const QByteArray &body, int statusCode)> onSuccess,
+                     std::function<void(const QString &errStr, int statusCode)> onError = nullptr);
     void executeGet(const QString &path,
                     const QString &opName,
                     std::function<void(const QByteArray &body, int statusCode)> onSuccess);
@@ -204,6 +213,9 @@ private:
     QString m_switchingEmail;
     quint64 m_switchSeq = 0;
     QString m_rotationMode = QStringLiteral("off");
+    QString m_rotationUpdatedBy;
+    QString m_rotationUpdatedAt;
+    bool m_rotationInFlight = false;
     bool m_isDaemonActive = true;
     bool m_isManualLocked = false;
     int m_manualLockRemaining = 0;

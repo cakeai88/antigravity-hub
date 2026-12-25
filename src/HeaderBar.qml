@@ -29,6 +29,7 @@ Rectangle {
     signal openSettings()
     signal openAddAccount()
     signal rotationModeRequested(string targetMode)
+    signal rotationDisableRequested()
 
     // Window drag area behind buttons
     MouseArea {
@@ -46,14 +47,24 @@ Rectangle {
     }
 
     function normalizeRotationKey(rawMode) {
-        if (!rawMode) return "gemini";
-        if (rawMode === "paid_pro" || rawMode === "paid_pro_only" || rawMode === "all_pro" || rawMode === "all_pro_only" || rawMode === "pro") {
+        var m = String(rawMode || "").trim().toLowerCase();
+        if (!m || m === "off") return "off";
+        if (m === "gemini" || m === "ultra_only" || m === "pro_only" || m === "opus_55" || m === "free_only") {
+            return m;
+        }
+        if (m === "paid_pro" || m === "paid_pro_only" || m === "all_pro" || m === "all_pro_only" || m === "pro") {
             return "pro_only";
         }
-        if (rawMode === "opus_55_only" || rawMode === "claude" || rawMode === "claude_only") {
+        if (m === "opus_55_only" || m === "claude" || m === "claude_only") {
             return "opus_55";
         }
-        return rawMode;
+        if (m === "ultra" || m === "20x_ultra") {
+            return "ultra_only";
+        }
+        if (m === "free") {
+            return "free_only";
+        }
+        return "off";
     }
 
     // Modal guard & dismissal for Main.qml
@@ -478,13 +489,26 @@ Rectangle {
             onActivated: function(idx) {
                 if (backend && idx >= 0 && idx < model.length) {
                     var targetKey = model[idx].key;
+                    if (targetKey === currentMode) {
+                        return;
+                    }
                     if (currentMode === "off" && targetKey !== "off") {
                         currentIndex = 5;
                         headerBarRoot.rotationModeRequested(targetKey);
                         return;
                     }
+                    if (currentMode !== "off" && targetKey === "off") {
+                        for (var j = 0; j < model.length; ++j) {
+                            if (model[j].key === currentMode) {
+                                currentIndex = j;
+                                break;
+                            }
+                        }
+                        headerBarRoot.rotationDisableRequested();
+                        return;
+                    }
                     if (typeof backend.setRotationMode === "function") {
-                        backend.setRotationMode(targetKey);
+                        backend.setRotationMode(targetKey, false, "qt_header");
                     } else {
                         backend.toggleRotation();
                     }

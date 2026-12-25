@@ -29,6 +29,7 @@ if PROJECT_ROOT not in sys.path:
 from core.fleet_sync import (
     FleetSyncGuard,
     decrypt_account_sync_record,
+    decrypt_account_sync_record_v2,
     email_fingerprint,
     encrypt_account_sync_record,
 )
@@ -80,7 +81,7 @@ class TestV590LanSyncAndPageSize(unittest.TestCase):
 
     def test_two_peer_unblock_sync_heals_blocked_host_and_respects_tombstones(self):
         """When Host 01 unblocks alpha/beta, Host 03 auto-heals over LAN while preserving local device_profile and tombstones."""
-        with tempfile.TemporaryDirectory() as td:
+        with patch.dict(os.environ, {"ANTIGRAVITY_FLEET_SECRET": "v594-lan-sync-test-secret"}, clear=False), tempfile.TemporaryDirectory() as td:
             dir_03 = os.path.join(td, "host03")
             dir_01 = os.path.join(td, "host01")
             os.makedirs(os.path.join(dir_03, "data"), exist_ok=True)
@@ -218,7 +219,14 @@ class TestV590LanSyncAndPageSize(unittest.TestCase):
                 peer_bundle_from_03 = g03.build_account_sync_bundle()
                 for item in peer_bundle_from_03["items"]:
                     if item["fp"] == email_fingerprint("beta.user@example.com"):
-                        dec = decrypt_account_sync_record("beta.user@example.com", item["blob"])
+                        dec = decrypt_account_sync_record_v2(
+                            "beta.user@example.com",
+                            item["blob"],
+                            b"v594-lan-sync-test-secret",
+                            peer_bundle_from_03["node_uid"],
+                            peer_bundle_from_03["state_epoch"],
+                        )
+                        self.assertIsNotNone(dec)
                         self.assertTrue(dec["validation_blocked"])
                         changed, tags = merge_synced_account_state(host01_state["accounts"]["beta.user@example.com"], dec)
                         self.assertTrue(changed)

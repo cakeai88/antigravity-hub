@@ -526,5 +526,12 @@
   "Check": "Check",
   "Update Alerts": "Update Alerts",
   "Auto-Update": "Auto-Update",
-  "Risk Accepted": "Risk Accepted"
+  "Risk Accepted": "Risk Accepted",
+  "Auto-rotation is off": "Auto-rotation is off",
+  "Auto-rotation is off (%1)": "Auto-rotation is off (%1)",
+  "Enable": "Enable",
+  "Manual lock active (%1 left)": "Manual lock active (%1 left)",
+  "Disable Auto-Rotation": "Disable Auto-Rotation",
+  "Switch to manual mode and turn off automatic account rotation?": "Switch to manual mode and turn off automatic account rotation?",
+  "Turn Off": "Turn Off"
 }

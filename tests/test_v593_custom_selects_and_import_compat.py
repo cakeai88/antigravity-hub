@@ -104,7 +104,7 @@ class TestV593UniversalImportCompatibility(unittest.TestCase):
                     "paid_tier_id": "g1-ultra-tier",
                     "paid_tier_name": "Google AI Ultra",
                     "tier_display": "20x ULTRA",
-                    "refresh_token": "1//0gUltraRefreshToken123456",
+                    "refresh_token": "dummy_rt_ultra_123456",
                     "proxy_url": "http://127.0.0.1:7890",
                     "gemini": {"quota_5h": 0.9, "quota_weekly": 0.85, "reset_time_5h": "2026-12-14T00:00:00Z"},
                     "claude": {"quota_5h": 0.8, "quota_weekly": 0.75, "reset_time_5h": "2026-12-14T00:00:00Z"},
@@ -113,7 +113,7 @@ class TestV593UniversalImportCompatibility(unittest.TestCase):
                     "email": "free_one@example.com",
                     "tier": "FREE",
                     "has_5h": False,
-                    "refresh_token": "1//0gFreeRefreshToken123456",
+                    "refresh_token": "dummy_rt_free_123456",
                     "gemini": {"quota_5h": None, "quota_weekly": 0.7},
                     "claude": {"quota_5h": None, "quota_weekly": 0.0},
                 },
@@ -141,7 +141,7 @@ class TestV593UniversalImportCompatibility(unittest.TestCase):
                     "email": "tools_a@example.com",
                     "token": {
                         "access_token": "ya29.tools_access_token_123",
-                        "refresh_token": "1//0gToolsRefreshTokenA123",
+                        "refresh_token": "dummy_rt_tools_a123",
                         "expiry_timestamp": 1800000000,
                     },
                     "quota": {
@@ -154,7 +154,7 @@ class TestV593UniversalImportCompatibility(unittest.TestCase):
                 {
                     "accountEmail": "camel_b@example.com",
                     "oauth": {
-                        "refreshToken": "1//0gCamelRefreshTokenB456",
+                        "refreshToken": "dummy_rt_camel_b456",
                         "expiresAt": 1800000000000,
                     },
                     "isUltra": True,
@@ -178,7 +178,7 @@ class TestV593UniversalImportCompatibility(unittest.TestCase):
             "  // exported by user\n"
             "  \"user_bom@example.com\": {\n"
             "    /* nested credential */\n"
-            "    \"refresh_token\": \"1//0gBomRefreshToken123456\",\n"
+            "    \"refresh_token\": \"dummy_rt_bom_123456\",\n"
             "    \"tier\": \"PRO\",\n"
             "  },\n"
             "}\n"
@@ -187,20 +187,20 @@ class TestV593UniversalImportCompatibility(unittest.TestCase):
         self.assertEqual(res["valid_count"], 1)
         self.assertIn("user_bom@example.com", res["accounts"])
 
-        utf16_bytes = json.dumps({"email": "utf16@example.com", "refresh_token": "1//0gUtf16RefreshToken99"}).encode("utf-16")
+        utf16_bytes = json.dumps({"email": "utf16@example.com", "refresh_token": "dummy_rt_utf16_99"}).encode("utf-16")
         res16 = importer.parse_accounts_data_detailed(utf16_bytes)
         self.assertEqual(res16["valid_count"], 1)
         self.assertIn("utf16@example.com", res16["accounts"])
 
     def test_email_to_token_string_map(self):
         payload = json.dumps({
-            "map_a@example.com": "1//0gDirectTokenMapA123456",
+            "map_a@example.com": "dummy_rt_map_a_123456",
             "map_b@example.com": "ya29.DirectAccessTokenMapB123456",
         })
         res = importer.parse_accounts_data_detailed(payload)
         self.assertEqual(res["detected_format"], "email_map")
         self.assertEqual(res["valid_count"], 2)
-        self.assertEqual(res["accounts"]["map_a@example.com"]["refresh_token"], "1//0gDirectTokenMapA123456")
+        self.assertEqual(res["accounts"]["map_a@example.com"]["refresh_token"], "dummy_rt_map_a_123456")
         self.assertEqual(res["accounts"]["map_b@example.com"]["access_token"], "ya29.DirectAccessTokenMapB123456")
 
     def test_jsonl_and_concatenated_json_stream(self):
@@ -251,7 +251,7 @@ class TestV593UniversalImportCompatibility(unittest.TestCase):
             },
             {
                 "name": "batch.csv",
-                "content": "email,refresh_token\ndup@example.com,1//0gBetterRefreshToken999\nextra@example.com,1//0gExtraToken888\n",
+                "content": "email,refresh_token\ndup@example.com,dummy_rt_better_999\nextra@example.com,1//0gExtraToken888\n",
             },
             {
                 "name": "notes.txt",
@@ -262,7 +262,7 @@ class TestV593UniversalImportCompatibility(unittest.TestCase):
         self.assertEqual(res["detected_format"], "multi_file")
         self.assertEqual(res["valid_count"], 3)
         self.assertEqual(res["duplicate_count"], 1)
-        self.assertEqual(res["accounts"]["dup@example.com"]["refresh_token"], "1//0gBetterRefreshToken999")
+        self.assertEqual(res["accounts"]["dup@example.com"]["refresh_token"], "dummy_rt_better_999")
 
         bin_res = importer.parse_accounts_data_detailed(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
         self.assertEqual(bin_res["valid_count"], 0)
@@ -336,7 +336,7 @@ class TestV593ImportHttpEndpointsE2E(unittest.TestCase):
             "files": [
                 {
                     "name": "mixed.csv",
-                    "content": "email,refresh_token,tier\nexisting@example.com,1//0gUpdatedExistingToken,PRO\nnew_ultra@example.com,1//0gUltraToken123456,20x_ultra\n",
+                    "content": "email,refresh_token,tier\nexisting@example.com,dummy_rt_updated_existing,PRO\nnew_ultra@example.com,1//0gUltraToken123456,20x_ultra\n",
                 }
             ],
         }
@@ -362,7 +362,7 @@ class TestV593ImportHttpEndpointsE2E(unittest.TestCase):
         with open(self.accounts_path, "r", encoding="utf-8") as f:
             after_disk = json.load(f)
         self.assertEqual(len(after_disk["accounts"]), 3)
-        self.assertEqual(after_disk["accounts"]["existing@example.com"]["refresh_token"], "1//0gUpdatedExistingToken")
+        self.assertEqual(after_disk["accounts"]["existing@example.com"]["refresh_token"], "dummy_rt_updated_existing")
         self.assertTrue(after_disk["accounts"]["new_ultra@example.com"].get("is_ultra"))
         self.assertIn("pasted_new@example.com", after_disk["accounts"])
 

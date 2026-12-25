@@ -30,6 +30,9 @@ Dialog {
     property string initialThemeMode: "system"
     property string initialLang: "system"
     property bool initialMasked: false
+    property string initialRotMode: "off"
+    property bool settingsLoaded: false
+    property bool userChangedRotMode: false
     property bool savedApplied: false
     property bool _syncingCombos: false
     property bool tosRiskAcknowledged: false
@@ -115,7 +118,13 @@ Dialog {
     readonly property color text3Col: (theme && theme.text3 && theme.text3.charAt(0) === '#') ? theme.text3 : (isLight ? "#5A625D" : "#98B2A6")
 
     function normalizeRotationMode(rawMode) {
-        var m = (rawMode || "off").toLowerCase();
+        var m = String(rawMode || "").trim().toLowerCase();
+        if (!m || m === "off") {
+            return "off";
+        }
+        if (m === "gemini" || m === "ultra_only" || m === "pro_only" || m === "opus_55" || m === "free_only") {
+            return m;
+        }
         if (m === "paid_pro" || m === "paid_pro_only" || m === "all_pro" || m === "all_pro_only" || m === "pro") {
             return "pro_only";
         }
@@ -128,7 +137,7 @@ Dialog {
         if (m === "free") {
             return "free_only";
         }
-        return m;
+        return "off";
     }
 
     function anyComboPopupOpen() {
@@ -439,11 +448,14 @@ Dialog {
     }
 
     function loadCurrentSettings() {
+        settingsLoaded = false;
+        userChangedRotMode = false;
         var s = (backend && backend.settings) ? backend.settings : {};
 
         // 1. Auto-Rotation Mode (6 canonical modes, safe default "off")
-        var rawMode = s.rotation_mode || (backend ? backend.rotationMode : "off");
+        var rawMode = s.rotation_mode || s.mode || (backend ? backend.rotationMode : "off");
         selectedRotMode = normalizeRotationMode(rawMode);
+        initialRotMode = selectedRotMode;
 
         // 2. Rotation Strategy (never fall back to backend.rotationMode)
         selectedStrategy = s.rotation_strategy || "highest-quota";
@@ -498,12 +510,16 @@ Dialog {
 
         // Sync all 5 ComboBoxes from canonical state properties
         restoreAllComboSelections();
+        settingsLoaded = true;
         if (backend && typeof backend.checkForUpdates === "function") {
             backend.checkForUpdates(false);
         }
     }
 
     function saveAndApply() {
+        if (!root.settingsLoaded) {
+            return;
+        }
         closeOpenComboPopup();
         if (root.requiresRiskAck) {
             riskAckHighlighted = true;
@@ -533,7 +549,6 @@ Dialog {
         tosRiskAcknowledged = ackedRisk;
 
         var payload = {
-            "mode": chosenRotMode,
             "rotation_strategy": chosenStrat,
             "gemini_threshold": gemThresh,
             "claude_threshold": claudeThresh,
@@ -550,6 +565,10 @@ Dialog {
             "update_notify_enabled": Boolean(updateNotifySwitch.checked),
             "auto_update_enabled": Boolean(autoUpdateSwitch.checked)
         };
+        if (root.userChangedRotMode) {
+            payload["mode"] = chosenRotMode;
+            payload["source"] = "qt_settings";
+        }
 
         // 1. Immediately apply Theme Mode live
         if (theme) {
@@ -1059,9 +1078,11 @@ Dialog {
                                         ]
                                         onModelChanged: root.syncComboToValue(rotationModeCombo, root.selectedRotMode, 5)
                                         onActivated: function(idx) {
+                                            if (root._syncingCombos || !root.settingsLoaded) return;
                                             var tIdx = (idx !== undefined && idx >= 0 && idx < model.length) ? idx : currentIndex;
                                             if (tIdx >= 0 && tIdx < model.length) {
                                                 root.selectedRotMode = model[tIdx].value;
+                                                root.userChangedRotMode = (root.selectedRotMode !== root.initialRotMode);
                                             }
                                         }
                                     }

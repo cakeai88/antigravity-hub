@@ -11,6 +11,7 @@ core/rotator.py - Antigravity 5 小时配额看门狗与瀑布级联轮转守护
 5. 自动串联物理钥匙串热切号与 Teamwork 零 UI 断点接力。
 """
 
+import inspect
 import os
 import sys
 import time
@@ -30,6 +31,8 @@ from .switcher import (
 from .recovery import AntigravitySessionRecoveryManager
 
 logger = logging.getLogger("QuotaRotator")
+
+ROTATOR_COOLDOWNS_PATH = os.path.join(BASE_DATA_DIR, "rotator_cooldowns.json")
 
 EXHAUSTED_EPS = 0.0001          # 周额度彻底耗尽物理门禁 (<= 0.01% -> 真 0% 才切)
 H5_PREEMPTIVE_CUT_THRESH = 0.009  # 5H 预切安全底线 (<= 0.9%，Hub 界面 < 1% 显示 0%，不留一堆 1% 且提前切号避开 429)
@@ -379,7 +382,8 @@ class AntigravityQuotaRotator:
         self.data_dir = data_dir
         self.switcher = AntigravityPhysicalManager(data_dir=self.data_dir)
         self.recovery = AntigravitySessionRecoveryManager()
-        self.exhausted_cooldown_map: Dict[str, float] = {}
+        self._cooldowns_path = os.path.join(self.data_dir, "rotator_cooldowns.json")
+        self.exhausted_cooldown_map: Dict[str, float] = self._load_cooldowns()
         self.last_full_refresh_ts: float = 0.0
         self.log_watcher = PassiveLog429Watcher()
         self._last_seen_bucket: Dict[Tuple[str, str], Tuple[float, float]] = {}
@@ -447,8 +451,49 @@ class AntigravityQuotaRotator:
                 pass
         return False
 
+    def _load_cooldowns(self) -> Dict[str, float]:
+        """启动加载持久化的冷却映射并过滤已过期条目。"""
+        path = getattr(self, "_cooldowns_path", os.path.join(self.data_dir, "rotator_cooldowns.json"))
+        if not os.path.isfile(path):
+            return {}
+        now_ts = time.time()
+        loaded: Dict[str, float] = {}
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                for email, val in raw.items():
+                    ts = _safe_float(val, 0.0)
+                    if ts > now_ts:
+                        loaded[str(email)] = ts
+        except Exception as ex:
+            logger.debug(f"加载冷却映射异常: {ex}")
+        return loaded
+
+    def _save_cooldowns(self) -> bool:
+        """原子持久化冷却映射至 rotator_cooldowns.json (写临时文件 + flush + fsync + os.replace)。"""
+        path = getattr(self, "_cooldowns_path", os.path.join(self.data_dir, "rotator_cooldowns.json"))
+        now_ts = time.time()
+        payload = {
+            str(email): float(ts)
+            for email, ts in list(self.exhausted_cooldown_map.items())
+            if _safe_float(ts, 0.0) > now_ts
+        }
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+            tmp_path = f"{path}.tmp.{os.getpid()}.{time.time()}"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, path)
+            return True
+        except Exception as ex:
+            logger.debug(f"持久化冷却映射异常: {ex}")
+            return False
+
     def get_manual_lock(self) -> Optional[Dict[str, Any]]:
-        """检查是否存在有效的人工干预保护锁"""
+        """检查是否存在有效的人工干预保护锁，过期时顺手清理锁文件。"""
         lock_path = os.path.join(self.data_dir, "manual_override_lock.json")
         if not os.path.exists(lock_path):
             if self.data_dir == BASE_DATA_DIR and os.path.exists(MANUAL_OVERRIDE_LOCK_PATH):
@@ -460,6 +505,12 @@ class AntigravityQuotaRotator:
                 data = json.load(f)
             if data.get("locked_until", 0) > time.time():
                 return data
+            try:
+                os.remove(lock_path)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                pass
             return None
         except Exception:
             return None
@@ -843,6 +894,7 @@ class AntigravityQuotaRotator:
                             bkt_obj["quota_weekly"] = 0.0
                         if ev_bkt == primary_bkt:
                             self.exhausted_cooldown_map[active_email] = until_ts
+                            self._save_cooldowns()
                         self.switcher.save_hub_accounts(hub_data)
 
         # 1. 优先从运行中的本地 language_server 实时同步当前活跃账号配额 (0 外部 HTTP 开销)
@@ -927,11 +979,11 @@ class AntigravityQuotaRotator:
         check_wk = _safe_float(bucket_info.get("quota_weekly", 1.0), 1.0)
         cd_until = float(bucket_info.get("cooldown_until") or 0.0)
         if cd_until <= now_ts:
-            wk_rst_ts = _parse_reset_ts(bucket_info.get("reset_time_weekly", bucket_info.get("reset_time", "")), now_ts=now_ts)
-            if wk_rst_ts > 0 and wk_rst_ts <= (now_ts - 60):
+            wk_rst_ts = _parse_reset_ts(bucket_info.get("reset_time_weekly", bucket_info.get("reset_time", "")), now_ts=0.0)
+            if wk_rst_ts < float("inf") and wk_rst_ts > 0 and wk_rst_ts <= (now_ts - 60):
                 check_wk = 1.0
-            h5_rst_ts = _parse_reset_ts(bucket_info.get("reset_time_5h", ""), now_ts=now_ts)
-            if h5_rst_ts > 0 and h5_rst_ts <= (now_ts - 60):
+            h5_rst_ts = _parse_reset_ts(bucket_info.get("reset_time_5h", ""), now_ts=0.0)
+            if h5_rst_ts < float("inf") and h5_rst_ts > 0 and h5_rst_ts <= (now_ts - 60):
                 check_5h = 1.0
         if check_wk <= EXHAUSTED_EPS:
             check_5h = 0.0
@@ -1081,7 +1133,21 @@ class AntigravityQuotaRotator:
             logger.debug(f"多机协同抢号跳过: {e}")
 
         logger.info(f"🚀 [自动瀑布切号] 触发账号平滑轮换 ({rot_strategy}): {active_email} -> {next_email}")
-        ok, msg = self.switcher.switch_account(next_email, force_hot_switch=True, inject_recovery=True)
+        switch_kwargs: Dict[str, Any] = {
+            "force_hot_switch": True,
+            "inject_recovery": True,
+        }
+        try:
+            sig_params = inspect.signature(self.switcher.switch_account).parameters
+            if "is_auto_rotation" in sig_params:
+                switch_kwargs["is_auto_rotation"] = True
+            elif "allow_cold_restart" in sig_params:
+                switch_kwargs["allow_cold_restart"] = False
+            elif "cold_restart" in sig_params:
+                switch_kwargs["cold_restart"] = False
+        except (TypeError, ValueError):
+            pass
+        ok, msg = self.switcher.switch_account(next_email, **switch_kwargs)
         if fleet_guard is not None:
             try:
                 fleet_guard.finish_claim(next_email if ok else active_email)
@@ -1104,6 +1170,7 @@ class AntigravityQuotaRotator:
                 if raw_h5_rst < float("inf") and 0 < (raw_h5_rst - now_post) <= 6 * 3600:
                     cd_sec = float(max(60, int(raw_h5_rst - now_post) + 15))
             self.exhausted_cooldown_map[active_email] = now_post + cd_sec
+            self._save_cooldowns()
             if getattr(self, "log_watcher", None) is not None:
                 self.log_watcher.anchor_eof()
             logger.info(f"✅ {msg}")
@@ -1111,6 +1178,7 @@ class AntigravityQuotaRotator:
         else:
             # 目标切换失败，短冷却 5 分钟避免死循环撞墙
             self.exhausted_cooldown_map[next_email] = time.time() + 300.0
+            self._save_cooldowns()
             logger.error(f"❌ 切换账号失败: {msg}")
             return False
 

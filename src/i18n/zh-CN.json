@@ -520,5 +520,12 @@
   "Check": "检查更新",
   "Update Alerts": "更新提示",
   "Auto-Update": "自动升级",
-  "Risk Accepted": "已确认风险"
+  "Risk Accepted": "已确认风险",
+  "Auto-rotation is off": "自动轮换已关闭",
+  "Auto-rotation is off (%1)": "自动轮换已关闭 (%1)",
+  "Enable": "开启",
+  "Manual lock active (%1 left)": "手动锁定中 (剩余 %1)",
+  "Disable Auto-Rotation": "关闭自动轮换",
+  "Switch to manual mode and turn off automatic account rotation?": "确认切换为手动模式并关闭自动轮换？",
+  "Turn Off": "确认关闭"
 }
