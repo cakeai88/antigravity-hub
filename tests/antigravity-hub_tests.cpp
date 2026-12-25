@@ -1668,10 +1668,13 @@ void AntigravityHubTests::v250WindowGeometryLockInvariants() {
     QCOMPARE(win->property("minimumWidth").toInt(), 544);
     QCOMPARE(win->property("maximumWidth").toInt(), 544);
     QCOMPARE(win->property("minimumHeight").toInt(), 496);
-    // 14 个账号自适应高度: 154 + 14 * 38 = 686px
+    // 14 个账号自适应高度: 154 + 14 * 38 + extraChromeHeight (受限于 screenMaxContentHeight)
+    const int maxScreenH = win->property("screenMaxContentHeight").toInt();
+    const int extraH = win->property("extraChromeHeight").toInt();
+    const int expectedH = qMin(maxScreenH, 154 + 14 * 38 + extraH);
     QCOMPARE(win->property("adaptiveVisibleRows").toInt(), 14);
-    QCOMPARE(win->property("adaptiveWindowHeight").toInt(), 154 + 14 * 38);
-    QCOMPARE(win->height(), 154 + 14 * 38);
+    QCOMPARE(win->property("adaptiveWindowHeight").toInt(), expectedH);
+    QCOMPARE(win->height(), expectedH);
 
     win->show();
     QCoreApplication::processEvents();
@@ -2717,9 +2720,11 @@ void AntigravityHubTests::v431AdaptiveHeightAndScrollbarInvariants() {
     QVERIFY(win1 != nullptr);
     QCOMPARE(win1->property("minimumWidth").toInt(), 544);
     QCOMPARE(win1->property("minimumHeight").toInt(), 496);
-    // Case A: 1 个账号 -> 落到最小自适应高度 9 行 (496px) 保障弹窗完整可见
+    // Case A: 1 个账号 -> 落到最小自适应高度 9 行 (496px + extraChromeHeight) 保障弹窗完整可见
+    const int maxScreenH1 = win1->property("screenMaxContentHeight").toInt();
+    const int extraH1 = win1->property("extraChromeHeight").toInt();
     QCOMPARE(win1->property("adaptiveVisibleRows").toInt(), 9);
-    QCOMPARE(win1->height(), 154 + 9 * 38);
+    QCOMPARE(win1->height(), qMin(maxScreenH1, 154 + 9 * 38 + extraH1));
 
     // Case B: 20 个账号（单页上限），依然锁定 15 行固定高度 814px（右侧滚动条激活）
     QJsonObject accs20;
@@ -2765,10 +2770,14 @@ void AntigravityHubTests::v431AdaptiveHeightAndScrollbarInvariants() {
 
     QQuickWindow *win20 = qobject_cast<QQuickWindow*>(root20.data());
     QVERIFY(win20 != nullptr);
-    // Case B: 20 个账号 (单页上限) -> 自适应 20 行 (914px，若屏幕高度更小则自动限幅)
+    // Case B: 20 个账号 (单页上限) -> 自适应 20 行 (914px + extraChromeHeight，若屏幕高度更小则自动限幅)
+    const int maxScreenH20 = win20->property("screenMaxContentHeight").toInt();
+    const int extraH20 = win20->property("extraChromeHeight").toInt();
+    const int expectedH20 = qMin(maxScreenH20, 154 + 20 * 38 + extraH20);
     QCOMPARE(win20->property("adaptiveVisibleRows").toInt(), 20);
     QCOMPARE(win20->height(), win20->property("adaptiveWindowHeight").toInt());
-    QVERIFY2(win20->height() >= 496 && win20->height() <= 154 + 20 * 38, "20-row adaptive height out of range");
+    QCOMPARE(win20->height(), expectedH20);
+    QVERIFY2(win20->height() >= 496 && win20->height() <= 154 + 20 * 38 + extraH20, "20-row adaptive height out of range");
 
     // Case C: 25 个账号 -> 单页最多 20 行 (914px)，超出翻页
     QJsonObject accs25 = accs20;
@@ -3970,8 +3979,63 @@ void AntigravityHubTests::v571FullSettingsAndInteractiveUiInvariants() {
         af.close();
     }
 
+    // Mount a lightweight local mock HTTP server so POST /api/settings returns 200 OK
+    // and BackendController::saveSettings commits changes instead of rolling back.
+    QTcpServer mockServer;
+    int settingsPostCount = 0;
+    QByteArray currentSettingsJson = QByteArrayLiteral(
+        R"({"language":"zh-CN","theme_mode":"light","account_mask":true,"quota_stale_refresh_sec":3600,"rotation_strategy":"round-robin","tos_risk_acknowledged":true})"
+    );
+    QByteArray currentRotationJson = QByteArrayLiteral(
+        R"({"mode":"ultra_only","enabled":true,"policy":"ultra_only"})"
+    );
+    QObject::connect(&mockServer, &QTcpServer::newConnection, &mockServer, [&]() {
+        while (QTcpSocket *sock = mockServer.nextPendingConnection()) {
+            QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock]() {
+                const QByteArray raw = sock->readAll();
+                const int lineEnd = raw.indexOf("\r\n");
+                const QString reqLine = QString::fromUtf8(lineEnd > 0 ? raw.left(lineEnd) : raw);
+                const int bodyIdx = raw.indexOf("\r\n\r\n");
+                const QByteArray reqBody = (bodyIdx >= 0) ? raw.mid(bodyIdx + 4) : QByteArray();
+
+                QByteArray jsonResp = QByteArrayLiteral(R"({"ok":true})");
+                if (reqLine.startsWith(QLatin1String("GET /api/settings"))) {
+                    jsonResp = currentSettingsJson;
+                } else if (reqLine.startsWith(QLatin1String("GET /api/rotation"))) {
+                    jsonResp = currentRotationJson;
+                } else if (reqLine.startsWith(QLatin1String("POST /api/settings"))) {
+                    ++settingsPostCount;
+                    if (!reqBody.isEmpty()) {
+                        currentSettingsJson = reqBody;
+                        jsonResp = reqBody;
+                        const QJsonDocument postDoc = QJsonDocument::fromJson(reqBody);
+                        if (postDoc.isObject() && postDoc.object().contains(QStringLiteral("mode"))) {
+                            const QString newMode = postDoc.object().value(QStringLiteral("mode")).toString();
+                            currentRotationJson = QJsonDocument(QJsonObject{
+                                {QStringLiteral("mode"), newMode},
+                                {QStringLiteral("enabled"), newMode != QStringLiteral("off")},
+                                {QStringLiteral("policy"), newMode}
+                            }).toJson(QJsonDocument::Compact);
+                        }
+                    }
+                }
+                QByteArray httpResp;
+                httpResp.append("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ");
+                httpResp.append(QByteArray::number(jsonResp.size()));
+                httpResp.append("\r\nConnection: close\r\n\r\n");
+                httpResp.append(jsonResp);
+                sock->write(httpResp);
+                sock->flush();
+                sock->disconnectFromHost();
+            });
+            QObject::connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+        }
+    });
+    QVERIFY(mockServer.listen(QHostAddress::LocalHost, 0));
+
     qputenv("ANTIGRAVITY_HUB_DIR", tempDir.path().toLocal8Bit());
-    qputenv("ANTIGRAVITY_HUB_BASE_URL", "http://127.0.0.1:1");
+    qputenv("ANTIGRAVITY_HUB_BASE_URL",
+            QStringLiteral("http://127.0.0.1:%1").arg(mockServer.serverPort()).toUtf8());
 
     // 2. Verify BackendController synchronously hydrates persisted settings from disk BEFORE QML loads
     BackendController backend;
@@ -4135,7 +4199,8 @@ void AntigravityHubTests::v571FullSettingsAndInteractiveUiInvariants() {
     QCOMPARE(savedPayload.value(QStringLiteral("mode")).toString(), QStringLiteral("pro_only"));
     QCOMPARE(savedPayload.value(QStringLiteral("theme_mode")).toString(), QStringLiteral("dark"));
     QCOMPARE(savedPayload.value(QStringLiteral("quota_stale_refresh_sec")).toInt(), 0);
-    QCOMPARE(backend.rotationMode(), QStringLiteral("pro_only"));
+    QTRY_VERIFY_WITH_TIMEOUT(settingsPostCount >= 1, 1500);
+    QTRY_COMPARE_WITH_TIMEOUT(backend.rotationMode(), QStringLiteral("pro_only"), 1500);
 
     // 7. Reset Filters button on empty filter state must actually reset proxyModel filters
     proxyModel.setFilterText(QStringLiteral("nonexistent_user_xyz"));

@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -28,7 +29,7 @@ class TestV593MacOSFilePickerAndCustomUI(unittest.TestCase):
         self.assertIn("completionHandler(panel.urls)", src)
         self.assertIn("completionHandler(nil)", src)
 
-        if shutil.which("swiftc"):
+        if sys.platform == "darwin" and shutil.which("swiftc"):
             res = subprocess.run(
                 ["swiftc", "-typecheck", str(swift_path)],
                 capture_output=True,
