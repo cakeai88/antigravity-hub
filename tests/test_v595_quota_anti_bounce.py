@@ -73,9 +73,11 @@ def test_is_stale_same_window_regression_cases():
     # Window switch (beyond tolerance or old expired) -> False
     assert is_stale_same_window_regression(0.61, active_rst, 0.85, next_window_rst, now_ts=now) is False
     assert is_stale_same_window_regression(0.61, expired_rst, 0.85, active_rst, now_ts=now) is False
-    # Global or full reset (>= 0.98) -> False
-    assert is_stale_same_window_regression(0.61, active_rst, 0.99, active_rst, now_ts=now) is False
-    assert is_stale_same_window_regression(0.0, active_rst, 1.0, active_rst, now_ts=now, allow_zero_recovery=False) is False
+    # Global or full reset (>= 0.98) gated by allow_zero_recovery
+    assert is_stale_same_window_regression(0.61, active_rst, 0.99, active_rst, now_ts=now, allow_zero_recovery=True) is False
+    assert is_stale_same_window_regression(0.61, active_rst, 0.999998, active_rst, now_ts=now, allow_zero_recovery=False) is True
+    assert is_stale_same_window_regression(0.0, active_rst, 1.0, active_rst, now_ts=now, allow_zero_recovery=False) is True
+    assert is_stale_same_window_regression(0.0, active_rst, 1.0, active_rst, now_ts=now, allow_zero_recovery=True) is False
     # Zero recovery control
     assert is_stale_same_window_regression(0.0, active_rst, 0.85, active_rst, now_ts=now, allow_zero_recovery=False) is True
     assert is_stale_same_window_regression(0.0, active_rst, 0.85, active_rst, now_ts=now, allow_zero_recovery=True) is False

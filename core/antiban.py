@@ -489,9 +489,9 @@ def is_stale_same_window_regression(
     """
     判定新配额读数是否为同一活跃重置窗口内的陈旧向上回弹：
     - 仅当 old_val 与 new_val 均为数值、两侧重置时刻均为未来且差值在 window_tol_sec 内时生效；
-    - 新值达到 global_reset_floor (>= 0.98) 视作全局重置/满额恢复，绝不拦截；
-    - 若 allow_zero_recovery=True 且 old_val <= 0.005，允许权威刷新修复假零；
-    - 若 allow_zero_recovery=False，拦截陈旧读数把已耗尽 0% 账号抬回高比例。
+    - 仅权威刷新（allow_zero_recovery=True，如 live_api 或 forceRefresh=True）允许同窗口全局重置至 >= global_reset_floor；
+    - 缓存或友机读数（allow_zero_recovery=False）严禁拿陈旧 0.99 至 1.0 快照把已消耗或耗尽账号抬回满额；
+    - 若 allow_zero_recovery=True 且 old_val <= 0.005，允许权威刷新修复假零。
     """
     if old_val is None or new_val is None or isinstance(old_val, bool) or isinstance(new_val, bool):
         return False
@@ -509,7 +509,7 @@ def is_stale_same_window_regression(
     if abs(new_rst_ts - old_rst_ts) > float(window_tol_sec):
         return False
 
-    if new_f >= float(global_reset_floor):
+    if allow_zero_recovery and new_f >= float(global_reset_floor):
         return False
     if allow_zero_recovery and old_f <= 0.005:
         return False

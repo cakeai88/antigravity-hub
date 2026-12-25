@@ -1085,6 +1085,7 @@ class HubEngine:
         self._global_reset_ts: int = 0
         self._global_reset_candidates: List[int] = []
         self._last_ls_force_ts: float = time.time()
+        self._ls_zero_streak: Dict[Tuple[str, str], int] = {}
         self._last_ls_save_ts: float = 0.0
         self._last_global_reconcile_ts: float = 0.0
         self._expired_probe_backoff: Dict[str, float] = {}
