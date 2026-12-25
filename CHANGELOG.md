@@ -4,6 +4,20 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.9.4] - 2026-12-25
+
+### Added
+- **Antigravity v2.43.1 Unified Session Slot Contract SSOT (`core/credential_contract.py`)**: Centralized slot handling with Strict Legacy-Slot Canonicalization (`legacy_10710` writes plus native `removeUnified()`), a `unified_884` anti-poisoning gate, and the live file-based fallback toggle `DISABLE_V243_UNIFIED_SYNC`.
+- **Static Gates, Bundle Verification & Regression Suites (`scripts/check_static_gates.py`, `scripts/verify_app_bundle_sync.py`, `tests/conftest.py`)**: Added static quality gates, `.app` bundle hash synchronization checks, full test sandbox isolation via `tests/conftest.py`, and 5 `v594` regression test suites.
+
+### Fixed
+- **Cross-Process Locking & In-Memory 2PC Switch Ledger**: Unified `KeychainFileLock`, `HubAccountsFileLock`, and redacted `SwitchStateStore` with an in-memory two-phase commit snapshot and deferred commit ledger, eliminating deadlocks and plaintext residue.
+- **Language Server Mismatch, Relay Accuracy & Electron Safety**: Fixed LS mismatch false-success and misrouted session relays, and enforced that automatic rotation never terminates Electron.
+- **Server Hygiene, Auth/Network Separation & Direct Loopback/LAN (`hub/server.py`)**: Cleared `F821` undefined names (`jf` and `Set`), separated transient network exceptions from `HTTP 401`, blocked false green lights, and bypassed proxies for all loopback and LAN traffic.
+- **Daemon Liveness, Stale State Cleanup & Cooldown Self-Healing**: Added quadruple daemon liveness verification with stale `hub_*.json` cleanup, durable cooldown persistence, and `wk_rst_ts` self-healing.
+- **macOS Updater Ordering & Fleet Sync Authenticated Encryption**: Updated the macOS updater to run health probes before removing backups and invoking `open -a` (preventing port 18088 preemption false rollbacks); hardened `fleet_sync` with keyless credential stripping and `v2:` authenticated encryption.
+- **Unified 6-State UI/API Contract & Bilingual i18n**: Standardized the 6-state rotation contract across UI and API (empty defaults to `off`, invalid values return `400`, with source auditing), restored the manual-lock unlock pill and `off`-state banner, made ToS acknowledgment atomic, and completed bilingual i18n coverage.
+
 ## [5.9.3] - 2026-12-13
 
 ### Added
