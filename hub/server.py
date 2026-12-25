@@ -1816,6 +1816,7 @@ class HubEngine:
 
         updated_any = False
         touched_emails: Set[str] = set()
+        forced_emails: Set[str] = set()
         for d_info in find_live_daemon_entries(daemon_dir):
             try:
                 pid = d_info.get("pid")
@@ -2084,6 +2085,8 @@ class HubEngine:
                     with credential_contract.direct_urlopen(q_req, timeout=3) as q_resp:
                         q_res = json.loads(q_resp.read().decode("utf-8", errors="ignore"))
                         q_groups = q_res.get("response", {}).get("groups", [])
+                        if do_ls_force:
+                            forced_emails.add(email)
                         _apply_ls_summary_groups(q_groups, force_flag=do_ls_force, now_ts_val=now_ls)
                 except Exception as qe:
                     logger.debug(f"本地 language_server RetrieveUserQuotaSummary 直连探测跳过: {qe}")
@@ -2185,6 +2188,7 @@ class HubEngine:
                                     now_force_ts = time.time()
                                     self._last_ls_force_ts = now_force_ts
                                     do_ls_force = True
+                                    forced_emails.add(email)
                                     if f_groups:
                                         _apply_ls_summary_groups(f_groups, force_flag=True, now_ts_val=now_force_ts)
                             except Exception as fe:
@@ -2302,6 +2306,7 @@ class HubEngine:
                 for em_k in touched_emails:
                     acc_v = accounts.get(em_k)
                     if em_k in latest_accounts and isinstance(acc_v, dict):
+                        allow_recovery = (em_k in forced_emails)
                         cur_disk_acc = latest_accounts[em_k]
                         if isinstance(cur_disk_acc, dict):
                             for bkt_k in ("gemini", "claude"):
@@ -2316,7 +2321,7 @@ class HubEngine:
                                         new_b.get("quota_5h"),
                                         new_b.get("reset_time_5h"),
                                         now_merge,
-                                        allow_zero_recovery=False,
+                                        allow_zero_recovery=allow_recovery,
                                     ):
                                         merged_b["quota_5h"] = cur_b.get("quota_5h")
                                         merged_b["reset_time_5h"] = cur_b.get("reset_time_5h", "")
@@ -2330,7 +2335,7 @@ class HubEngine:
                                         new_b.get("quota_weekly"),
                                         new_wr,
                                         now_merge,
-                                        allow_zero_recovery=False,
+                                        allow_zero_recovery=allow_recovery,
                                     ):
                                         merged_b["quota_weekly"] = cur_b.get("quota_weekly")
                                         merged_b["reset_time_weekly"] = cur_b.get("reset_time_weekly", "")
@@ -2347,7 +2352,7 @@ class HubEngine:
                                     new_g4.get("quota_weekly"),
                                     new_g4.get("reset_time_weekly"),
                                     now_merge,
-                                    allow_zero_recovery=False,
+                                    allow_zero_recovery=allow_recovery,
                                 ):
                                     merged_g4 = dict(new_g4)
                                     merged_g4["quota_weekly"] = cur_g4.get("quota_weekly")
@@ -4572,6 +4577,7 @@ class HubEngine:
 
             def _worker(indexed_item):
                 idx, (email, acc) = indexed_item
+                base_disk_ref_ts = int(acc.get("last_refreshed_ts") or 0) if isinstance(acc, dict) else 0
                 ok = False
                 try:
                     delay_ms = delays_ms[idx] if idx < len(delays_ms) else 0
@@ -4594,6 +4600,8 @@ class HubEngine:
                         cur_disk_acc = latest_accounts[email]
                         if isinstance(cur_disk_acc, dict) and isinstance(acc, dict):
                             now_merge = int(time.time())
+                            disk_advanced = int(cur_disk_acc.get("last_refreshed_ts") or 0) > base_disk_ref_ts
+                            allow_recovery = bool(ok and not disk_advanced)
                             for bkt_k in ("gemini", "claude"):
                                 cur_b = cur_disk_acc.get(bkt_k)
                                 new_b = acc.get(bkt_k)
@@ -4605,7 +4613,7 @@ class HubEngine:
                                         new_b.get("quota_5h"),
                                         new_b.get("reset_time_5h"),
                                         now_merge,
-                                        allow_zero_recovery=False,
+                                        allow_zero_recovery=allow_recovery,
                                     ):
                                         new_b["quota_5h"] = cur_b.get("quota_5h")
                                         new_b["reset_time_5h"] = cur_b.get("reset_time_5h", "")
@@ -4619,7 +4627,7 @@ class HubEngine:
                                         new_b.get("quota_weekly"),
                                         new_wr,
                                         now_merge,
-                                        allow_zero_recovery=False,
+                                        allow_zero_recovery=allow_recovery,
                                     ):
                                         new_b["quota_weekly"] = cur_b.get("quota_weekly")
                                         new_b["reset_time_weekly"] = cur_b.get("reset_time_weekly", "")
@@ -4635,7 +4643,7 @@ class HubEngine:
                                     new_g4.get("quota_weekly"),
                                     new_g4.get("reset_time_weekly"),
                                     now_merge,
-                                    allow_zero_recovery=False,
+                                    allow_zero_recovery=allow_recovery,
                                 ):
                                     new_g4["quota_weekly"] = cur_g4.get("quota_weekly")
                                     new_g4["reset_time_weekly"] = cur_g4.get("reset_time_weekly", "")

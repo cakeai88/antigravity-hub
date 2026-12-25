@@ -397,3 +397,133 @@ def test_auto_ingest_never_falls_back_to_google_accounts_json_active(tmp_path: P
     res = engine.auto_ingest_system_account()
     assert res is None
     assert "victim@example.com" not in engine.load_accounts()["accounts"]
+
+
+def test_ls_sync_force_refresh_persists_recovery_over_disk_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    now = time.time()
+    rst_5h = _iso_from_epoch(now + 3 * 3600)
+    rst_w = _iso_from_epoch(now + 5 * 86400)
+
+    accounts_map = {
+        "alice@example.com": {
+            "email": "alice@example.com",
+            "pro": True,
+            "last_refreshed_ts": int(now - 60),
+            "gemini": {"quota_5h": 0.0, "quota_weekly": 0.80, "reset_time_5h": rst_5h, "reset_time_weekly": rst_w},
+            "claude": {"quota_5h": 1.0, "quota_weekly": 1.0, "reset_time_5h": rst_5h, "reset_time_weekly": rst_w},
+        }
+    }
+    engine, acc_file = _make_isolated_engine(tmp_path, monkeypatch, accounts_map, active_email="alice@example.com")
+    engine._last_ls_force_ts = 0.0
+
+    def _fake_urlopen(req, timeout=3):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        if "GetUserStatus" in url:
+            return _FakeJsonResp({
+                "userStatus": {
+                    "email": "alice@example.com",
+                    "cascadeModelConfigData": {
+                        "clientModelConfigs": [
+                            {
+                                "label": "Gemini 3.1 Pro (High)",
+                                "quotaInfo": {"remainingFraction": 1.0, "resetTime": rst_5h},
+                            }
+                        ]
+                    },
+                }
+            })
+        if "RetrieveUserQuotaSummary" in url:
+            body = json.loads((req.data or b"{}").decode("utf-8"))
+            assert body.get("forceRefresh") is True
+            return _FakeJsonResp({
+                "response": {
+                    "groups": [
+                        {
+                            "displayName": "Gemini Models",
+                            "buckets": [
+                                {"bucketId": "gemini-5h", "remainingFraction": 1.0, "resetTime": rst_5h},
+                                {"bucketId": "gemini-weekly", "remainingFraction": 0.80, "resetTime": rst_w},
+                            ],
+                        }
+                    ]
+                }
+            })
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(credential_contract, "direct_urlopen", _fake_urlopen)
+    with patch("core.ls_discovery.find_live_daemon_entries", return_value=[{"pid": 1234, "httpPort": 45678, "csrfToken": "tok"}]):
+        engine.sync_from_local_language_server()
+
+    reloaded = json.loads(acc_file.read_text(encoding="utf-8"))["accounts"]
+    assert reloaded["alice@example.com"]["gemini"]["quota_5h"] == pytest.approx(1.0)
+
+
+def test_refresh_worker_persists_recovery_unless_disk_advanced(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    now = time.time()
+    rst_5h = _iso_from_epoch(now + 3 * 3600)
+    rst_w = _iso_from_epoch(now + 5 * 86400)
+
+    # Case 1: No concurrent disk write (disk_advanced=False) -> authoritative 1.0 recovery persists
+    accounts_map_1 = {
+        "alice@example.com": {
+            "email": "alice@example.com",
+            "pro": True,
+            "last_refreshed_ts": int(now - 60),
+            "gemini": {"quota_5h": 0.0, "quota_weekly": 0.80, "reset_time_5h": rst_5h, "reset_time_weekly": rst_w},
+            "claude": {"quota_5h": 1.0, "quota_weekly": 1.0, "reset_time_5h": rst_5h, "reset_time_weekly": rst_w},
+        }
+    }
+    engine1, acc_file1 = _make_isolated_engine(tmp_path / "case1", monkeypatch, accounts_map_1, active_email="alice@example.com")
+
+    def _fake_refresh_ok(email, acc, probe_meta=False, ignore_validation_cooldown=False):
+        acc["gemini"]["quota_5h"] = 1.0
+        acc["gemini"]["reset_time_5h"] = rst_5h
+        acc["last_refreshed_ts"] = int(now)
+        acc["last_quota_source"] = "live_api"
+        return True
+
+    monkeypatch.setattr(engine1, "refresh_single_account_quota", _fake_refresh_ok)
+    engine1._run_refresh_job(
+        "job1",
+        [("alice@example.com", json.loads(json.dumps(accounts_map_1["alice@example.com"])))],
+        mode="all",
+        ignore_validation_cooldown=False,
+        probe_meta=False,
+    )
+    reloaded1 = json.loads(acc_file1.read_text(encoding="utf-8"))["accounts"]
+    assert reloaded1["alice@example.com"]["gemini"]["quota_5h"] == pytest.approx(1.0)
+
+    # Case 2: Concurrent disk write advanced last_refreshed_ts with lower 0.40 -> must preserve 0.40
+    accounts_map_2 = {
+        "alice@example.com": {
+            "email": "alice@example.com",
+            "pro": True,
+            "last_refreshed_ts": int(now - 60),
+            "gemini": {"quota_5h": 0.60, "quota_weekly": 0.80, "reset_time_5h": rst_5h, "reset_time_weekly": rst_w},
+            "claude": {"quota_5h": 1.0, "quota_weekly": 1.0, "reset_time_5h": rst_5h, "reset_time_weekly": rst_w},
+        }
+    }
+    engine2, acc_file2 = _make_isolated_engine(tmp_path / "case2", monkeypatch, accounts_map_2, active_email="alice@example.com")
+
+    def _fake_refresh_with_concurrent_disk_drop(email, acc, probe_meta=False, ignore_validation_cooldown=False):
+        # Simulate another writer persisting newer lower 0.40 to disk while refresh is in flight
+        disk_payload = json.loads(acc_file2.read_text(encoding="utf-8"))
+        disk_payload["accounts"]["alice@example.com"]["gemini"]["quota_5h"] = 0.40
+        disk_payload["accounts"]["alice@example.com"]["last_refreshed_ts"] = int(now + 10)
+        acc_file2.write_text(json.dumps(disk_payload), encoding="utf-8")
+        acc["gemini"]["quota_5h"] = 1.0
+        acc["gemini"]["reset_time_5h"] = rst_5h
+        acc["last_refreshed_ts"] = int(now)
+        acc["last_quota_source"] = "live_api"
+        return True
+
+    monkeypatch.setattr(engine2, "refresh_single_account_quota", _fake_refresh_with_concurrent_disk_drop)
+    engine2._run_refresh_job(
+        "job2",
+        [("alice@example.com", json.loads(json.dumps(accounts_map_2["alice@example.com"])))],
+        mode="all",
+        ignore_validation_cooldown=False,
+        probe_meta=False,
+    )
+    reloaded2 = json.loads(acc_file2.read_text(encoding="utf-8"))["accounts"]
+    assert reloaded2["alice@example.com"]["gemini"]["quota_5h"] == pytest.approx(0.40)
