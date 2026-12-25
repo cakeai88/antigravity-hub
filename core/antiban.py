@@ -472,3 +472,46 @@ def should_accept_quota_snapshot(
         return False
 
     return True
+
+
+def is_stale_same_window_regression(
+    old_val: Any,
+    old_reset_iso: Optional[str],
+    new_val: Any,
+    new_reset_iso: Optional[str],
+    now_ts: Optional[float] = None,
+    *,
+    allow_zero_recovery: bool = True,
+    window_tol_sec: float = 120.0,
+    epsilon: float = 0.005,
+    global_reset_floor: float = 0.98,
+) -> bool:
+    """
+    判定新配额读数是否为同一活跃重置窗口内的陈旧向上回弹：
+    - 仅当 old_val 与 new_val 均为数值、两侧重置时刻均为未来且差值在 window_tol_sec 内时生效；
+    - 新值达到 global_reset_floor (>= 0.98) 视作全局重置/满额恢复，绝不拦截；
+    - 若 allow_zero_recovery=True 且 old_val <= 0.005，允许权威刷新修复假零；
+    - 若 allow_zero_recovery=False，拦截陈旧读数把已耗尽 0% 账号抬回高比例。
+    """
+    if old_val is None or new_val is None or isinstance(old_val, bool) or isinstance(new_val, bool):
+        return False
+    try:
+        old_f = float(old_val)
+        new_f = float(new_val)
+    except (TypeError, ValueError):
+        return False
+
+    now_val = float(time.time() if now_ts is None else now_ts)
+    old_rst_ts = _parse_iso_ts(old_reset_iso)
+    new_rst_ts = _parse_iso_ts(new_reset_iso)
+    if old_rst_ts <= now_val or new_rst_ts <= now_val:
+        return False
+    if abs(new_rst_ts - old_rst_ts) > float(window_tol_sec):
+        return False
+
+    if new_f >= float(global_reset_floor):
+        return False
+    if allow_zero_recovery and old_f <= 0.005:
+        return False
+    return bool(new_f > old_f + float(epsilon))
+

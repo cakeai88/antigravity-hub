@@ -17,7 +17,7 @@ import ssl
 import subprocess
 import sys
 import urllib.request
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Tuple
 
 KEYCHAIN_SERVICE = "gemini"
 LEGACY_ACCOUNT = "antigravity"
@@ -27,6 +27,13 @@ DISABLE_V243_FLAG_NAME = "DISABLE_V243_UNIFIED_SYNC"
 OAUTH_CHANNEL_LEGACY_10710 = "legacy_10710"
 OAUTH_CHANNEL_UNIFIED_884 = "unified_884"
 OAUTH_CHANNEL_UNKNOWN = "unknown"
+VALID_OAUTH_CHANNELS: FrozenSet[str] = frozenset({OAUTH_CHANNEL_LEGACY_10710, OAUTH_CHANNEL_UNIFIED_884})
+
+
+class ActiveSystemCredential(NamedTuple):
+    payload: Optional[Dict[str, Any]]
+    channel: str
+    status: str
 
 ROTATION_MODES = ("gemini", "ultra_only", "pro_only", "opus_55", "free_only", "off")
 GEMINI_MODEL_PREFIXES = ("gemini-", "gemini-4-", "gemini-helium")
@@ -100,6 +107,16 @@ def decode_go_keyring(raw: str) -> Optional[Dict[str, Any]]:
         return None
 
 
+def normalize_oauth_channel(raw: Any, default: str = OAUTH_CHANNEL_UNKNOWN) -> str:
+    """将原始通道标识归一化为受支持的合法通道名，其余任何值一律回退为 default。"""
+    if not isinstance(raw, str):
+        return default
+    cleaned = raw.strip().lower()
+    if cleaned in VALID_OAUTH_CHANNELS:
+        return cleaned
+    return default
+
+
 def detect_oauth_channel(
     payload: Optional[Dict[str, Any]],
     *,
@@ -108,24 +125,27 @@ def detect_oauth_channel(
     """根据槽位来源与凭据结构判定 OAuth 通道类型。"""
     if from_unified_slot:
         return OAUTH_CHANNEL_UNIFIED_884
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or not payload:
         return OAUTH_CHANNEL_UNKNOWN
     if payload.get("unified") is True:
         return OAUTH_CHANNEL_UNIFIED_884
 
-    token = payload.get("token")
-    if isinstance(token, dict):
-        if "expires_in" in token and payload.get("unified") is not True:
-            return OAUTH_CHANNEL_LEGACY_10710
-        writer_id = str(payload.get("writer_id") or "")
-        if len(writer_id) >= 36 and "id_token" not in payload and "expires_in" not in token:
-            return OAUTH_CHANNEL_UNIFIED_884
-        declared = payload.get("oauth_channel")
-        if declared in (OAUTH_CHANNEL_LEGACY_10710, OAUTH_CHANNEL_UNIFIED_884):
-            return str(declared)
-        return OAUTH_CHANNEL_LEGACY_10710
+    tok = payload.get("token") if isinstance(payload.get("token"), dict) else payload
+    has_expires_in = "expires_in" in tok and tok.get("expires_in") is not None
+    id_token_val = str(payload.get("id_token") or (tok.get("id_token") if tok is not payload else "") or "").strip()
+    writer_id = str(payload.get("writer_id") or "")
 
-    return OAUTH_CHANNEL_UNKNOWN
+    if len(writer_id) >= 36 and not has_expires_in and not id_token_val:
+        return OAUTH_CHANNEL_UNIFIED_884
+    if not has_expires_in and len(str(tok.get("access_token") or "")) >= 270:
+        return OAUTH_CHANNEL_UNIFIED_884
+
+    declared = normalize_oauth_channel(payload.get("oauth_channel"), default="")
+    if declared in VALID_OAUTH_CHANNELS:
+        return declared
+    if has_expires_in and payload.get("unified") is not True:
+        return OAUTH_CHANNEL_LEGACY_10710
+    return OAUTH_CHANNEL_LEGACY_10710
 
 
 def is_unified_channel(ch: str) -> bool:
@@ -304,19 +324,19 @@ def read_active_system_credential(
     *,
     home_dir: Optional[str] = None,
     timeout: float = 10.0,
-) -> Tuple[Optional[Dict[str, Any]], str, str]:
-    """按 language_server active() 顺序读取当前生效系统凭据，返回 (payload, channel, status)。"""
+) -> ActiveSystemCredential:
+    """按 language_server active() 顺序读取当前生效系统凭据，返回 ActiveSystemCredential(payload, channel, status)。"""
     flag_path = get_unified_session_flag_path(home_dir=home_dir)
     use_unified = os.path.exists(flag_path)
     account = UNIFIED_ACCOUNT if use_unified else LEGACY_ACCOUNT
     raw, status = read_keychain_slot_raw(account, timeout=timeout)
     if status != "OK" or not raw:
-        return (None, OAUTH_CHANNEL_UNKNOWN, status)
+        return ActiveSystemCredential(None, OAUTH_CHANNEL_UNKNOWN, status)
     payload = decode_go_keyring(raw)
     if payload is None:
-        return (None, OAUTH_CHANNEL_UNKNOWN, "ERROR")
+        return ActiveSystemCredential(None, OAUTH_CHANNEL_UNKNOWN, "ERROR")
     channel = detect_oauth_channel(payload, from_unified_slot=use_unified)
-    return (payload, channel, "OK")
+    return ActiveSystemCredential(payload, channel, "OK")
 
 
 def remove_unified_session_flag(*, home_dir: Optional[str] = None) -> bool:

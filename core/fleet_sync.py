@@ -42,6 +42,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
+from core.antiban import is_stale_same_window_regression
 from core.credential_contract import direct_urlopen, get_hub_base_dir
 
 logger = logging.getLogger("HubImport")
@@ -385,6 +386,72 @@ def extract_syncable_account_state(acc: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def _merge_quota_bucket(
+    local_bkt: Any,
+    remote_bkt: Any,
+    *,
+    now_ts: float,
+    include_5h: bool,
+) -> Tuple[Any, bool]:
+    """Merge a peer quota bucket while blocking same-window upward regressions."""
+    if not isinstance(remote_bkt, dict) or not isinstance(local_bkt, dict):
+        return copy.deepcopy(remote_bkt), False
+
+    merged = copy.deepcopy(remote_bkt)
+    blocked = False
+
+    if include_5h:
+        old_5h = local_bkt.get("quota_5h")
+        old_r5 = local_bkt.get("reset_time_5h")
+        new_5h = merged.get("quota_5h")
+        new_r5 = merged.get("reset_time_5h")
+        if is_stale_same_window_regression(
+            old_5h,
+            old_r5,
+            new_5h,
+            new_r5,
+            now_ts=now_ts,
+            allow_zero_recovery=False,
+        ):
+            blocked = True
+            merged["quota_5h"] = copy.deepcopy(old_5h)
+            if "reset_time_5h" in local_bkt:
+                merged["reset_time_5h"] = copy.deepcopy(old_r5)
+            elif "reset_time_5h" in merged:
+                merged.pop("reset_time_5h", None)
+            try:
+                loc_cd = float(local_bkt.get("cooldown_until") or 0.0)
+            except (TypeError, ValueError):
+                loc_cd = 0.0
+            if loc_cd > now_ts:
+                merged["cooldown_until"] = copy.deepcopy(local_bkt.get("cooldown_until"))
+
+    old_wk = local_bkt.get("quota_weekly")
+    old_rwk = local_bkt.get("reset_time_weekly") or local_bkt.get("reset_time")
+    new_wk = merged.get("quota_weekly")
+    new_rwk = merged.get("reset_time_weekly") or merged.get("reset_time")
+    if is_stale_same_window_regression(
+        old_wk,
+        old_rwk,
+        new_wk,
+        new_rwk,
+        now_ts=now_ts,
+        allow_zero_recovery=False,
+    ):
+        blocked = True
+        merged["quota_weekly"] = copy.deepcopy(old_wk)
+        if "reset_time_weekly" in local_bkt:
+            merged["reset_time_weekly"] = copy.deepcopy(local_bkt.get("reset_time_weekly"))
+        elif "reset_time_weekly" in merged:
+            merged.pop("reset_time_weekly", None)
+        if "reset_time" in local_bkt:
+            merged["reset_time"] = copy.deepcopy(local_bkt.get("reset_time"))
+        elif "reset_time" in merged:
+            merged.pop("reset_time", None)
+
+    return merged, blocked
+
+
 def merge_synced_account_state(
     local_acc: Dict[str, Any],
     remote_state: Dict[str, Any],
@@ -443,18 +510,32 @@ def merge_synced_account_state(
 
     # 3. Fresher quotas, tier, region, banned/disabled state (preserve local device_profile)
     if rem_ref_ts > loc_ref_ts:
+        now_val = time.time()
         quota_changed = False
+        any_blocked = False
         for key in _SYNCABLE_QUOTA_FIELDS:
             if key in remote_state:
-                new_v = copy.deepcopy(remote_state.get(key))
+                rem_val = remote_state.get(key)
+                if key in ("gemini", "claude"):
+                    new_v, bkt_blocked = _merge_quota_bucket(
+                        local_acc.get(key), rem_val, now_ts=now_val, include_5h=True
+                    )
+                    any_blocked = any_blocked or bkt_blocked
+                elif key == "gemini4":
+                    new_v, bkt_blocked = _merge_quota_bucket(
+                        local_acc.get(key), rem_val, now_ts=now_val, include_5h=False
+                    )
+                    any_blocked = any_blocked or bkt_blocked
+                else:
+                    new_v = copy.deepcopy(rem_val)
                 if local_acc.get(key) != new_v:
                     local_acc[key] = new_v
                     quota_changed = True
-        local_acc["last_refreshed_ts"] = rem_ref_ts
-        src = str(remote_state.get("last_quota_source") or "").strip()
-        if src:
-            local_acc["last_quota_source"] = src if src.startswith("lan_sync") else "lan_sync"
-        if quota_changed or loc_ref_ts <= 0:
+        local_acc["last_refreshed_ts"] = max(loc_ref_ts, rem_ref_ts)
+        if quota_changed or (loc_ref_ts <= 0 and not any_blocked):
+            src = str(remote_state.get("last_quota_source") or "").strip()
+            if src:
+                local_acc["last_quota_source"] = src if src.startswith("lan_sync") else "lan_sync"
             tags.append("quota")
 
     # 4. Warmup schedule deduplication across LAN hosts

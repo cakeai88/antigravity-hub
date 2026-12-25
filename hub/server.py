@@ -47,8 +47,26 @@ from core.credential_contract import (
 from core.switch_hardening import KeychainFileLock, SwitchStateStore
 
 _LAST_QUOTA_FETCH_STATUS = threading.local()
+_LAST_TOKEN_REFRESH_ERROR = threading.local()
 _SHARED_ROTATOR_LOCK = threading.Lock()
 _SHARED_ROTATOR: Any = None
+
+
+def _get_valid_oauth_channels() -> Set[str]:
+    vals = getattr(credential_contract, "VALID_OAUTH_CHANNELS", None)
+    if vals is not None:
+        return set(vals)
+    return {OAUTH_CHANNEL_LEGACY_10710, OAUTH_CHANNEL_UNIFIED_884}
+
+
+def _normalize_oauth_channel_safe(raw: Any, default: str = OAUTH_CHANNEL_UNKNOWN) -> str:
+    fn = getattr(credential_contract, "normalize_oauth_channel", None)
+    if callable(fn):
+        return str(fn(raw, default=default))
+    s = str(raw or "").strip().lower()
+    if s in (OAUTH_CHANNEL_LEGACY_10710, OAUTH_CHANNEL_UNIFIED_884):
+        return s
+    return default
 
 
 def set_shared_rotator(rotator: Any) -> None:
@@ -62,7 +80,7 @@ def get_shared_rotator() -> Any:
         return _SHARED_ROTATOR
 
 
-def _load_repo_version(default: str = "5.9.4") -> str:
+def _load_repo_version(default: str = "5.9.5") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -74,7 +92,7 @@ def _load_repo_version(default: str = "5.9.4") -> str:
     return default
 
 
-__version__ = "5.9.4"
+__version__ = "5.9.5"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -194,6 +212,7 @@ from core.antiban import (
     classify_403_body,
     compute_refresh_slot_delays_ms,
     compute_token_refresh_jitter_sec,
+    is_stale_same_window_regression,
     should_accept_quota_snapshot,
 )
 NATIVE_OAUTH_USER_AGENT = get_client_platform_user_agent()
@@ -1443,8 +1462,11 @@ class HubEngine:
 
             # 动态双向融合 ~/.antigravity_tools/accounts/<id>.json 中的风控拦截标记并归一化历史层级
             hub_mtime = os.path.getmtime(ACCOUNTS_HUB_FILE) if os.path.exists(ACCOUNTS_HUB_FILE) else 0.0
+            valid_channels = _get_valid_oauth_channels()
             for email, acc in data.get("accounts", {}).items():
                 _normalize_legacy_account_tier_fields(acc)
+                if isinstance(acc, dict) and "oauth_channel" in acc and acc.get("oauth_channel") not in valid_channels:
+                    acc.pop("oauth_channel", None)
                 acc_id = acc.get("id")
                 if acc_id:
                     df = os.path.join(ANTIGRAVITY_TOOLS_ACCOUNTS_DIR, f"{acc_id}.json")
@@ -1792,6 +1814,7 @@ class HubEngine:
             return False
 
         updated_any = False
+        touched_emails: Set[str] = set()
         for d_info in find_live_daemon_entries(daemon_dir):
             try:
                 pid = d_info.get("pid")
@@ -1817,6 +1840,7 @@ class HubEngine:
                 email = (u_status.get("email") or "").strip().lower()
                 if not email or email not in accounts:
                     continue
+                touched_emails.add(email)
 
                 old_active = data.get("active_email", "")
                 prev_active_g4 = accounts.get(old_active, {}).get("gemini4") if (old_active and old_active != email and old_active in accounts) else None
@@ -1834,6 +1858,7 @@ class HubEngine:
                     data["active_email"] = email
                     updated_any = True
                     if old_active and old_active in accounts:
+                        touched_emails.add(old_active)
                         try:
                             self.refresh_single_account_quota(old_active, accounts[old_active])
                         except Exception:
@@ -1852,9 +1877,191 @@ class HubEngine:
                 ls_has_gemini_5h = False
                 ls_saw_claude_weekly = False
                 do_ls_force = False
+                ls_seen_any_bucket = False
                 ls_pending_5h: Dict[str, Tuple[float, str]] = {}
+                q_url = f"http://127.0.0.1:{http_port}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
+                zero_streak_map = getattr(self, "_ls_zero_streak", None)
+                if zero_streak_map is None:
+                    zero_streak_map = {}
+                    self._ls_zero_streak = zero_streak_map
+
+                def _accept_ls_val(bkt_id: str, raw_rem: Any, parsed_val: float, prev_val: Any) -> bool:
+                    skey = (email, bkt_id)
+                    if parsed_val > 0.0001:
+                        zero_streak_map.pop(skey, None)
+                        return True
+                    # Proto3 响应偶发省略 remainingFraction 时，若前值仍 >= 5%，连续 2 次确认后再覆写 0.0
+                    prev_num = float(prev_val) if isinstance(prev_val, (int, float)) else 0.0
+                    if raw_rem is None and prev_num >= 0.05:
+                        cnt = int(zero_streak_map.get(skey, 0)) + 1
+                        zero_streak_map[skey] = cnt
+                        if cnt < 2:
+                            logger.warning(
+                                f"🛡️ [LS 假零防抖拦截] {email} {bkt_id} 瞬时缺省 remainingFraction (前值 {prev_num*100:.1f}%)，忽略单帧 0.0 待下次复核"
+                            )
+                            return False
+                    zero_streak_map.pop(skey, None)
+                    return True
+
+                def _num_changed(old_v: Any, new_v: float) -> bool:
+                    return not isinstance(old_v, (int, float)) or abs(float(old_v) - new_v) > 1e-6
+
+                def _apply_ls_summary_groups(q_groups_in: List[Dict[str, Any]], *, force_flag: bool, now_ts_val: float) -> None:
+                    nonlocal updated_any, g4_from_ls_summary, ls_has_gemini_group, ls_has_gemini_5h, ls_saw_claude_weekly, ls_seen_any_bucket
+                    for grp in q_groups_in:
+                        grp_name = grp.get("displayName", "")
+                        is_g4_grp = ("gemini 4" in grp_name.lower() or "argon" in grp_name.lower() or "hydrogen" in grp_name.lower())
+                        for bkt in grp.get("buckets", []):
+                            bid = bkt.get("bucketId", "")
+                            rem = bkt.get("remainingFraction")
+                            rst = bkt.get("resetTime")
+                            val = _extract_quota_fraction(rem, rst)
+                            if val is not None:
+                                ls_seen_any_bucket = True
+                                if bid == "gemini-weekly":
+                                    ls_has_gemini_group = True
+                                    g_d = acc.setdefault("gemini", {})
+                                    old_gw = g_d.get("quota_weekly")
+                                    old_gw_rst = str(g_d.get("reset_time_weekly") or g_d.get("reset_time") or "")
+                                    new_gw_rst = str(rst or g_d.get("reset_time_weekly") or "")
+                                    if is_stale_same_window_regression(old_gw, old_gw_rst, val, new_gw_rst, now_ts_val, allow_zero_recovery=force_flag):
+                                        continue
+                                    prev_gw = _safe_float(old_gw, 1.0)
+                                    prev_gw_rst_ts = _parse_iso_to_epoch(old_gw_rst)
+                                    if _accept_ls_val(bid, rem, val, old_gw):
+                                        if _num_changed(old_gw, val):
+                                            g_d["quota_weekly"] = val
+                                            acc["weekly_estimated"] = False
+                                            updated_any = True
+                                            now_jump = time.time()
+                                            if (
+                                                prev_gw_rst_ts > now_jump
+                                                and (val - prev_gw) >= 0.25
+                                                and val >= 0.98
+                                                and (now_jump - self._last_global_reconcile_ts) >= 1800.0
+                                            ):
+                                                self._last_global_reconcile_ts = now_jump
+                                                self._global_reset_ts = int(now_jump)
+                                                logger.info(f"🌐 [LS 全局重置感知] 活跃账号 {email} 未到期周额度由 {prev_gw*100:.1f}% 跃升至 {val*100:.1f}%，触发错峰全池校准！")
+                                                self.start_refresh_job(emails=None, ignore_validation_cooldown=False)
+                                    if rst:
+                                        rst_s = str(rst)
+                                        if g_d.get("reset_time_weekly") != rst_s or g_d.get("reset_time") != rst_s:
+                                            g_d["reset_time_weekly"] = rst_s
+                                            g_d["reset_time"] = rst_s
+                                            updated_any = True
+                                    elif val >= 0.999 and g_d.get("reset_time_weekly"):
+                                        g_d["reset_time_weekly"] = ""
+                                        g_d["reset_time"] = ""
+                                        updated_any = True
+                                elif bid == "gemini-5h":
+                                    ls_has_gemini_group = True
+                                    ls_has_gemini_5h = True
+                                    g_prev5 = (acc.get("gemini") or {}).get("quota_5h")
+                                    if _accept_ls_val(bid, rem, val, g_prev5):
+                                        ls_pending_5h["gemini"] = (val, str(rst or ""))
+                                elif bid == "3p-weekly":
+                                    ls_saw_claude_weekly = True
+                                    c_d = acc.setdefault("claude", {})
+                                    old_cw = c_d.get("quota_weekly")
+                                    old_cw_rst = str(c_d.get("reset_time_weekly") or c_d.get("reset_time") or "")
+                                    new_cw_rst = str(rst or c_d.get("reset_time_weekly") or "")
+                                    if is_stale_same_window_regression(old_cw, old_cw_rst, val, new_cw_rst, now_ts_val, allow_zero_recovery=force_flag):
+                                        continue
+                                    if _accept_ls_val(bid, rem, val, old_cw):
+                                        if _num_changed(old_cw, val):
+                                            c_d["quota_weekly"] = val
+                                            updated_any = True
+                                    if rst:
+                                        rst_s = str(rst)
+                                        if c_d.get("reset_time_weekly") != rst_s or c_d.get("reset_time") != rst_s:
+                                            c_d["reset_time_weekly"] = rst_s
+                                            c_d["reset_time"] = rst_s
+                                            updated_any = True
+                                elif bid == "3p-5h":
+                                    c_prev5 = (acc.get("claude") or {}).get("quota_5h")
+                                    if _accept_ls_val(bid, rem, val, c_prev5):
+                                        ls_pending_5h["claude"] = (val, str(rst or ""))
+                                elif is_g4_grp or "argon" in bid.lower() or "gemini-4" in bid.lower():
+                                    g4_from_ls_summary = True
+                                    g4_d = acc.setdefault("gemini4", {})
+                                    old_g4 = g4_d.get("quota_weekly")
+                                    old_g4_rst = str(g4_d.get("reset_time_weekly") or "")
+                                    new_g4_rst = str(rst or g4_d.get("reset_time_weekly") or "")
+                                    if is_stale_same_window_regression(old_g4, old_g4_rst, val, new_g4_rst, now_ts_val, allow_zero_recovery=force_flag):
+                                        continue
+                                    if _accept_ls_val(bid, rem, val, old_g4):
+                                        if _num_changed(old_g4, val):
+                                            g4_d["quota_weekly"] = val
+                                            updated_any = True
+                                    if rst and g4_d.get("reset_time_weekly") != str(rst):
+                                        g4_d["reset_time_weekly"] = str(rst)
+                                        updated_any = True
+                    if ls_seen_any_bucket:
+                        if ls_has_gemini_group:
+                            if acc.get("has_5h") != ls_has_gemini_5h:
+                                acc["has_5h"] = ls_has_gemini_5h
+                                updated_any = True
+                            if ls_has_gemini_5h:
+                                if "gemini" in ls_pending_5h:
+                                    g_val, g_rst = ls_pending_5h["gemini"]
+                                    g_d = acc.setdefault("gemini", {})
+                                    old_g5, old_gr = g_d.get("quota_5h"), g_d.get("reset_time_5h")
+                                    eff_gr = str(g_rst or old_gr or "")
+                                    if not is_stale_same_window_regression(old_g5, old_gr, g_val, eff_gr, now_ts_val, allow_zero_recovery=force_flag):
+                                        g_d["quota_5h"] = g_val
+                                        self._record_5h_clock_state(email, "gemini", g_val, g_rst, g_d)
+                                        if _num_changed(old_g5, g_val) or g_d.get("reset_time_5h") != old_gr:
+                                            updated_any = True
+                                if "claude" in ls_pending_5h:
+                                    c_val, c_rst = ls_pending_5h["claude"]
+                                    c_d = acc.setdefault("claude", {})
+                                    old_c5, old_cr = c_d.get("quota_5h"), c_d.get("reset_time_5h")
+                                    eff_cr = str(c_rst or old_cr or "")
+                                    if not is_stale_same_window_regression(old_c5, old_cr, c_val, eff_cr, now_ts_val, allow_zero_recovery=force_flag):
+                                        c_d["quota_5h"] = c_val
+                                        self._record_5h_clock_state(email, "claude", c_val, c_rst, c_d)
+                                        if _num_changed(old_c5, c_val) or c_d.get("reset_time_5h") != old_cr:
+                                            updated_any = True
+                            else:
+                                g_d = acc.setdefault("gemini", {})
+                                c_d = acc.setdefault("claude", {})
+                                if g_d.get("quota_5h") is not None or c_d.get("quota_5h") is not None:
+                                    updated_any = True
+                                g_d["quota_5h"] = None
+                                g_d["reset_time_5h"] = ""
+                                g_d["warmup_active"] = False
+                                c_d["quota_5h"] = None
+                                c_d["reset_time_5h"] = ""
+                                c_d["warmup_active"] = False
+                        elif "claude" in ls_pending_5h:
+                            # 官方省略 Gemini Models 分组时绝不可误删 has_5h / gemini.quota_5h；仅同步 3p-5h
+                            c_val, c_rst = ls_pending_5h["claude"]
+                            if acc.get("has_5h") or c_rst:
+                                if acc.get("has_5h") is not True:
+                                    acc["has_5h"] = True
+                                    updated_any = True
+                                c_d = acc.setdefault("claude", {})
+                                old_c5, old_cr = c_d.get("quota_5h"), c_d.get("reset_time_5h")
+                                eff_cr = str(c_rst or old_cr or "")
+                                if not is_stale_same_window_regression(old_c5, old_cr, c_val, eff_cr, now_ts_val, allow_zero_recovery=force_flag):
+                                    c_d["quota_5h"] = c_val
+                                    self._record_5h_clock_state(email, "claude", c_val, c_rst, c_d)
+                                    if _num_changed(old_c5, c_val) or c_d.get("reset_time_5h") != old_cr:
+                                        updated_any = True
+                        now_ls_sum = int(time.time())
+                        if ls_has_gemini_group:
+                            if self._heal_bucket_cooldown_if_healthy(
+                                email, acc, "gemini", now_ts=now_ls_sum, source="local_ls", force_fresh=force_flag
+                            ):
+                                updated_any = True
+                        if ls_saw_claude_weekly or "claude" in ls_pending_5h:
+                            if self._heal_bucket_cooldown_if_healthy(
+                                email, acc, "claude", now_ts=now_ls_sum, source="local_ls", force_fresh=force_flag
+                            ):
+                                updated_any = True
+
                 try:
-                    q_url = f"http://127.0.0.1:{http_port}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
                     now_ls = time.time()
                     do_ls_force = (now_ls - self._last_ls_force_ts >= 300.0)
                     if do_ls_force:
@@ -1873,167 +2080,10 @@ class HubEngine:
                         },
                         method="POST"
                     )
-                    zero_streak_map = getattr(self, "_ls_zero_streak", None)
-                    if zero_streak_map is None:
-                        zero_streak_map = {}
-                        self._ls_zero_streak = zero_streak_map
-
-                    def _accept_ls_val(bkt_id: str, raw_rem: Any, parsed_val: float, prev_val: Any) -> bool:
-                        skey = (email, bkt_id)
-                        if parsed_val > 0.0001:
-                            zero_streak_map.pop(skey, None)
-                            return True
-                        # Proto3 响应偶发省略 remainingFraction 时，若前值仍 >= 5%，连续 2 次确认后再覆写 0.0
-                        prev_num = float(prev_val) if isinstance(prev_val, (int, float)) else 0.0
-                        if raw_rem is None and prev_num >= 0.05:
-                            cnt = int(zero_streak_map.get(skey, 0)) + 1
-                            zero_streak_map[skey] = cnt
-                            if cnt < 2:
-                                logger.warning(
-                                    f"🛡️ [LS 假零防抖拦截] {email} {bkt_id} 瞬时缺省 remainingFraction (前值 {prev_num*100:.1f}%)，忽略单帧 0.0 待下次复核"
-                                )
-                                return False
-                        zero_streak_map.pop(skey, None)
-                        return True
-
-                    def _num_changed(old_v: Any, new_v: float) -> bool:
-                        return not isinstance(old_v, (int, float)) or abs(float(old_v) - new_v) > 1e-6
-
                     with credential_contract.direct_urlopen(q_req, timeout=3) as q_resp:
                         q_res = json.loads(q_resp.read().decode("utf-8", errors="ignore"))
                         q_groups = q_res.get("response", {}).get("groups", [])
-                        ls_seen_any_bucket = False
-                        for grp in q_groups:
-                            grp_name = grp.get("displayName", "")
-                            is_g4_grp = ("gemini 4" in grp_name.lower() or "argon" in grp_name.lower() or "hydrogen" in grp_name.lower())
-                            for bkt in grp.get("buckets", []):
-                                bid = bkt.get("bucketId", "")
-                                rem = bkt.get("remainingFraction")
-                                rst = bkt.get("resetTime")
-                                val = _extract_quota_fraction(rem, rst)
-                                if val is not None:
-                                    ls_seen_any_bucket = True
-                                    if bid == "gemini-weekly":
-                                        ls_has_gemini_group = True
-                                        g_d = acc.setdefault("gemini", {})
-                                        prev_gw = _safe_float(g_d.get("quota_weekly"), 1.0)
-                                        prev_gw_rst_ts = _parse_iso_to_epoch(str(g_d.get("reset_time_weekly") or ""))
-                                        if _accept_ls_val(bid, rem, val, g_d.get("quota_weekly")):
-                                            if _num_changed(g_d.get("quota_weekly"), val):
-                                                g_d["quota_weekly"] = val
-                                                acc["weekly_estimated"] = False
-                                                updated_any = True
-                                                now_jump = time.time()
-                                                if (
-                                                    prev_gw_rst_ts > now_jump
-                                                    and (val - prev_gw) >= 0.25
-                                                    and val >= 0.98
-                                                    and (now_jump - self._last_global_reconcile_ts) >= 1800.0
-                                                ):
-                                                    self._last_global_reconcile_ts = now_jump
-                                                    self._global_reset_ts = int(now_jump)
-                                                    logger.info(f"🌐 [LS 全局重置感知] 活跃账号 {email} 未到期周额度由 {prev_gw*100:.1f}% 跃升至 {val*100:.1f}%，触发错峰全池校准！")
-                                                    self.start_refresh_job(emails=None, ignore_validation_cooldown=False)
-                                        if rst:
-                                            rst_s = str(rst)
-                                            if g_d.get("reset_time_weekly") != rst_s or g_d.get("reset_time") != rst_s:
-                                                g_d["reset_time_weekly"] = rst_s
-                                                g_d["reset_time"] = rst_s
-                                                updated_any = True
-                                        elif val >= 0.999 and g_d.get("reset_time_weekly"):
-                                            g_d["reset_time_weekly"] = ""
-                                            g_d["reset_time"] = ""
-                                            updated_any = True
-                                    elif bid == "gemini-5h":
-                                        ls_has_gemini_group = True
-                                        ls_has_gemini_5h = True
-                                        g_prev5 = (acc.get("gemini") or {}).get("quota_5h")
-                                        if _accept_ls_val(bid, rem, val, g_prev5):
-                                            ls_pending_5h["gemini"] = (val, str(rst or ""))
-                                    elif bid == "3p-weekly":
-                                        ls_saw_claude_weekly = True
-                                        c_d = acc.setdefault("claude", {})
-                                        if _accept_ls_val(bid, rem, val, c_d.get("quota_weekly")):
-                                            if _num_changed(c_d.get("quota_weekly"), val):
-                                                c_d["quota_weekly"] = val
-                                                updated_any = True
-                                        if rst:
-                                            rst_s = str(rst)
-                                            if c_d.get("reset_time_weekly") != rst_s or c_d.get("reset_time") != rst_s:
-                                                c_d["reset_time_weekly"] = rst_s
-                                                c_d["reset_time"] = rst_s
-                                                updated_any = True
-                                    elif bid == "3p-5h":
-                                        c_prev5 = (acc.get("claude") or {}).get("quota_5h")
-                                        if _accept_ls_val(bid, rem, val, c_prev5):
-                                            ls_pending_5h["claude"] = (val, str(rst or ""))
-                                    elif is_g4_grp or "argon" in bid.lower() or "gemini-4" in bid.lower():
-                                        g4_d = acc.setdefault("gemini4", {})
-                                        if _accept_ls_val(bid, rem, val, g4_d.get("quota_weekly")):
-                                            if _num_changed(g4_d.get("quota_weekly"), val):
-                                                g4_d["quota_weekly"] = val
-                                                updated_any = True
-                                        if rst and g4_d.get("reset_time_weekly") != str(rst):
-                                            g4_d["reset_time_weekly"] = str(rst)
-                                            updated_any = True
-                                        g4_from_ls_summary = True
-                        if ls_seen_any_bucket:
-                            if ls_has_gemini_group:
-                                if acc.get("has_5h") != ls_has_gemini_5h:
-                                    acc["has_5h"] = ls_has_gemini_5h
-                                    updated_any = True
-                                if ls_has_gemini_5h:
-                                    if "gemini" in ls_pending_5h:
-                                        g_val, g_rst = ls_pending_5h["gemini"]
-                                        g_d = acc.setdefault("gemini", {})
-                                        old_g5, old_gr = g_d.get("quota_5h"), g_d.get("reset_time_5h")
-                                        g_d["quota_5h"] = g_val
-                                        self._record_5h_clock_state(email, "gemini", g_val, g_rst, g_d)
-                                        if _num_changed(old_g5, g_val) or g_d.get("reset_time_5h") != old_gr:
-                                            updated_any = True
-                                    if "claude" in ls_pending_5h:
-                                        c_val, c_rst = ls_pending_5h["claude"]
-                                        c_d = acc.setdefault("claude", {})
-                                        old_c5, old_cr = c_d.get("quota_5h"), c_d.get("reset_time_5h")
-                                        c_d["quota_5h"] = c_val
-                                        self._record_5h_clock_state(email, "claude", c_val, c_rst, c_d)
-                                        if _num_changed(old_c5, c_val) or c_d.get("reset_time_5h") != old_cr:
-                                            updated_any = True
-                                else:
-                                    g_d = acc.setdefault("gemini", {})
-                                    c_d = acc.setdefault("claude", {})
-                                    if g_d.get("quota_5h") is not None or c_d.get("quota_5h") is not None:
-                                        updated_any = True
-                                    g_d["quota_5h"] = None
-                                    g_d["reset_time_5h"] = ""
-                                    g_d["warmup_active"] = False
-                                    c_d["quota_5h"] = None
-                                    c_d["reset_time_5h"] = ""
-                                    c_d["warmup_active"] = False
-                            elif "claude" in ls_pending_5h:
-                                # 官方省略 Gemini Models 分组时绝不可误删 has_5h / gemini.quota_5h；仅同步 3p-5h
-                                c_val, c_rst = ls_pending_5h["claude"]
-                                if acc.get("has_5h") or c_rst:
-                                    if acc.get("has_5h") is not True:
-                                        acc["has_5h"] = True
-                                        updated_any = True
-                                    c_d = acc.setdefault("claude", {})
-                                    old_c5, old_cr = c_d.get("quota_5h"), c_d.get("reset_time_5h")
-                                    c_d["quota_5h"] = c_val
-                                    self._record_5h_clock_state(email, "claude", c_val, c_rst, c_d)
-                                    if _num_changed(old_c5, c_val) or c_d.get("reset_time_5h") != old_cr:
-                                        updated_any = True
-                            now_ls_sum = int(time.time())
-                            if ls_has_gemini_group:
-                                if self._heal_bucket_cooldown_if_healthy(
-                                    email, acc, "gemini", now_ts=now_ls_sum, source="local_ls", force_fresh=do_ls_force
-                                ):
-                                    updated_any = True
-                            if ls_saw_claude_weekly or "claude" in ls_pending_5h:
-                                if self._heal_bucket_cooldown_if_healthy(
-                                    email, acc, "claude", now_ts=now_ls_sum, source="local_ls", force_fresh=do_ls_force
-                                ):
-                                    updated_any = True
+                        _apply_ls_summary_groups(q_groups, force_flag=do_ls_force, now_ts_val=now_ls)
                 except Exception as qe:
                     logger.debug(f"本地 language_server RetrieveUserQuotaSummary 直连探测跳过: {qe}")
 
@@ -2102,6 +2152,56 @@ class HubEngine:
 
                 # 当 RetrieveUserQuotaSummary 省略 Gemini Models 分组时，优先用 Hydrogen (hyd) 实时分数更新 5H，避免无关子模型污染
                 effective_g_pairs = hyd_pairs or g_pairs
+                if ls_has_gemini_group and "gemini" in ls_pending_5h and effective_g_pairs:
+                    g_model_rem, g_model_rst = min(
+                        effective_g_pairs,
+                        key=lambda p: (p[0], _parse_iso_to_epoch(p[1]) or 10**18),
+                    )
+                    g_sum_val, g_sum_rst = ls_pending_5h["gemini"]
+                    g_model_rst_ts = _parse_iso_to_epoch(g_model_rst)
+                    g_sum_rst_ts = _parse_iso_to_epoch(g_sum_rst)
+                    now_ep = int(time.time())
+                    if (
+                        g_model_rst_ts > now_ep
+                        and g_sum_rst_ts > now_ep
+                        and abs(g_model_rst_ts - g_sum_rst_ts) <= 120
+                        and float(g_model_rem) < float(g_sum_val) - 0.005
+                    ):
+                        if not do_ls_force and (time.time() - self._last_ls_force_ts) >= 60.0:
+                            try:
+                                force_req = urllib.request.Request(
+                                    q_url,
+                                    data=json.dumps({"forceRefresh": True}).encode("utf-8"),
+                                    headers={
+                                        "Content-Type": "application/json",
+                                        "x-codeium-csrf-token": str(csrf_token)
+                                    },
+                                    method="POST"
+                                )
+                                with credential_contract.direct_urlopen(force_req, timeout=3) as f_resp:
+                                    f_res = json.loads(f_resp.read().decode("utf-8", errors="ignore"))
+                                    f_groups = f_res.get("response", {}).get("groups", [])
+                                    now_force_ts = time.time()
+                                    self._last_ls_force_ts = now_force_ts
+                                    do_ls_force = True
+                                    if f_groups:
+                                        _apply_ls_summary_groups(f_groups, force_flag=True, now_ts_val=now_force_ts)
+                            except Exception as fe:
+                                logger.debug(f"本地 language_server 按需 forceRefresh 探测跳过: {fe}")
+                        g_d = acc.setdefault("gemini", {})
+                        cur_g5 = g_d.get("quota_5h")
+                        cur_gr = str(g_d.get("reset_time_5h") or "")
+                        target_g5 = (
+                            min(float(cur_g5), float(g_model_rem))
+                            if isinstance(cur_g5, (int, float))
+                            else float(g_model_rem)
+                        )
+                        target_gr = str(g_model_rst or cur_gr or "")
+                        if not is_stale_same_window_regression(cur_g5, cur_gr, target_g5, target_gr, time.time(), allow_zero_recovery=do_ls_force):
+                            if _num_changed(cur_g5, target_g5):
+                                g_d["quota_5h"] = target_g5
+                                self._record_5h_clock_state(email, "gemini", target_g5, target_gr, g_d)
+                                updated_any = True
                 if not ls_has_gemini_group and effective_g_pairs:
                     g_model_rem, g_model_rst = min(
                         effective_g_pairs,
@@ -2197,8 +2297,64 @@ class HubEngine:
                 latest_accounts = latest_data.setdefault("accounts", {})
                 if data.get("active_email") and data["active_email"] in latest_accounts:
                     latest_data["active_email"] = data["active_email"]
-                for em_k, acc_v in accounts.items():
+                now_merge = time.time()
+                for em_k in touched_emails:
+                    acc_v = accounts.get(em_k)
                     if em_k in latest_accounts and isinstance(acc_v, dict):
+                        cur_disk_acc = latest_accounts[em_k]
+                        if isinstance(cur_disk_acc, dict):
+                            for bkt_k in ("gemini", "claude"):
+                                cur_b = cur_disk_acc.get(bkt_k)
+                                new_b = acc_v.get(bkt_k)
+                                if isinstance(cur_b, dict) and isinstance(new_b, dict):
+                                    merged_b = dict(new_b)
+                                    cur_cd = int(cur_b.get("cooldown_until") or 0)
+                                    if is_stale_same_window_regression(
+                                        cur_b.get("quota_5h"),
+                                        cur_b.get("reset_time_5h"),
+                                        new_b.get("quota_5h"),
+                                        new_b.get("reset_time_5h"),
+                                        now_merge,
+                                        allow_zero_recovery=False,
+                                    ):
+                                        merged_b["quota_5h"] = cur_b.get("quota_5h")
+                                        merged_b["reset_time_5h"] = cur_b.get("reset_time_5h", "")
+                                        if cur_cd > now_merge:
+                                            merged_b["cooldown_until"] = cur_cd
+                                    cur_wr = cur_b.get("reset_time_weekly") or cur_b.get("reset_time") or ""
+                                    new_wr = new_b.get("reset_time_weekly") or new_b.get("reset_time") or ""
+                                    if is_stale_same_window_regression(
+                                        cur_b.get("quota_weekly"),
+                                        cur_wr,
+                                        new_b.get("quota_weekly"),
+                                        new_wr,
+                                        now_merge,
+                                        allow_zero_recovery=False,
+                                    ):
+                                        merged_b["quota_weekly"] = cur_b.get("quota_weekly")
+                                        merged_b["reset_time_weekly"] = cur_b.get("reset_time_weekly", "")
+                                        merged_b["reset_time"] = cur_b.get("reset_time", cur_wr)
+                                        if cur_cd > now_merge:
+                                            merged_b["cooldown_until"] = cur_cd
+                                    acc_v[bkt_k] = merged_b
+                            cur_g4 = cur_disk_acc.get("gemini4")
+                            new_g4 = acc_v.get("gemini4")
+                            if isinstance(cur_g4, dict) and isinstance(new_g4, dict):
+                                if is_stale_same_window_regression(
+                                    cur_g4.get("quota_weekly"),
+                                    cur_g4.get("reset_time_weekly"),
+                                    new_g4.get("quota_weekly"),
+                                    new_g4.get("reset_time_weekly"),
+                                    now_merge,
+                                    allow_zero_recovery=False,
+                                ):
+                                    merged_g4 = dict(new_g4)
+                                    merged_g4["quota_weekly"] = cur_g4.get("quota_weekly")
+                                    merged_g4["reset_time_weekly"] = cur_g4.get("reset_time_weekly", "")
+                                    cur_g4_cd = int(cur_g4.get("cooldown_until") or 0)
+                                    if cur_g4_cd > now_merge:
+                                        merged_g4["cooldown_until"] = cur_g4_cd
+                                    acc_v["gemini4"] = merged_g4
                         for fld in ("claude_models", "claude_version", "claude_disabled", "hdy_only", "has_neon", "tier", "tier_display", "pro", "gemini4_supported", "gemini4", "gemini", "claude", "has_5h", "last_refreshed_ts", "last_quota_source", "weekly_estimated"):
                             if fld in acc_v:
                                 latest_accounts[em_k][fld] = acc_v[fld]
@@ -2328,7 +2484,9 @@ class HubEngine:
                 logger.debug("检测到切号事务 SWITCHING 进行中，跳过本轮热维护自动纳管")
                 return None
 
-            kd_sys, sys_src, sys_ch = credential_contract.read_active_system_credential()
+            sys_cred = credential_contract.read_active_system_credential()
+            kd_sys, sys_ch, sys_status = sys_cred
+            sys_ch = _normalize_oauth_channel_safe(sys_ch)
 
             kd_cli = None
             cli_ch = OAUTH_CHANNEL_UNKNOWN
@@ -2339,7 +2497,7 @@ class HubEngine:
                         parsed_cli = json.load(cf)
                     if isinstance(parsed_cli, dict):
                         kd_cli = parsed_cli
-                        cli_ch = credential_contract.detect_oauth_channel(kd_cli)
+                        cli_ch = _normalize_oauth_channel_safe(credential_contract.detect_oauth_channel(kd_cli))
                 except Exception:
                     pass
 
@@ -2360,31 +2518,34 @@ class HubEngine:
 
             if not kd:
                 return None
+            active_ch = _normalize_oauth_channel_safe(active_ch)
             if active_ch == OAUTH_CHANNEL_UNKNOWN:
-                active_ch = credential_contract.detect_oauth_channel(kd)
+                active_ch = _normalize_oauth_channel_safe(credential_contract.detect_oauth_channel(kd))
 
             at = kd.get("token", {}).get("access_token") or kd.get("access_token")
             rt = kd.get("token", {}).get("refresh_token") or kd.get("refresh_token")
             if not at or not rt:
                 return None
 
-            # 探测当前 Token 所属邮箱 (优先 kd 中的 id_token_email，其次 TokenInfo，兜底 google_accounts.json)
+            # 探测当前 Token 所属邮箱 (仅允许 id_token_email 或 TokenInfo 校验，严禁用 google_accounts.json active 兜底推断)
             detected_email = kd.get("id_token_email", "").strip().lower()
             if not detected_email:
                 try:
-                    t_url = f"https://oauth2.googleapis.com/tokeninfo?access_token={at}"
-                    req = urllib.request.Request(t_url, headers={"User-Agent": NATIVE_OAUTH_USER_AGENT})
+                    t_url = "https://oauth2.googleapis.com/tokeninfo"
+                    t_body = urllib.parse.urlencode({"access_token": at}).encode("utf-8")
+                    req = urllib.request.Request(
+                        t_url,
+                        data=t_body,
+                        headers={
+                            "User-Agent": NATIVE_OAUTH_USER_AGENT,
+                            "Content-Type": "application/x-www-form-urlencoded",
+                        },
+                        method="POST",
+                    )
                     ctx = ssl.create_default_context()
                     with urllib.request.urlopen(req, timeout=3, context=ctx) as r:
                         t_info = json.loads(r.read().decode("utf-8"))
                         detected_email = t_info.get("email", "").strip().lower()
-                except Exception:
-                    pass
-
-            if not detected_email and os.path.exists(GOOGLE_ACCOUNTS_PATH):
-                try:
-                    g_acc = json.load(open(GOOGLE_ACCOUNTS_PATH))
-                    detected_email = g_acc.get("active", "").strip()
                 except Exception:
                     pass
 
@@ -2408,10 +2569,10 @@ class HubEngine:
                     )
                     return None
                 logger.info(f"✨ [热维护自动纳管] 发现新登录账号: {detected_email}，正在自动纳管...")
+                valid_channels = _get_valid_oauth_channels()
                 new_acc = {
                     "email": detected_email,
                     "pro": True,
-                    "oauth_channel": active_ch,
                     "refresh_token": rt,
                     "access_token": at,
                     "expires_at": now_ts + 3600,
@@ -2434,6 +2595,8 @@ class HubEngine:
                         "reset_time": ""
                     }
                 }
+                if active_ch in valid_channels:
+                    new_acc["oauth_channel"] = active_ch
                 # 立即拉取实时配额与三档分类
                 try:
                     self.refresh_single_account_quota(detected_email, new_acc)
@@ -2451,31 +2614,57 @@ class HubEngine:
             else:
                 # 已存在，检查是否需要同步更新 refresh_token 或基于时间戳单调双向同步 access_token
                 existing = accounts[detected_email]
-                existing_ch = str(existing.get("oauth_channel") or credential_contract.detect_oauth_channel(existing))
+                valid_channels = _get_valid_oauth_channels()
+                existing_ch = _normalize_oauth_channel_safe(existing.get("oauth_channel"))
+                if existing_ch == OAUTH_CHANNEL_UNKNOWN:
+                    existing_ch = _normalize_oauth_channel_safe(credential_contract.detect_oauth_channel(existing))
                 if unified_client_missing and not credential_contract.is_unified_channel(existing_ch):
                     logger.warning(
                         f"检测到系统凭据为 unified_884 且未配置 unified OAuth client，拒绝覆盖已有 legacy_10710 账号 {detected_email}"
                     )
                     return None
                 updated = False
-                if active_ch != OAUTH_CHANNEL_UNKNOWN and existing.get("oauth_channel") != active_ch:
+                if active_ch in valid_channels and existing.get("oauth_channel") != active_ch:
                     existing["oauth_channel"] = active_ch
                     updated = True
-                kd_exp = 0
-                exp_str = kd.get("token", {}).get("expiry") or kd.get("expiry") or ""
-                if exp_str:
-                    try:
-                        kd_exp = int(datetime.datetime.fromisoformat(exp_str.replace("Z", "+00:00")).timestamp())
-                    except Exception:
-                        pass
+                elif "oauth_channel" in existing and existing.get("oauth_channel") not in valid_channels:
+                    existing.pop("oauth_channel", None)
+                kd_exp = _extract_kd_exp(kd)
 
                 hub_exp = int(existing.get("expires_at", 0) or existing.get("expiry_timestamp", 0))
                 sync_local_needed = False
                 hub_pushed_to_system = False
                 if existing.get("refresh_token") != rt:
+                    kd_detected_ch = _normalize_oauth_channel_safe(credential_contract.detect_oauth_channel(kd))
+                    if (
+                        existing_ch == OAUTH_CHANNEL_LEGACY_10710
+                        and active_ch == OAUTH_CHANNEL_UNKNOWN
+                        and kd_detected_ch != OAUTH_CHANNEL_LEGACY_10710
+                    ):
+                        logger.warning(
+                            f"RT 覆盖安全拦截: 系统凭据通道未知 (UNKNOWN)，拒绝覆盖已有 legacy_10710 账号 {detected_email} 的 refresh_token"
+                        )
+                        return None
+                    if (
+                        not credential_contract.is_unified_channel(existing_ch)
+                        and credential_contract.is_unified_channel(kd_detected_ch)
+                        and credential_contract.get_unified_oauth_client_config() is None
+                    ):
+                        logger.warning(
+                            f"RT 覆盖双保险拦截: 系统凭据为 unified_884 且无 884 client，拒绝覆盖账号 {detected_email} 的 refresh_token"
+                        )
+                        return None
+                    old_rt = str(existing.get("refresh_token") or "").strip()
+                    if (
+                        not credential_contract.is_unified_channel(existing_ch)
+                        and not credential_contract.is_unified_channel(kd_detected_ch)
+                        and old_rt
+                        and old_rt != rt
+                    ):
+                        existing["legacy_refresh_token_backup"] = old_rt
                     existing["refresh_token"] = rt
                     existing["access_token"] = at
-                    existing["expires_at"] = kd_exp if kd_exp > now_ts else (now_ts + 3600)
+                    existing["expires_at"] = kd_exp if kd_exp > 0 else (now_ts + 3600)
                     existing["expiry_timestamp"] = existing["expires_at"]
                     updated = True
                     sync_local_needed = True
@@ -2606,6 +2795,7 @@ class HubEngine:
         oauth_channel: str = "",
         proxy_url: str = "",
     ) -> Optional[Dict[str, Any]]:
+        _LAST_TOKEN_REFRESH_ERROR.error = ""
         if not refresh_token:
             return None
         if credential_contract.is_unified_channel(oauth_channel):
@@ -2658,10 +2848,13 @@ class HubEngine:
             except urllib.error.HTTPError as he:
                 body = _safe_decode_resp(he.read())
                 body_low = body.lower()
-                if he.code == 400 and ("invalid_grant" in body_low or "unauthorized_client" in body_low):
+                if he.code in (400, 401) and ("invalid_grant" in body_low or "unauthorized_client" in body_low):
+                    _LAST_TOKEN_REFRESH_ERROR.error = (
+                        "unauthorized_client" if "unauthorized_client" in body_low else "invalid_grant"
+                    )
                     with self._net_state_lock:
                         self._token_invalid_grant_cooldown[rt_key] = time.time() + 1800.0
-                    logger.error(f"Google Token 刷新永久拒绝 HTTP 400 (停止重试并冷却 30m): {body}")
+                    logger.error(f"Google Token 刷新永久拒绝 HTTP {he.code} (停止重试并冷却 30m): {body}")
                     return None
                 logger.error(f"Google Token 刷新 HTTP 异常 {he.code}: {body}")
                 return None
@@ -3123,10 +3316,11 @@ class HubEngine:
                 except Exception:
                     resolved_sub = ""
 
-            _, _cur_src, _cur_ch = credential_contract.read_active_system_credential()
+            _, _cur_ch, _cur_status = credential_contract.read_active_system_credential()
+            _cur_ch = _normalize_oauth_channel_safe(_cur_ch)
             if credential_contract.is_unified_channel(_cur_ch):
                 logger.warning(
-                    f"检测到系统当前运行 unified_884 会话 ({_cur_src})，停止覆盖写入底层钥匙串（禁止调用 removeUnified）"
+                    f"检测到系统当前运行 unified_884 会话 (channel={_cur_ch}, status={_cur_status})，停止覆盖写入底层钥匙串（禁止调用 removeUnified）"
                 )
                 return False
 
@@ -3754,16 +3948,56 @@ class HubEngine:
                         acc["expiry_timestamp"] = c_exp
                         return c_at, False
 
-            if getattr(self.refresh_google_token, "__func__", None) is HubEngine.refresh_google_token:
-                acc_ch = str(acc.get("oauth_channel") or credential_contract.detect_oauth_channel(acc))
-                acc_proxy = str(acc.get("proxy_url") or "").strip()
+            use_native_refresh = getattr(self.refresh_google_token, "__func__", None) is HubEngine.refresh_google_token
+            acc_proxy = str(acc.get("proxy_url") or "").strip()
+            if use_native_refresh:
+                acc_ch = _normalize_oauth_channel_safe(acc.get("oauth_channel"))
+                if acc_ch == OAUTH_CHANNEL_UNKNOWN:
+                    acc_ch = _normalize_oauth_channel_safe(credential_contract.detect_oauth_channel(acc))
                 refreshed = self.refresh_google_token(rt, oauth_channel=acc_ch, proxy_url=acc_proxy)
             else:
                 refreshed = self.refresh_google_token(rt)
+            if (not refreshed or "access_token" not in refreshed) and getattr(_LAST_TOKEN_REFRESH_ERROR, "error", "") == "unauthorized_client":
+                backup_rt = str(acc.get("legacy_refresh_token_backup") or "").strip()
+                if backup_rt and backup_rt != rt:
+                    logger.warning(f"账号 {email} 触发 unauthorized_client，尝试回退 legacy_refresh_token_backup 自愈刷新")
+                    if use_native_refresh:
+                        backup_refreshed = self.refresh_google_token(
+                            backup_rt,
+                            oauth_channel=OAUTH_CHANNEL_LEGACY_10710,
+                            proxy_url=acc_proxy,
+                        )
+                    else:
+                        backup_refreshed = self.refresh_google_token(backup_rt)
+                    if backup_refreshed and "access_token" in backup_refreshed:
+                        rt = backup_rt
+                        refreshed = backup_refreshed
+                        acc["refresh_token"] = backup_rt
+                        acc["oauth_channel"] = OAUTH_CHANNEL_LEGACY_10710
+                        if isinstance(acc.get("token"), dict):
+                            acc["token"]["refresh_token"] = backup_rt
+                        if email and self._cached_accounts_data and email in self._cached_accounts_data.get("accounts", {}):
+                            ca_bk = self._cached_accounts_data["accounts"][email]
+                            ca_bk["refresh_token"] = backup_rt
+                            ca_bk["oauth_channel"] = OAUTH_CHANNEL_LEGACY_10710
+                            if isinstance(ca_bk.get("token"), dict):
+                                ca_bk["token"]["refresh_token"] = backup_rt
+                        logger.info(f"✅ [RT 备份自愈成功] 账号 {email} 已回退至 legacy_refresh_token_backup 并恢复 legacy_10710 通道")
             if not refreshed or "access_token" not in refreshed:
+                err_code = str(getattr(_LAST_TOKEN_REFRESH_ERROR, "error", "") or "").strip()
+                if err_code in ("unauthorized_client", "invalid_grant"):
+                    err_ts = int(time.time())
+                    acc["token_refresh_error"] = err_code
+                    acc["token_refresh_error_ts"] = err_ts
+                    if email and self._cached_accounts_data and email in self._cached_accounts_data.get("accounts", {}):
+                        ca_err = self._cached_accounts_data["accounts"][email]
+                        ca_err["token_refresh_error"] = err_code
+                        ca_err["token_refresh_error_ts"] = err_ts
                 logger.error(f"账号 {email} 刷新 Google Token 失败")
                 return None, False
 
+            acc.pop("token_refresh_error", None)
+            acc.pop("token_refresh_error_ts", None)
             at = refreshed.get("access_token")
             expires_in = refreshed.get("expires_in", 3600)
             exp = now + expires_in
@@ -3775,6 +4009,8 @@ class HubEngine:
                 acc["token"]["expiry_timestamp"] = exp
             if email and self._cached_accounts_data and email in self._cached_accounts_data.get("accounts", {}):
                 ca = self._cached_accounts_data["accounts"][email]
+                ca.pop("token_refresh_error", None)
+                ca.pop("token_refresh_error_ts", None)
                 ca["access_token"] = at
                 ca["expires_at"] = exp
                 ca["expiry_timestamp"] = exp
@@ -3977,10 +4213,18 @@ class HubEngine:
                 acc["gemini"]["reset_time_5h"] = ""
                 acc["gemini"]["warmup_active"] = False
 
+            recent_local_ls = (
+                str(acc.get("last_quota_source") or "") == "local_ls"
+                and 0 <= (now_ep - prev_obs_ts) <= 180
+            )
             if has_gemini_group:
                 if "gemini-weekly" in quotas:
                     in_g_w_rst = resets.get("gemini-weekly", "")
-                    if should_accept_quota_snapshot(acc["gemini"].get("reset_time_weekly", ""), in_g_w_rst, prev_obs_ts, now_ep, now_ep):
+                    old_g_w_rst = acc["gemini"].get("reset_time_weekly") or acc["gemini"].get("reset_time") or ""
+                    if should_accept_quota_snapshot(acc["gemini"].get("reset_time_weekly", ""), in_g_w_rst, prev_obs_ts, now_ep, now_ep) and (
+                        not recent_local_ls
+                        or not is_stale_same_window_regression(acc["gemini"].get("quota_weekly"), old_g_w_rst, quotas["gemini-weekly"], in_g_w_rst, now_ep, allow_zero_recovery=True)
+                    ):
                         prev_gw_val = _safe_float(acc["gemini"].get("quota_weekly"), 1.0)
                         old_gw_ts = _parse_iso_to_epoch(str(acc["gemini"].get("reset_time_weekly") or ""))
                         g_w_val = quotas["gemini-weekly"]
@@ -4005,11 +4249,15 @@ class HubEngine:
                         prev_obs_ts=prev_obs_ts, global_reset_active=(self._global_reset_ts > 0 and self._global_reset_ts > prev_obs_ts),
                     )
                 if "gemini-5h" in quotas:
-                    if should_accept_quota_snapshot(acc["gemini"].get("reset_time_5h", ""), resets.get("gemini-5h", ""), prev_obs_ts, now_ep, now_ep):
+                    in_g_5h_rst = resets.get("gemini-5h", "")
+                    if should_accept_quota_snapshot(acc["gemini"].get("reset_time_5h", ""), in_g_5h_rst, prev_obs_ts, now_ep, now_ep) and (
+                        not recent_local_ls
+                        or not is_stale_same_window_regression(acc["gemini"].get("quota_5h"), acc["gemini"].get("reset_time_5h", ""), quotas["gemini-5h"], in_g_5h_rst, now_ep, allow_zero_recovery=True)
+                    ):
                         g_5h = quotas["gemini-5h"]
                         acc["gemini"]["quota_5h"] = g_5h
                         self._record_5h_clock_state(
-                            email, "gemini", g_5h, resets.get("gemini-5h", ""), acc["gemini"], sched_entry=sched_entry
+                            email, "gemini", g_5h, in_g_5h_rst, acc["gemini"], sched_entry=sched_entry
                         )
                 else:
                     acc["gemini"]["quota_5h"] = None
@@ -4024,7 +4272,11 @@ class HubEngine:
 
             if "3p-weekly" in quotas:
                 in_c_w_rst = resets.get("3p-weekly", "")
-                if should_accept_quota_snapshot(acc["claude"].get("reset_time_weekly", ""), in_c_w_rst, prev_obs_ts, now_ep, now_ep):
+                old_c_w_rst = acc["claude"].get("reset_time_weekly") or acc["claude"].get("reset_time") or ""
+                if should_accept_quota_snapshot(acc["claude"].get("reset_time_weekly", ""), in_c_w_rst, prev_obs_ts, now_ep, now_ep) and (
+                    not recent_local_ls
+                    or not is_stale_same_window_regression(acc["claude"].get("quota_weekly"), old_c_w_rst, quotas["3p-weekly"], in_c_w_rst, now_ep, allow_zero_recovery=True)
+                ):
                     c_w_val = quotas["3p-weekly"]
                     acc["claude"]["quota_weekly"] = c_w_val
                     if in_c_w_rst:
@@ -4042,7 +4294,10 @@ class HubEngine:
 
             if ("3p-5h" in quotas or (c_model_rem is not None and has_5h_bucket)) and (has_5h_bucket or bool(in_c_5h_rst)):
                 c_5h = quotas["3p-5h"] if "3p-5h" in quotas else float(c_model_rem)
-                if should_accept_quota_snapshot(acc["claude"].get("reset_time_5h", ""), in_c_5h_rst, prev_obs_ts, now_ep, now_ep):
+                if should_accept_quota_snapshot(acc["claude"].get("reset_time_5h", ""), in_c_5h_rst, prev_obs_ts, now_ep, now_ep) and (
+                    not recent_local_ls
+                    or not is_stale_same_window_regression(acc["claude"].get("quota_5h"), acc["claude"].get("reset_time_5h", ""), c_5h, in_c_5h_rst, now_ep, allow_zero_recovery=True)
+                ):
                     acc["claude"]["quota_5h"] = c_5h
                     self._record_5h_clock_state(
                         email, "claude", c_5h, in_c_5h_rst, acc["claude"], sched_entry=sched_entry
@@ -4059,8 +4314,12 @@ class HubEngine:
             g4_weekly_quota = quotas.get("gemini4-weekly")
             g4_weekly_reset = resets.get("gemini4-weekly", "")
             if g4_weekly_quota is not None:
-                prev_g4_rst = (acc.get("gemini4") or {}).get("reset_time_weekly", "") if isinstance(acc.get("gemini4"), dict) else ""
-                if should_accept_quota_snapshot(prev_g4_rst, g4_weekly_reset, prev_obs_ts, now_ep, now_ep):
+                prev_g4_dict = acc.get("gemini4") if isinstance(acc.get("gemini4"), dict) else {}
+                prev_g4_rst = prev_g4_dict.get("reset_time_weekly", "")
+                if should_accept_quota_snapshot(prev_g4_rst, g4_weekly_reset, prev_obs_ts, now_ep, now_ep) and (
+                    not recent_local_ls
+                    or not is_stale_same_window_regression(prev_g4_dict.get("quota_weekly"), prev_g4_rst, g4_weekly_quota, g4_weekly_reset, now_ep, allow_zero_recovery=True)
+                ):
                     if "gemini4" not in acc or not isinstance(acc.get("gemini4"), dict):
                         acc["gemini4"] = {}
                     acc["gemini4"]["quota_weekly"] = g4_weekly_quota
@@ -4331,6 +4590,57 @@ class HubEngine:
                     latest_data = self.load_accounts()
                     latest_accounts = latest_data.setdefault("accounts", {})
                     if email in latest_accounts:
+                        cur_disk_acc = latest_accounts[email]
+                        if isinstance(cur_disk_acc, dict) and isinstance(acc, dict):
+                            now_merge = int(time.time())
+                            for bkt_k in ("gemini", "claude"):
+                                cur_b = cur_disk_acc.get(bkt_k)
+                                new_b = acc.get(bkt_k)
+                                if isinstance(cur_b, dict) and isinstance(new_b, dict):
+                                    cur_cd = int(cur_b.get("cooldown_until") or 0)
+                                    if is_stale_same_window_regression(
+                                        cur_b.get("quota_5h"),
+                                        cur_b.get("reset_time_5h"),
+                                        new_b.get("quota_5h"),
+                                        new_b.get("reset_time_5h"),
+                                        now_merge,
+                                        allow_zero_recovery=False,
+                                    ):
+                                        new_b["quota_5h"] = cur_b.get("quota_5h")
+                                        new_b["reset_time_5h"] = cur_b.get("reset_time_5h", "")
+                                        if cur_cd > now_merge:
+                                            new_b["cooldown_until"] = cur_cd
+                                    cur_wr = cur_b.get("reset_time_weekly") or cur_b.get("reset_time") or ""
+                                    new_wr = new_b.get("reset_time_weekly") or new_b.get("reset_time") or ""
+                                    if is_stale_same_window_regression(
+                                        cur_b.get("quota_weekly"),
+                                        cur_wr,
+                                        new_b.get("quota_weekly"),
+                                        new_wr,
+                                        now_merge,
+                                        allow_zero_recovery=False,
+                                    ):
+                                        new_b["quota_weekly"] = cur_b.get("quota_weekly")
+                                        new_b["reset_time_weekly"] = cur_b.get("reset_time_weekly", "")
+                                        new_b["reset_time"] = cur_b.get("reset_time", cur_wr)
+                                        if cur_cd > now_merge:
+                                            new_b["cooldown_until"] = cur_cd
+                            cur_g4 = cur_disk_acc.get("gemini4")
+                            new_g4 = acc.get("gemini4")
+                            if isinstance(cur_g4, dict) and isinstance(new_g4, dict):
+                                if is_stale_same_window_regression(
+                                    cur_g4.get("quota_weekly"),
+                                    cur_g4.get("reset_time_weekly"),
+                                    new_g4.get("quota_weekly"),
+                                    new_g4.get("reset_time_weekly"),
+                                    now_merge,
+                                    allow_zero_recovery=False,
+                                ):
+                                    new_g4["quota_weekly"] = cur_g4.get("quota_weekly")
+                                    new_g4["reset_time_weekly"] = cur_g4.get("reset_time_weekly", "")
+                                    cur_g4_cd = int(cur_g4.get("cooldown_until") or 0)
+                                    if cur_g4_cd > now_merge:
+                                        new_g4["cooldown_until"] = cur_g4_cd
                         latest_accounts[email] = acc
                         self.save_accounts(latest_data)
 
@@ -5337,6 +5647,7 @@ def render_quota_cell(
     is_stale: bool = False,
     is_optimistic_5h: bool = False,
     is_optimistic_w: bool = False,
+    auth_error_hint: str = "",
 ) -> str:
     if model_type == "claude" and claude_disabled:
         return '<div class="q-cell q-cell-empty" title="此账号 Claude 已禁用"><div class="q-disabled">无 Claude</div></div>'
@@ -5400,11 +5711,19 @@ def render_quota_cell(
             f'data-quota-pct="0" data-window="5h" data-unwarmed="0" title="{tip}">Capped</span>'
         )
     elif is_optimistic_5h:
-        reset_5h_html = (
-            f'<span class="q-reset q-reset-optimistic{stale_cls}" data-reset-ts="0" '
-            f'data-quota-pct="{val_5h}" data-window="5h" data-unwarmed="0" '
-            f'title="5H 重置时间已过，等待实测核验">待核验</span>'
-        )
+        if auth_error_hint:
+            err_tip = f"令牌刷新失败 ({auth_error_hint} / 通道不匹配)，请重新登录或核查 OAuth 通道"
+            reset_5h_html = (
+                f'<span class="q-reset q-reset-optimistic{stale_cls}" data-reset-ts="0" '
+                f'data-quota-pct="{val_5h}" data-window="5h" data-unwarmed="0" '
+                f'title="{err_tip}">需重登</span>'
+            )
+        else:
+            reset_5h_html = (
+                f'<span class="q-reset q-reset-optimistic{stale_cls}" data-reset-ts="0" '
+                f'data-quota-pct="{val_5h}" data-window="5h" data-unwarmed="0" '
+                f'title="5H 重置时间已过，等待实测核验">待核验</span>'
+            )
     elif reset_5h_info and reset_5h_info not in ("--", "已就绪", "就绪", "满额") and "d" not in reset_5h_info:
         is_unwarmed = (reset_5h_ts <= 0 and reset_5h_info == "4h 59m")
         soon_cls = " q-reset-soon" if (reset_5h_info in ("0h 00m", "即将重置")) else ""
@@ -5748,6 +6067,7 @@ def render_table_rows(include_oob: bool = False, lang: Optional[str] = None) -> 
         is_estimated = bool(acc.get("weekly_estimated"))
         last_source = str(acc.get("last_quota_source") or ("cache" if refreshed_ts <= 0 else "live_api"))
         scope_missing = bool(acc.get("aicode_scope_missing"))
+        auth_error_hint = str(acc.get("token_refresh_error") or "").strip()
 
         g_bkt = acc.get("gemini") or {}
         g_raw_w_ts = _parse_iso_to_epoch(str(g_bkt.get("reset_time_weekly") or g_bkt.get("reset_time") or ""))
@@ -5763,6 +6083,7 @@ def render_table_rows(include_oob: bool = False, lang: Optional[str] = None) -> 
             model_type="gemini", has_5h=acc_has_5h,
             reset_5h_ts=g_5h_ts, reset_weekly_ts=g_w_ts,
             is_stale=is_stale, is_optimistic_5h=g_opt_5h, is_optimistic_w=g_opt_w,
+            auth_error_hint=auth_error_hint,
         )
 
         is_c_disabled = bool(acc.get("claude_disabled") or acc.get("hdy_only") or acc_tier == "FREE")
@@ -5780,6 +6101,7 @@ def render_table_rows(include_oob: bool = False, lang: Optional[str] = None) -> 
             model_type="claude", claude_ver=claude_ver, has_5h=acc_has_5h, claude_disabled=is_c_disabled,
             reset_5h_ts=c_5h_ts, reset_weekly_ts=c_w_ts,
             is_stale=is_stale, is_optimistic_5h=c_opt_5h, is_optimistic_w=c_opt_w,
+            auth_error_hint=auth_error_hint,
         )
 
         is_optimistic = bool(g_opt_w or g_opt_5h or c_opt_w or c_opt_5h)
@@ -5813,6 +6135,7 @@ def render_table_rows(include_oob: bool = False, lang: Optional[str] = None) -> 
             f'data-refreshed-ts="{refreshed_ts}" data-stale="{"1" if is_stale else "0"}" '
             f'data-optimistic="{"1" if is_optimistic else "0"}" data-estimated="{"1" if is_estimated else "0"}" '
             f'data-source="{last_source}" data-scope-missing="{"1" if scope_missing else "0"}" '
+            f'data-token-error="{auth_error_hint}" '
             f'data-display-name="{short_name}">'
             f'<td class="col-check"><input type="checkbox" class="row-cb" value="{email}" aria-label="选择账号"></td>'
             f'<td class="col-num"><span class="row-num">{idx}</span></td>'

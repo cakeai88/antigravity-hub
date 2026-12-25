@@ -47,6 +47,7 @@ from .credential_contract import (
     get_unified_oauth_client_config,
     get_unified_session_flag_path,
     is_v243_unified_sync_enabled,
+    normalize_oauth_channel,
     read_active_system_credential,
     read_keychain_slot_raw,
     write_keychain_slot_raw,
@@ -366,8 +367,8 @@ class AntigravityPhysicalManager:
             return None, False
 
         proxy_url = str(account.get("proxy_url") or "").strip()
-        oauth_channel = str(account.get("oauth_channel") or "").strip().lower()
-        if not oauth_channel:
+        oauth_channel = normalize_oauth_channel(account.get("oauth_channel"), default="")
+        if oauth_channel not in (OAUTH_CHANNEL_LEGACY_10710, OAUTH_CHANNEL_UNIFIED_884):
             oauth_channel = detect_oauth_channel(account)
         if oauth_channel == OAUTH_CHANNEL_UNIFIED_884:
             tok = self.refresh_google_token(rt, proxy_url=proxy_url, oauth_channel=oauth_channel)
@@ -472,9 +473,9 @@ class AntigravityPhysicalManager:
             except urllib.error.HTTPError as e:
                 err_body = _safe_decode_resp(e.read())
                 err_low = err_body.lower()
-                if e.code == 400 and ("invalid_grant" in err_low or "unauthorized_client" in err_low):
+                if e.code in (400, 401) and ("invalid_grant" in err_low or "unauthorized_client" in err_low):
                     logger.error(
-                        f"❌ Google OAuth 续签触发不可恢复错误 (HTTP 400 invalid_grant/unauthorized_client)，立即止损禁重试: {err_body}"
+                        f"❌ Google OAuth 续签触发不可恢复错误 (HTTP {e.code} invalid_grant/unauthorized_client)，立即止损禁重试: {err_body}"
                     )
                     return None
                 logger.error(f"❌ Google OAuth 续签失败: HTTP {e.code}: {e.reason}: {err_body}")
@@ -689,7 +690,7 @@ class AntigravityPhysicalManager:
     def read_system_credential(self) -> Optional[Dict[str, Any]]:
         """跨平台安全读取当前生效的系统钥匙串/密钥环凭据（统一接入 credential_contract）"""
         try:
-            payload, _slot, _status = read_active_system_credential(timeout=10.0)
+            payload, _channel, _status = read_active_system_credential(timeout=10.0)
             if isinstance(payload, dict):
                 return payload
         except Exception as e:
@@ -1106,8 +1107,8 @@ class AntigravityPhysicalManager:
                         t_inst = str(target_account.get("installation_id") or "")
                         t_dev_prof = target_account.get("device_profile") if isinstance(target_account.get("device_profile"), dict) else None
                         t_sub = str(target_account.get("google_sub") or "").strip()
-                        t_channel = str(target_account.get("oauth_channel") or "").strip().lower()
-                        if not t_channel:
+                        t_channel = normalize_oauth_channel(target_account.get("oauth_channel"), default="")
+                        if t_channel not in (OAUTH_CHANNEL_LEGACY_10710, OAUTH_CHANNEL_UNIFIED_884):
                             t_channel = detect_oauth_channel(target_account)
                         t_exp_rfc = format_rfc3339(t_exp)
                         if sys.platform == "darwin":
@@ -1635,8 +1636,8 @@ class AntigravityPhysicalManager:
             inst_id = ensure_account_installation_id(target_acc)
             device_profile = ensure_account_device_profile(target_acc)
             proxy_url = str(target_acc.get("proxy_url") or "").strip()
-            oauth_channel = str(target_acc.get("oauth_channel") or "").strip().lower()
-            if not oauth_channel:
+            oauth_channel = normalize_oauth_channel(target_acc.get("oauth_channel"), default="")
+            if oauth_channel not in (OAUTH_CHANNEL_LEGACY_10710, OAUTH_CHANNEL_UNIFIED_884):
                 oauth_channel = detect_oauth_channel(target_acc)
 
             google_sub = str(target_acc.get("google_sub") or "").strip()

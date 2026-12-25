@@ -35,6 +35,7 @@ from core.credential_contract import (
     OAUTH_CHANNEL_UNKNOWN,
     get_unified_oauth_client_config,
     is_unified_channel,
+    normalize_oauth_channel,
     read_active_system_credential,
 )
 from core.switch_hardening import HubAccountsFileLock
@@ -469,8 +470,9 @@ def normalize_account_record(raw: Dict[str, Any], default_email: str = "") -> Op
         rec["claude_disabled"] = bool(raw["claude_disabled"])
     if "hdy_only" in raw:
         rec["hdy_only"] = bool(raw["hdy_only"])
-    if raw.get("oauth_channel") in (OAUTH_CHANNEL_LEGACY_10710, OAUTH_CHANNEL_UNIFIED_884):
-        rec["oauth_channel"] = str(raw["oauth_channel"])
+    norm_ch = normalize_oauth_channel(raw.get("oauth_channel"), default="")
+    if norm_ch in (OAUTH_CHANNEL_LEGACY_10710, OAUTH_CHANNEL_UNIFIED_884):
+        rec["oauth_channel"] = norm_ch
     return rec
 
 
@@ -968,14 +970,24 @@ def import_accounts_payload_detailed(
                 # 智能更新已有账号凭据与元数据，保留原有的调度与预热进度
                 cur = existing_accounts[email]
                 now_imp_ts = int(time.time())
-                cur_channel = str(cur.get("oauth_channel") or "")
-                new_channel = str(new_rec.get("oauth_channel") or "")
+                cur_channel = normalize_oauth_channel(cur.get("oauth_channel"), default="")
+                new_channel = normalize_oauth_channel(new_rec.get("oauth_channel"), default="")
+                new_tok_sub = new_rec.get("token") if isinstance(new_rec.get("token"), dict) else {}
+                new_at_str = str(new_rec.get("access_token") or new_tok_sub.get("access_token") or "")
+                has_new_expires_in = (
+                    new_rec.get("expires_in") is not None
+                    or new_tok_sub.get("expires_in") is not None
+                )
+                looks_like_unified_884 = len(new_at_str) >= 270 and not has_new_expires_in
                 is_cur_legacy = cur_channel == OAUTH_CHANNEL_LEGACY_10710 or (
                     not cur_channel and bool(cur.get("refresh_token"))
                 )
+                is_new_unified = is_unified_channel(new_channel) or (
+                    not new_channel and looks_like_unified_884
+                )
                 block_channel_overwrite = (
                     is_cur_legacy
-                    and is_unified_channel(new_channel)
+                    and is_new_unified
                     and not has_unified_client
                 )
                 if block_channel_overwrite:
@@ -986,7 +998,10 @@ def import_accounts_payload_detailed(
                     if new_channel in (OAUTH_CHANNEL_LEGACY_10710, OAUTH_CHANNEL_UNIFIED_884):
                         cur["oauth_channel"] = new_channel
                     if new_rec.get("refresh_token"):
-                        if cur.get("refresh_token") != new_rec["refresh_token"]:
+                        old_rt = cur.get("refresh_token")
+                        if old_rt != new_rec["refresh_token"]:
+                            if is_cur_legacy and old_rt:
+                                cur["legacy_refresh_token_backup"] = old_rt
                             cur["credentials_updated_ts"] = now_imp_ts
                         cur["refresh_token"] = new_rec["refresh_token"]
                     if new_rec.get("access_token"):
@@ -1293,6 +1308,7 @@ def ingest_system_keychain_or_creds(accounts_file: str = HUB_ACCOUNTS_FILE) -> T
     # 1. 通过统一凭据契约按 active() 语义读取系统钥匙串
     try:
         kd, detected_channel, kc_status = read_active_system_credential(timeout=10.0)
+        detected_channel = normalize_oauth_channel(detected_channel, default=OAUTH_CHANNEL_UNKNOWN)
         if kc_status == "OK" and isinstance(kd, dict):
             tok = kd.get("token") if isinstance(kd.get("token"), dict) else {}
             at = str(tok.get("access_token") or kd.get("access_token") or "").strip()

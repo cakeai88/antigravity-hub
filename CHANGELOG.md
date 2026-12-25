@@ -4,6 +4,19 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.9.5] - 2026-12-25
+
+### Added
+- **凭据契约命名元组与通道白名单校验 (`core/credential_contract.py`)**：新增 `ActiveSystemCredential` 命名元组与 `normalize_oauth_channel` 严格白名单校验，杜绝脏值落盘，并准确识别无 `expires_in` 字段的长 `access_token` `884` 令牌。
+- **v5.9.5 回归单测套件 (`tests/test_v595_channel_unpack_and_401_guard.py`, `tests/test_v595_quota_anti_bounce.py`)**：新增通道解包、`HTTP 401` 止损与配额防回弹专项回归单测。
+
+### Fixed
+- **`read_active_system_credential()` 解包错位修复 (`hub/server.py`)**：修复两处三元组解包顺序错位问题（误将 `"OK"` 写入 `oauth_channel`，导致 `unified_884` 防毒化门禁被绕过及受影响的 legacy_10710 账号卡在 `5H 待核验`）。
+- **`HTTP 401 unauthorized_client` 止损与备份自愈 (`hub/server.py`, `core/switcher.py`)**：补齐 `HTTP 401 unauthorized_client` 立即止损冷却与 `legacy_refresh_token_backup` 自动回退自愈机制；当刷新失败且无备份时，将静默 `待核验` 升级为 `需重登` 提示。
+- **同窗口配额防回弹守卫 (`core/antiban.py`, `hub/server.py`, `core/fleet_sync.py`)**：修复配额在实时值与 80% 至 90% 旧值之间来回跳动问题，新增 `core.antiban.is_stale_same_window_regression` 同窗口防回弹守卫，拦截本地 `language_server` 缓存滞后（`forceRefresh=false`）、云端滞后响应与友机 `fleet_sync` 旧快照覆盖更新的实时消耗。
+- **本地 LS 双接口交叉核验与窄范围落盘 (`hub/server.py`)**：`sync_from_local_language_server` 新增 `GetUserStatus` 与 `RetrieveUserQuotaSummary` 交叉核验（实时模型分更低时触发限流按需强刷），并将落盘合并范围收窄至 `touched_emails`，杜绝覆盖其他账号的并发刷新结果。
+- **系统账号自动纳管与通道归一化加固 (`hub/server.py`, `hub/importer.py`, `core/switcher.py`)**：加固 `auto_ingest_system_account`（移除无身份凭据兜底读 `google_accounts.json`、禁止 `unknown` 通道覆写 `legacy_10710` `refresh_token`、修正 `kd_exp` 过期占位），同步加固 `hub/importer.py` 与 `core/switcher.py` 通道归一化。
+
 ## [5.9.4] - 2026-12-25
 
 ### Added
