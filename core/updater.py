@@ -182,8 +182,8 @@ def safe_extract_tar(tar_path: str, dest_dir: str) -> None:
             tf.extractall(dest_abs, filter="data")
             return
         for member in tf.getmembers():
-            if member.issym() or member.islnk():
-                raise ValueError(f"Refusing symlink/hardlink in tar archive: {member.name}")
+            if not (member.isfile() or member.isdir()):
+                raise ValueError(f"Refusing unsafe tar entry (non-regular/dir): {member.name}")
             target_path = os.path.realpath(os.path.join(dest_abs, member.name))
             if os.path.commonpath([dest_abs, target_path]) != dest_abs:
                 raise ValueError(f"Blocked tar-slip path traversal entry: {member.name}")
@@ -405,7 +405,7 @@ class HubUpdateManager:
         self._auto_attempt_ver: str = ""
         self._auto_attempt_count: int = 0
         self._auto_attempt_next_ts: float = 0.0
-        self._auto_pending_ver: str = ""
+        self._auto_attempt_seq: int = 0
 
         # Backward compatibility aliases
         self._etag: str = ""
@@ -1464,16 +1464,31 @@ systemctl --user restart antigravity-hub.service >/dev/null 2>&1 || true
             stderr=subprocess.DEVNULL,
         )
 
-    def apply_update_async(self, force_check: bool = False) -> Tuple[bool, str, Dict[str, Any]]:
+    def apply_update_async(self, force_check: bool = False, auto_ver: str = "") -> Tuple[bool, str, Dict[str, Any]]:
         """Start a non-blocking seamless local self-update in a background thread."""
+        auto_ver_snapshot = str(auto_ver or "").strip()
+        is_auto_run = bool(auto_ver_snapshot)
+        prev_auto_next_ts = 0.0
+        should_save_auto = False
         with self._lock:
             cur_state = self._apply_state.get("state", "idle")
             if cur_state in ("checking", "downloading", "verifying", "installing", "restarting"):
                 return True, "Update already in progress", self.get_cached_status()
-            is_auto_run = bool(self._auto_pending_ver)
-            auto_ver_snapshot = self._auto_pending_ver
-            self._auto_pending_ver = ""
+            if is_auto_run:
+                if self._auto_attempt_ver != auto_ver_snapshot:
+                    self._auto_attempt_ver = auto_ver_snapshot
+                    self._auto_attempt_count = 0
+                    self._auto_attempt_next_ts = 0.0
+                prev_auto_next_ts = self._auto_attempt_next_ts
+                self._auto_attempt_count += 1
+                backoff_idx = min(self._auto_attempt_count - 1, len(AUTO_UPDATE_RETRY_DELAYS_SEC) - 1)
+                self._auto_attempt_next_ts = time.time() + float(AUTO_UPDATE_RETRY_DELAYS_SEC[backoff_idx])
+                self._auto_attempted_version = auto_ver_snapshot
+                self._auto_attempt_seq += 1
+                should_save_auto = True
             self._set_apply_state("checking", progress_pct=5, message="Checking latest release...")
+        if should_save_auto:
+            self._save_disk_cache()
 
         def _refund_auto_attempt_if_needed() -> None:
             if not is_auto_run or not auto_ver_snapshot:
@@ -1482,6 +1497,7 @@ systemctl --user restart antigravity-hub.service >/dev/null 2>&1 || true
             with self._lock:
                 if self._auto_attempt_ver == auto_ver_snapshot and self._auto_attempt_count > 0:
                     self._auto_attempt_count -= 1
+                    self._auto_attempt_next_ts = prev_auto_next_ts
                     refunded = True
             if refunded:
                 self._save_disk_cache()
@@ -1577,32 +1593,36 @@ systemctl --user restart antigravity-hub.service >/dev/null 2>&1 || true
             if auto_on and info.get("can_self_update") and target_ver:
                 now = time.time()
                 should_trigger = False
+                seq_before = 0
                 with self._lock:
                     if self._auto_attempt_ver != target_ver:
                         self._auto_attempt_ver = target_ver
                         self._auto_attempt_count = 0
                         self._auto_attempt_next_ts = 0.0
                     if self._auto_attempt_count < AUTO_UPDATE_MAX_ATTEMPTS and now >= self._auto_attempt_next_ts:
-                        self._auto_pending_ver = target_ver
+                        seq_before = self._auto_attempt_seq
                         should_trigger = True
                 if should_trigger:
-                    started, msg, _ = self.apply_update_async(force_check=False)
+                    try:
+                        started, msg, _ = self.apply_update_async(force_check=False, auto_ver=target_ver)
+                    except TypeError:
+                        started, msg, _ = self.apply_update_async(force_check=False)
                     if started and msg != "Update already in progress":
+                        need_fallback_save = False
                         with self._lock:
-                            self._auto_attempt_count += 1
-                            backoff_idx = min(self._auto_attempt_count - 1, len(AUTO_UPDATE_RETRY_DELAYS_SEC) - 1)
-                            self._auto_attempt_next_ts = now + float(AUTO_UPDATE_RETRY_DELAYS_SEC[backoff_idx])
-                            self._auto_attempted_version = target_ver
+                            if self._auto_attempt_seq == seq_before:
+                                self._auto_attempt_count += 1
+                                backoff_idx = min(self._auto_attempt_count - 1, len(AUTO_UPDATE_RETRY_DELAYS_SEC) - 1)
+                                self._auto_attempt_next_ts = now + float(AUTO_UPDATE_RETRY_DELAYS_SEC[backoff_idx])
+                                self._auto_attempted_version = target_ver
+                                need_fallback_save = True
                             attempt_num = self._auto_attempt_count
-                        self._save_disk_cache()
+                        if need_fallback_save:
+                            self._save_disk_cache()
                         logger.info(
                             f"🚀 [自动升级] 发现新版本 v{target_ver}（第 {attempt_num}/{AUTO_UPDATE_MAX_ATTEMPTS} 次尝试），"
                             "已开启自动升级，开始无缝本地更新..."
                         )
-                    else:
-                        with self._lock:
-                            if self._auto_pending_ver == target_ver:
-                                self._auto_pending_ver = ""
         except Exception as exc:
             logger.debug(f"Background update check skipped: {exc}")
 

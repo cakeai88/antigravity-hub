@@ -517,20 +517,28 @@ class AntigravityQuotaRotator:
             return False
         bkt = str(bucket or "gemini").strip().lower()
         bkey = self._bucket_cooldown_key(em, bkt)
-        bucket_map = getattr(self, "bucket_cooldown_map", None) or {}
-        if _safe_float(bucket_map.get(bkey), 0.0) > now_ts:
-            return True
-        prefix = f"{em}|"
-        active_other_max = 0.0
-        for k, v in bucket_map.items():
-            if k.startswith(prefix):
-                ts_v = _safe_float(v, 0.0)
-                if ts_v > active_other_max:
-                    active_other_max = ts_v
-        flat_ts = _safe_float(self.exhausted_cooldown_map.get(em), 0.0)
-        if active_other_max > now_ts:
-            return flat_ts > (active_other_max + 1.0) and flat_ts > now_ts
-        return flat_ts > now_ts
+        lock = getattr(self, "_cooldown_lock", None)
+
+        def _check() -> bool:
+            bucket_map = getattr(self, "bucket_cooldown_map", None) or {}
+            if _safe_float(bucket_map.get(bkey), 0.0) > now_ts:
+                return True
+            prefix = f"{em}|"
+            active_other_max = 0.0
+            for k, v in list(bucket_map.items()):
+                if str(k).startswith(prefix):
+                    ts_v = _safe_float(v, 0.0)
+                    if ts_v > active_other_max:
+                        active_other_max = ts_v
+            flat_ts = _safe_float(self.exhausted_cooldown_map.get(em), 0.0)
+            if active_other_max > now_ts:
+                return flat_ts > (active_other_max + 1.0) and flat_ts > now_ts
+            return flat_ts > now_ts
+
+        if lock is not None:
+            with lock:
+                return _check()
+        return _check()
 
     def _save_cooldowns(self) -> bool:
         """线程安全原子双写冷却映射: bucket_cooldowns.json (email|bucket) 与 rotator_cooldowns.json (兼容 v5.9.7 回滚)。"""
@@ -547,10 +555,15 @@ class AntigravityQuotaRotator:
 
             bucket_payload: Dict[str, float] = {}
             bucket_max_by_email: Dict[str, float] = {}
+            bucket_emails_seen: set = set()
             for k, ts in list(bucket_map.items()):
+                k_str = str(k)
+                if "|" in k_str:
+                    em_seen = k_str.rsplit("|", 1)[0]
+                    if em_seen:
+                        bucket_emails_seen.add(em_seen)
                 ts_f = _safe_float(ts, 0.0)
-                if ts_f > now_ts and "|" in str(k):
-                    k_str = str(k)
+                if ts_f > now_ts and "|" in k_str:
                     bucket_payload[k_str] = ts_f
                     em = k_str.rsplit("|", 1)[0]
                     if em:
@@ -565,9 +578,13 @@ class AntigravityQuotaRotator:
                     flat_payload[str(email)] = ts_f
                 else:
                     self.exhausted_cooldown_map.pop(email, None)
-            for em, ts_f in bucket_max_by_email.items():
-                flat_payload[em] = max(flat_payload.get(em, 0.0), ts_f)
-                self.exhausted_cooldown_map[em] = flat_payload[em]
+            for em in bucket_emails_seen:
+                if em in bucket_max_by_email:
+                    flat_payload[em] = bucket_max_by_email[em]
+                    self.exhausted_cooldown_map[em] = bucket_max_by_email[em]
+                else:
+                    flat_payload.pop(em, None)
+                    self.exhausted_cooldown_map.pop(em, None)
 
             try:
                 atomic_write_json(bucket_path, bucket_payload, mode=0o600)
@@ -979,7 +996,7 @@ class AntigravityQuotaRotator:
                             r5_ev = _parse_reset_ts(bkt_obj.get("reset_time_5h"), now_ts=0.0)
                             if r5_ev < float("inf") and 0 < (r5_ev - now_ev) <= 6 * 3600:
                                 eff_rst_ev = int(r5_ev - now_ev)
-                        if accounts[active_email].get("has_5h") is not False:
+                        if not is_free_account(accounts[active_email]) and accounts[active_email].get("has_5h") is not False:
                             bkt_obj["quota_5h"] = 0.0
                         cd_dur = (
                             min(MAX_COOLDOWN_SEC, max(60, eff_rst_ev + 15))
@@ -1199,6 +1216,8 @@ class AntigravityQuotaRotator:
             )
 
         fleet_guard = None
+        claim_active = False
+        handoff_to_switch = False
         try:
             from core.fleet_sync import get_fleet_sync_guard
             fg = get_fleet_sync_guard()
@@ -1208,14 +1227,17 @@ class AntigravityQuotaRotator:
                 tried_emails = {next_email}
                 while True:
                     fleet_guard.begin_claim(next_email)
+                    claim_active = True
                     time.sleep(0.06)
                     conflict_badge = fleet_guard.has_higher_priority_claim_conflict(next_email)
                     if not conflict_badge:
+                        handoff_to_switch = True
                         break
                     logger.warning(
                         f"🛡️ [多机抢号让位] 目标 {next_email} 正由友机 #{conflict_badge} 占用/切入，改选下一顺位"
                     )
                     fleet_guard.finish_claim(active_email)
+                    claim_active = False
                     alt_next = self.pick_best_standby_account(
                         accounts,
                         active_email,
@@ -1231,6 +1253,13 @@ class AntigravityQuotaRotator:
                     next_email = alt_next
         except Exception as e:
             logger.debug(f"多机协同抢号跳过: {e}")
+        finally:
+            if fleet_guard is not None and claim_active and not handoff_to_switch:
+                try:
+                    fleet_guard.finish_claim(active_email)
+                except Exception:
+                    pass
+                claim_active = False
 
         logger.info(f"🚀 [自动瀑布切号] 触发账号平滑轮换 ({rot_strategy}): {active_email} -> {next_email}")
         switch_kwargs: Dict[str, Any] = {
@@ -1253,7 +1282,7 @@ class AntigravityQuotaRotator:
         try:
             ok, msg = self.switcher.switch_account(next_email, **switch_kwargs)
         finally:
-            if fleet_guard is not None:
+            if fleet_guard is not None and claim_active:
                 try:
                     fleet_guard.finish_claim(next_email if ok else active_email)
                 except Exception:
