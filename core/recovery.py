@@ -26,6 +26,9 @@ import urllib.request
 import urllib.error
 from typing import Dict, Any, List, Optional
 
+from core.fs_atomic import atomic_write_json
+from core.time_utils import parse_iso_ts
+
 logger = logging.getLogger("SessionRecovery")
 
 DEFAULT_BRAIN_DIR = os.path.expanduser("~/.gemini/antigravity/brain")
@@ -157,29 +160,8 @@ class AntigravitySessionRecoveryManager:
     @staticmethod
     def _parse_iso_timestamp(iso_str: str) -> float:
         """兼容解析带纳秒小数与 Z 时区的 RFC3339 时间戳为 Unix epoch 秒"""
-        if not iso_str:
-            return 0.0
-        s = str(iso_str).strip()
-        if not s:
-            return 0.0
-        try:
-            # 截断超过 6 位的小数秒以兼容全版本 Python datetime.fromisoformat
-            m = re.match(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}:?\d{2})?$", s)
-            if m:
-                base, frac, tz = m.groups()
-                if frac and len(frac) > 7:
-                    frac = frac[:7]
-                if not tz or tz == "Z":
-                    tz = "+00:00"
-                elif len(tz) == 5 and tz[0] in "+-":
-                    tz = tz[:3] + ":" + tz[3:]
-                normalized = f"{base}{frac or ''}{tz}"
-                return datetime.datetime.fromisoformat(normalized).timestamp()
-            if s.endswith("Z"):
-                s = s[:-1] + "+00:00"
-            return datetime.datetime.fromisoformat(s).timestamp()
-        except Exception:
-            return 0.0
+        ts = parse_iso_ts(iso_str)
+        return 0.0 if ts is None else ts
 
     def query_live_cascade_trajectories(self, timeout_sec: float = 2.5) -> Dict[str, Any]:
         """
@@ -274,9 +256,9 @@ class AntigravitySessionRecoveryManager:
 
     def is_root_user_session(self, session_id: str) -> bool:
         """
-        通过官方原生 agentapi get-conversation-metadata 进行强类型审查：
+        通过官方原生 agentapi get-conversation-metadata 进行强类型审查 (fail-closed)：
         根会话必须满足: nestingDepth == 0 且 parentConversationId == "" 且 subagentSpec 为 null。
-        若发现任何父会话指针、嵌套深度大于0或子代理规格，100% 判定为子代理，坚决不向子代理投递接力提示词！
+        若发现任何父会话指针、嵌套深度大于 0、子代理规格，或查询超时与进程异常，返回 False 避免误向子代理群发提示词。
         """
         if session_id in self._session_meta_cache:
             return self._session_meta_cache[session_id]
@@ -287,21 +269,26 @@ class AntigravitySessionRecoveryManager:
         cmd = [LANGUAGE_SERVER_BIN, "agentapi", "get-conversation-metadata", session_id]
         try:
             res = subprocess.run(cmd, capture_output=True, text=True, env=self.get_execution_env(), timeout=3)
-            if res.returncode == 0 and res.stdout:
-                data = json.loads(res.stdout)
-                meta = data.get("response", {}).get("conversationMetadata", {}).get("metadata", {})
-                parent_id = meta.get("parentConversationId", "")
-                nesting_depth = meta.get("nestingDepth", 0)
-                subagent_spec = meta.get("subagentSpec")
-                if parent_id or nesting_depth > 0 or (subagent_spec is not None):
-                    self._session_meta_cache[session_id] = False
-                    return False
-                self._session_meta_cache[session_id] = True
-                return True
-        except Exception:
-            pass
-
-        return True
+            if res.returncode != 0 or not res.stdout:
+                logger.warning(
+                    "is_root_user_session fail-closed: rc=%s for session=%s",
+                    res.returncode,
+                    session_id,
+                )
+                return False
+            data = json.loads(res.stdout)
+            meta = data.get("response", {}).get("conversationMetadata", {}).get("metadata", {})
+            parent_id = meta.get("parentConversationId", "")
+            nesting_depth = meta.get("nestingDepth", 0)
+            subagent_spec = meta.get("subagentSpec")
+            if parent_id or nesting_depth > 0 or (subagent_spec is not None):
+                self._session_meta_cache[session_id] = False
+                return False
+            self._session_meta_cache[session_id] = True
+            return True
+        except Exception as exc:
+            logger.warning("is_root_user_session fail-closed on exception for session=%s: %s", session_id, exc)
+            return False
 
     def get_subagent_tree_mtime(self, sub_id: str, visited: Optional[set] = None) -> float:
         """递归获取子代理及其所有后代子代理（Orchestrator、Worker 等）的最大最新活跃时间"""
@@ -398,8 +385,7 @@ class AntigravitySessionRecoveryManager:
             return False
 
         try:
-            with open(sub_tpath, "r", encoding="utf-8") as f:
-                sub_lines = [l.strip() for l in f if l.strip()]
+            sub_lines = self._read_tail_lines(sub_tpath, max_bytes=262144)
             if not sub_lines:
                 return False
             sub_tail = self._analyze_transcript_tail(sub_lines)
@@ -710,19 +696,12 @@ class AntigravitySessionRecoveryManager:
         """在物理切号杀进程前瞬间锁定当前真正活跃的根会话列表（即使 0 个也显式落盘标记）"""
         sessions = self.scan_active_sessions()
         try:
-            snap_dir = os.path.dirname(os.path.abspath(self.snapshot_path))
-            os.makedirs(snap_dir, exist_ok=True)
             payload = {
                 "schema": 2,
                 "captured_at": time.time(),
                 "sessions": sessions,
             }
-            tmp_path = f"{self.snapshot_path}.tmp.{os.getpid()}"
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(payload, f, indent=2, ensure_ascii=False)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_path, self.snapshot_path)
+            atomic_write_json(self.snapshot_path, payload, mode=0o600)
             logger.info(f"📸 [轮换前快照] 精准锁定 {len(sessions)} 个真正活跃的主会话 -> {self.snapshot_path}")
         except Exception as e:
             logger.error(f"❌ 写入快照失败: {e}")
@@ -742,6 +721,30 @@ class AntigravitySessionRecoveryManager:
             return f"[Quota Ready] Resume interrupted tasks and subagents{subs_hint}: {clean_req}"
         return f"[Quota Ready] Resume interrupted tasks and subagents{subs_hint}."
 
+    @staticmethod
+    def _get_recovery_locks_dir() -> str:
+        hub_dir = os.environ.get("ANTIGRAVITY_HUB_DIR") or os.path.expanduser("~/.antigravity_hub")
+        return os.path.join(os.path.abspath(os.path.expanduser(hub_dir)), "data", "recovery_locks")
+
+    @staticmethod
+    def _is_send_message_success(res: Any) -> bool:
+        if getattr(res, "returncode", 1) != 0:
+            return False
+        out = str(getattr(res, "stdout", "") or "").strip()
+        err = str(getattr(res, "stderr", "") or "").strip()
+        out_low = out.lower()
+        err_low = err.lower()
+        error_markers = ("error", "failed", "exception", "timeout", "refused", "denied", "unauthorized", "invalid")
+        if '"success": false' in out_low or '"success":false' in out_low or '"ok": false' in out_low or '"ok":false' in out_low:
+            return False
+        if "sendmessage" in out_low or "success" in out_low or '"ok": true' in out_low or '"ok":true' in out_low:
+            return True
+        if not out:
+            return False
+        if any(mk in out_low for mk in error_markers) or any(mk in err_low for mk in error_markers):
+            return False
+        return True
+
     def deliver_resume_message_to_session(
         self,
         session_id: str,
@@ -756,39 +759,56 @@ class AntigravitySessionRecoveryManager:
             logger.error("❌ 未找到 language_server 二进制文件，无法投递接力消息")
             return False
 
-        # 防抖锁：同一 Session 15s 内不重复投递
-        lock_dir = "/tmp/.antigravity_recovery_locks"
-        os.makedirs(lock_dir, exist_ok=True)
-        lock_file = os.path.join(lock_dir, f"{session_id}.lock")
+        # 防抖锁：同一 Session 15s 内不重复投递，使用 O_CREAT | O_EXCL 原子建锁
+        lock_dir = self._get_recovery_locks_dir()
+        os.makedirs(lock_dir, mode=0o700, exist_ok=True)
+        safe_sid = re.sub(r"[^A-Za-z0-9_.-]", "_", str(session_id or ""))
+        lock_file = os.path.join(lock_dir, f"{safe_sid}.lock")
         now_ts = time.time()
         if os.path.exists(lock_file):
             try:
                 if now_ts - os.path.getmtime(lock_file) < 15.0:
                     logger.info(f"🛡️ [防抖拦截] 会话 {session_id} 15s 内已投递过接力消息，跳过")
                     return True
-            except Exception:
+                os.unlink(lock_file)
+            except FileNotFoundError:
                 pass
+            except OSError as exc:
+                logger.debug("清理过期接力锁失败 %s: %s", lock_file, exc)
+
+        lock_acquired = False
+        try:
+            fd = os.open(lock_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            try:
+                os.write(fd, f"{now_ts:.6f}\n".encode("ascii"))
+            finally:
+                os.close(fd)
+            lock_acquired = True
+        except FileExistsError:
+            logger.info(f"🛡️ [防抖拦截] 会话 {session_id} 正在由其他进程投递接力消息，跳过")
+            return True
+        except OSError as exc:
+            logger.debug("创建原子接力锁失败 %s: %s", lock_file, exc)
 
         cmd = [LANGUAGE_SERVER_BIN, "agentapi", "send-message", f"--title={title}", session_id, prompt]
         for attempt in range(1, 4):
             try:
                 exec_env = self.get_execution_env()
                 res = subprocess.run(cmd, capture_output=True, text=True, env=exec_env, timeout=10)
-                if res.returncode == 0 and ("sendMessage" in res.stdout or "success" in res.stdout.lower() or not res.stderr):
-                    try:
-                        with open(lock_file, "w") as f:
-                            f.write(str(now_ts))
-                    except Exception:
-                        pass
+                if self._is_send_message_success(res):
                     logger.info(f"🎉 [原生IPC接力成功] 成功向会话 {session_id[:12]} 投递断点续传指令！")
                     return True
-                else:
-                    logger.warning(f"⚠️ 投递接力消息失败 (尝试 {attempt}/3): code={res.returncode}, out={res.stdout}, err={res.stderr}")
-                    time.sleep(1.0)
+                logger.warning(f"⚠️ 投递接力消息失败 (尝试 {attempt}/3): code={res.returncode}, out={res.stdout}, err={res.stderr}")
+                time.sleep(1.0)
             except Exception as e:
                 logger.warning(f"⚠️ 投递接力消息异常 (尝试 {attempt}/3): {e}")
                 time.sleep(1.0)
 
+        if lock_acquired:
+            try:
+                os.unlink(lock_file)
+            except OSError:
+                pass
         return False
 
     def _wait_until_ls_models_ready(self, timeout_sec: float = 6.0) -> bool:
@@ -830,6 +850,13 @@ class AntigravitySessionRecoveryManager:
         logger.warning(f"⚠️ 等待 language_server ({addr}) 模型目录就绪超时 ({timeout_sec:.1f}s)，继续尝试投递接力")
         return False
 
+    def _remove_snapshot_file(self) -> None:
+        if os.path.isfile(self.snapshot_path):
+            try:
+                os.remove(self.snapshot_path)
+            except OSError as exc:
+                logger.debug("删除快照文件失败 %s: %s", self.snapshot_path, exc)
+
     def batch_recover_all_working_sessions(
         self,
         prompt: str = "",
@@ -839,43 +866,51 @@ class AntigravitySessionRecoveryManager:
         【换号后批量唤醒】
         - 优先使用传入的 preloaded_sessions 或切号前捕获的快照（严格尊重 0 会话空快照，绝不触发重扫描误唤醒）；
         - 快照超过 120s 视为过期失效；仅当完全无有效快照时才实时扫描；
+        - 仅在投递完成后删除快照文件，避免进程崩溃丢失快照。
         """
         snapshot_loaded = False
+        snapshot_pending_cleanup = False
         sessions_to_recover: List[Dict[str, Any]] = []
 
         if preloaded_sessions is not None:
             sessions_to_recover = list(preloaded_sessions)
             snapshot_loaded = True
-            if os.path.isfile(self.snapshot_path):
-                try:
-                    os.remove(self.snapshot_path)
-                except Exception:
-                    pass
+            snapshot_pending_cleanup = os.path.isfile(self.snapshot_path)
         elif os.path.isfile(self.snapshot_path):
             try:
                 snap_mtime = os.path.getmtime(self.snapshot_path)
                 with open(self.snapshot_path, "r", encoding="utf-8") as f:
                     raw_snap = json.load(f)
-                os.remove(self.snapshot_path)
                 now_t = time.time()
                 if isinstance(raw_snap, dict) and "sessions" in raw_snap:
                     captured_at = float(raw_snap.get("captured_at") or snap_mtime)
                     if (now_t - captured_at) <= 120.0:
                         sessions_to_recover = list(raw_snap.get("sessions") or [])
                         snapshot_loaded = True
+                        snapshot_pending_cleanup = True
                     else:
                         logger.info("ℹ️ 切号快照已超过 120s 时效窗口，已丢弃")
+                        self._remove_snapshot_file()
                 elif isinstance(raw_snap, list):
                     if (now_t - snap_mtime) <= 120.0:
                         sessions_to_recover = raw_snap
                         snapshot_loaded = True
+                        snapshot_pending_cleanup = True
+                    else:
+                        logger.info("ℹ️ 切号快照已超过 120s 时效窗口，已丢弃")
+                        self._remove_snapshot_file()
+                else:
+                    self._remove_snapshot_file()
             except Exception as ex:
                 logger.warning(f"⚠️ 读取切号前快照失败: {ex}")
+                self._remove_snapshot_file()
 
         if not snapshot_loaded:
             sessions_to_recover = self.scan_active_sessions()
 
         if not sessions_to_recover:
+            if snapshot_pending_cleanup:
+                self._remove_snapshot_file()
             logger.info("ℹ️ 当前无在途中断会话需要唤醒 (0 个，已尊重精准快照)")
             return 0
 
@@ -889,6 +924,9 @@ class AntigravitySessionRecoveryManager:
             resume_prompt = self.build_teamwork_resume_prompt(session_info=sess, base_prompt=prompt)
             if self.deliver_resume_message_to_session(sid, resume_prompt):
                 success_count += 1
+
+        if snapshot_pending_cleanup:
+            self._remove_snapshot_file()
 
         logger.info(f"🎉 批量断点接力投递完成：成功接力 {success_count}/{len(sessions_to_recover)} 个会话")
         return success_count

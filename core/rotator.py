@@ -14,6 +14,7 @@ core/rotator.py - Antigravity 5 小时配额看门狗与瀑布级联轮转守护
 import inspect
 import os
 import sys
+import threading
 import time
 import json
 import re
@@ -21,6 +22,8 @@ import logging
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Tuple
 
+from core.fs_atomic import atomic_write_json
+from core.time_utils import parse_iso_ts
 from .switcher import (
     AntigravityPhysicalManager,
     BASE_DATA_DIR,
@@ -243,22 +246,16 @@ def _has_usable_refresh_token(acc: Dict[str, Any]) -> bool:
 
 def _parse_reset_ts(raw_iso: Any, now_ts: Optional[float] = None) -> float:
     """解析 ISO-8601 重置时间为 UTC Epoch 秒；无效、缺失或已过去返回 inf（排在明确临近重置之后）"""
-    if not raw_iso:
+    if not raw_iso or isinstance(raw_iso, bool):
         return float("inf")
     s = str(raw_iso).strip()
     if not s or "T" not in s:
         return float("inf")
-    try:
-        if s.endswith("Z"):
-            s = s[:-1] + "+00:00"
-        dt = datetime.fromisoformat(s)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        ts = dt.timestamp()
-        ref = time.time() if now_ts is None else now_ts
-        return ts if ts > ref else float("inf")
-    except Exception:
+    ts = parse_iso_ts(s)
+    if ts is None:
         return float("inf")
+    ref = time.time() if now_ts is None else now_ts
+    return ts if ts > ref else float("inf")
 
 
 def _has_explicit_no_opus55(acc: Dict[str, Any]) -> bool:
@@ -382,7 +379,10 @@ class AntigravityQuotaRotator:
         self.data_dir = data_dir
         self.switcher = AntigravityPhysicalManager(data_dir=self.data_dir)
         self.recovery = AntigravitySessionRecoveryManager()
+        self._cooldown_lock = threading.Lock()
         self._cooldowns_path = os.path.join(self.data_dir, "rotator_cooldowns.json")
+        self._bucket_cooldowns_path = os.path.join(self.data_dir, "bucket_cooldowns.json")
+        self.bucket_cooldown_map: Dict[str, float] = {}
         self.exhausted_cooldown_map: Dict[str, float] = self._load_cooldowns()
         self.last_full_refresh_ts: float = 0.0
         self.log_watcher = PassiveLog429Watcher()
@@ -451,46 +451,136 @@ class AntigravityQuotaRotator:
                 pass
         return False
 
+    @staticmethod
+    def _bucket_cooldown_key(email: str, bucket: str) -> str:
+        return f"{str(email or '').strip()}|{str(bucket or 'gemini').strip().lower()}"
+
     def _load_cooldowns(self) -> Dict[str, float]:
-        """启动加载持久化的冷却映射并过滤已过期条目。"""
-        path = getattr(self, "_cooldowns_path", os.path.join(self.data_dir, "rotator_cooldowns.json"))
-        if not os.path.isfile(path):
-            return {}
+        """启动加载双文件冷却映射 (bucket_cooldowns.json + rotator_cooldowns.json) 并过滤已过期条目。"""
+        flat_path = getattr(self, "_cooldowns_path", os.path.join(self.data_dir, "rotator_cooldowns.json"))
+        bucket_path = getattr(self, "_bucket_cooldowns_path", os.path.join(self.data_dir, "bucket_cooldowns.json"))
         now_ts = time.time()
-        loaded: Dict[str, float] = {}
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
-            if isinstance(raw, dict):
-                for email, val in raw.items():
-                    ts = _safe_float(val, 0.0)
-                    if ts > now_ts:
-                        loaded[str(email)] = ts
-        except Exception as ex:
-            logger.debug(f"加载冷却映射异常: {ex}")
-        return loaded
+        loaded_buckets: Dict[str, float] = {}
+        loaded_flat: Dict[str, float] = {}
+
+        if os.path.isfile(bucket_path):
+            try:
+                with open(bucket_path, "r", encoding="utf-8") as f:
+                    raw_bkt = json.load(f)
+                if isinstance(raw_bkt, dict):
+                    for k, val in raw_bkt.items():
+                        ts = _safe_float(val, 0.0)
+                        if ts > now_ts and "|" in str(k):
+                            k_str = str(k)
+                            loaded_buckets[k_str] = ts
+                            em = k_str.rsplit("|", 1)[0]
+                            if em:
+                                loaded_flat[em] = max(loaded_flat.get(em, 0.0), ts)
+            except Exception as ex:
+                logger.debug(f"加载按桶冷却映射异常: {ex}")
+
+        if os.path.isfile(flat_path):
+            try:
+                with open(flat_path, "r", encoding="utf-8") as f:
+                    raw_flat = json.load(f)
+                if isinstance(raw_flat, dict):
+                    for email, val in raw_flat.items():
+                        ts = _safe_float(val, 0.0)
+                        if ts > now_ts:
+                            em = str(email)
+                            loaded_flat[em] = max(loaded_flat.get(em, 0.0), ts)
+            except Exception as ex:
+                logger.debug(f"加载冷却映射异常: {ex}")
+
+        self.bucket_cooldown_map = loaded_buckets
+        return loaded_flat
+
+    def _set_bucket_cooldown(self, email: str, bucket: str, until_ts: float) -> bool:
+        em = str(email or "").strip()
+        if not em:
+            return False
+        ts = _safe_float(until_ts, 0.0)
+        bkey = self._bucket_cooldown_key(em, bucket)
+        lock = getattr(self, "_cooldown_lock", None)
+        if lock is not None:
+            with lock:
+                self.bucket_cooldown_map[bkey] = ts
+                self.exhausted_cooldown_map[em] = max(_safe_float(self.exhausted_cooldown_map.get(em), 0.0), ts)
+        else:
+            self.bucket_cooldown_map[bkey] = ts
+            self.exhausted_cooldown_map[em] = max(_safe_float(self.exhausted_cooldown_map.get(em), 0.0), ts)
+        return self._save_cooldowns()
+
+    def _is_in_bucket_cooldown(self, email: str, bucket: str, now_ts: float) -> bool:
+        em = str(email or "").strip()
+        if not em:
+            return False
+        bkt = str(bucket or "gemini").strip().lower()
+        bkey = self._bucket_cooldown_key(em, bkt)
+        bucket_map = getattr(self, "bucket_cooldown_map", None) or {}
+        if _safe_float(bucket_map.get(bkey), 0.0) > now_ts:
+            return True
+        prefix = f"{em}|"
+        active_other_max = 0.0
+        for k, v in bucket_map.items():
+            if k.startswith(prefix):
+                ts_v = _safe_float(v, 0.0)
+                if ts_v > active_other_max:
+                    active_other_max = ts_v
+        flat_ts = _safe_float(self.exhausted_cooldown_map.get(em), 0.0)
+        if active_other_max > now_ts:
+            return flat_ts > (active_other_max + 1.0) and flat_ts > now_ts
+        return flat_ts > now_ts
 
     def _save_cooldowns(self) -> bool:
-        """原子持久化冷却映射至 rotator_cooldowns.json (写临时文件 + flush + fsync + os.replace)。"""
-        path = getattr(self, "_cooldowns_path", os.path.join(self.data_dir, "rotator_cooldowns.json"))
-        now_ts = time.time()
-        payload = {
-            str(email): float(ts)
-            for email, ts in list(self.exhausted_cooldown_map.items())
-            if _safe_float(ts, 0.0) > now_ts
-        }
-        try:
-            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-            tmp_path = f"{path}.tmp.{os.getpid()}.{time.time()}"
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(payload, f, indent=2, ensure_ascii=False)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_path, path)
-            return True
-        except Exception as ex:
-            logger.debug(f"持久化冷却映射异常: {ex}")
-            return False
+        """线程安全原子双写冷却映射: bucket_cooldowns.json (email|bucket) 与 rotator_cooldowns.json (兼容 v5.9.7 回滚)。"""
+        flat_path = getattr(self, "_cooldowns_path", os.path.join(self.data_dir, "rotator_cooldowns.json"))
+        bucket_path = getattr(self, "_bucket_cooldowns_path", os.path.join(self.data_dir, "bucket_cooldowns.json"))
+        lock = getattr(self, "_cooldown_lock", None)
+
+        def _build_and_write() -> bool:
+            now_ts = time.time()
+            bucket_map = getattr(self, "bucket_cooldown_map", None)
+            if bucket_map is None:
+                bucket_map = {}
+                self.bucket_cooldown_map = bucket_map
+
+            bucket_payload: Dict[str, float] = {}
+            bucket_max_by_email: Dict[str, float] = {}
+            for k, ts in list(bucket_map.items()):
+                ts_f = _safe_float(ts, 0.0)
+                if ts_f > now_ts and "|" in str(k):
+                    k_str = str(k)
+                    bucket_payload[k_str] = ts_f
+                    em = k_str.rsplit("|", 1)[0]
+                    if em:
+                        bucket_max_by_email[em] = max(bucket_max_by_email.get(em, 0.0), ts_f)
+                else:
+                    bucket_map.pop(k, None)
+
+            flat_payload: Dict[str, float] = {}
+            for email, ts in list(self.exhausted_cooldown_map.items()):
+                ts_f = _safe_float(ts, 0.0)
+                if ts_f > now_ts:
+                    flat_payload[str(email)] = ts_f
+                else:
+                    self.exhausted_cooldown_map.pop(email, None)
+            for em, ts_f in bucket_max_by_email.items():
+                flat_payload[em] = max(flat_payload.get(em, 0.0), ts_f)
+                self.exhausted_cooldown_map[em] = flat_payload[em]
+
+            try:
+                atomic_write_json(bucket_path, bucket_payload, mode=0o600)
+                atomic_write_json(flat_path, flat_payload, mode=0o600)
+                return True
+            except Exception as ex:
+                logger.debug(f"持久化冷却映射异常: {ex}")
+                return False
+
+        if lock is not None:
+            with lock:
+                return _build_and_write()
+        return _build_and_write()
 
     def get_manual_lock(self) -> Optional[Dict[str, Any]]:
         """检查是否存在有效的人工干预保护锁，过期时顺手清理锁文件。"""
@@ -591,7 +681,8 @@ class AntigravityQuotaRotator:
             if free_only and not is_free_account(acc):
                 continue
 
-            if self.exhausted_cooldown_map.get(email, 0) > now_ts:
+            target_bucket = "claude" if opus_55_only else "gemini"
+            if self._is_in_bucket_cooldown(email, target_bucket, now_ts):
                 continue
 
             if _safe_float(acc.get("cooldown_until"), 0.0) > now_ts:
@@ -888,7 +979,8 @@ class AntigravityQuotaRotator:
                             r5_ev = _parse_reset_ts(bkt_obj.get("reset_time_5h"), now_ts=0.0)
                             if r5_ev < float("inf") and 0 < (r5_ev - now_ev) <= 6 * 3600:
                                 eff_rst_ev = int(r5_ev - now_ev)
-                        bkt_obj["quota_5h"] = 0.0
+                        if accounts[active_email].get("has_5h") is not False:
+                            bkt_obj["quota_5h"] = 0.0
                         cd_dur = (
                             min(MAX_COOLDOWN_SEC, max(60, eff_rst_ev + 15))
                             if eff_rst_ev > 0
@@ -899,9 +991,7 @@ class AntigravityQuotaRotator:
                         bkt_obj["cooldown_set_ts"] = int(now_ev)
                         if eff_rst_ev > 18000:
                             bkt_obj["quota_weekly"] = 0.0
-                        if ev_bkt == primary_bkt:
-                            self.exhausted_cooldown_map[active_email] = until_ts
-                            self._save_cooldowns()
+                        self._set_bucket_cooldown(active_email, ev_bkt, until_ts)
                         self.switcher.save_hub_accounts(hub_data)
 
         # 1. 优先从运行中的本地 language_server 实时同步当前活跃账号配额 (0 外部 HTTP 开销)
@@ -1115,10 +1205,13 @@ class AntigravityQuotaRotator:
             if fg.is_running:
                 fleet_guard = fg
                 fleet_guard.set_local_active(active_email)
-                fleet_guard.begin_claim(next_email)
-                time.sleep(0.06)
-                conflict_badge = fleet_guard.has_higher_priority_claim_conflict(next_email)
-                if conflict_badge:
+                tried_emails = {next_email}
+                while True:
+                    fleet_guard.begin_claim(next_email)
+                    time.sleep(0.06)
+                    conflict_badge = fleet_guard.has_higher_priority_claim_conflict(next_email)
+                    if not conflict_badge:
+                        break
                     logger.warning(
                         f"🛡️ [多机抢号让位] 目标 {next_email} 正由友机 #{conflict_badge} 占用/切入，改选下一顺位"
                     )
@@ -1130,12 +1223,12 @@ class AntigravityQuotaRotator:
                         depletion_thresh=depletion_thresh,
                         strategy=rot_strategy,
                         accounts_order=hub_data.get("accounts_order") or list(accounts.keys()),
-                        exclude_emails={next_email},
+                        exclude_emails=tried_emails,
                     )
                     if not alt_next:
                         return False
+                    tried_emails.add(alt_next)
                     next_email = alt_next
-                    fleet_guard.begin_claim(next_email)
         except Exception as e:
             logger.debug(f"多机协同抢号跳过: {e}")
 
@@ -1154,17 +1247,30 @@ class AntigravityQuotaRotator:
                 switch_kwargs["cold_restart"] = False
         except (TypeError, ValueError):
             pass
-        ok, msg = self.switcher.switch_account(next_email, **switch_kwargs)
-        if fleet_guard is not None:
-            try:
-                fleet_guard.finish_claim(next_email if ok else active_email)
-            except Exception:
-                pass
+
+        ok = False
+        msg = ""
+        try:
+            ok, msg = self.switcher.switch_account(next_email, **switch_kwargs)
+        finally:
+            if fleet_guard is not None:
+                try:
+                    fleet_guard.finish_claim(next_email if ok else active_email)
+                except Exception:
+                    pass
+
+        active_bkt = "claude" if is_opus_55_mode else "gemini"
         if ok:
-            # 若此前人工锁锁定的是被破锁切走的旧号，立即清理陈旧锁文件，避免干扰后续防回弹保护
+            # 仅当人工锁明确指向被切走的旧号 active_email 时清理锁文件，绝不清除指向 next_email 或切号途中新设的锁
             cur_lock = self.get_manual_lock()
-            if cur_lock and (cur_lock.get("manual_account") or "").lower() != next_email.lower():
-                self.clear_manual_lock()
+            if cur_lock:
+                cur_locked_email = (cur_lock.get("locked_email") or cur_lock.get("manual_account") or "").strip().lower()
+                if (
+                    cur_locked_email
+                    and cur_locked_email == active_email.strip().lower()
+                    and cur_locked_email != next_email.strip().lower()
+                ):
+                    self.clear_manual_lock()
             # 成功切走后精准对齐原账号冷却期：5H 预切且已知未来 reset_time_5h 时按真实剩余时间 + 15s 冷却（不再无脑罚 30 分钟）；
             # 周耗尽或未知重置时间时保持 1800s 防乒乓冷却锁。
             self._last_seen_bucket.pop(bkt_track_key, None)
@@ -1176,16 +1282,14 @@ class AntigravityQuotaRotator:
                 raw_h5_rst = _parse_reset_ts(bucket_info.get("reset_time_5h", ""), now_ts=0.0)
                 if raw_h5_rst < float("inf") and 0 < (raw_h5_rst - now_post) <= 6 * 3600:
                     cd_sec = float(max(60, int(raw_h5_rst - now_post) + 15))
-            self.exhausted_cooldown_map[active_email] = now_post + cd_sec
-            self._save_cooldowns()
+            self._set_bucket_cooldown(active_email, active_bkt, now_post + cd_sec)
             if getattr(self, "log_watcher", None) is not None:
                 self.log_watcher.anchor_eof()
             logger.info(f"✅ {msg}")
             return True
         else:
             # 目标切换失败，短冷却 5 分钟避免死循环撞墙
-            self.exhausted_cooldown_map[next_email] = time.time() + 300.0
-            self._save_cooldowns()
+            self._set_bucket_cooldown(next_email, active_bkt, time.time() + 300.0)
             logger.error(f"❌ 切换账号失败: {msg}")
             return False
 
@@ -1243,20 +1347,24 @@ class AntigravityQuotaRotator:
 
         return round(max(POLL_MIN_SEC, ceil_sec), 2)
 
-    def run_daemon(self):
-        """常驻守护进程循环"""
+    def run_daemon(self, stop_event: Optional[threading.Event] = None):
+        """常驻守护进程循环，支持通过可选 stop_event 优雅停止"""
         logger.info(f"🛡️ Antigravity 配额看门狗守护进程已启动 (检查间隔: {self.check_interval}s)")
         try:
             from hub.server import wait_for_upstream_network_ready
             wait_for_upstream_network_ready(timeout_sec=30.0, poll_interval=1.0)
         except Exception:
             pass
-        while True:
+        while not (stop_event is not None and stop_event.is_set()):
             try:
                 self.check_and_rotate_once()
             except Exception as e:
                 logger.error(f"❌ 看门狗循环异常: {e}")
-            time.sleep(self._compute_next_poll_sleep())
+            sleep_sec = self._compute_next_poll_sleep()
+            if stop_event is not None:
+                stop_event.wait(sleep_sec)
+            else:
+                time.sleep(sleep_sec)
 
 
 if __name__ == "__main__":

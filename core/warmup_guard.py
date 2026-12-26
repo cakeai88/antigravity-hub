@@ -15,6 +15,7 @@ import time
 import uuid
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from core.antiban import classify_http_403
 from core.credential_contract import pick_active_light_gemini_model
 
 PREFERRED_GEMINI_WARMUP_MODEL = "gemini-4-hydrogen-sonar"
@@ -177,12 +178,28 @@ def pick_bucket_warmup_models(
 
 
 class WarmupDedupGuard:
-    """按 (email, bucket) 维度进行同一 5H 周期去重, 避免重复发送冗余预热包"""
+    """按 (email, bucket) 维度进行同一 5H 周期去重, 支持 TTL 剪枝与单调时钟防回拨"""
 
     def __init__(self, window_sec: int = WARMUP_CYCLE_WINDOW_SEC) -> None:
         self._window_sec = max(60, int(window_sec))
         self._lock = threading.Lock()
-        self._sent: Dict[Tuple[str, str], Dict[str, int]] = {}
+        self._sent: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+    def _prune_expired_locked(self, now_ts: int, mono_now: float) -> None:
+        expired_keys: List[Tuple[str, str]] = []
+        for k, rec in self._sent.items():
+            rec_ts = int(rec.get("ts", 0))
+            rec_reset_ts = int(rec.get("reset_ts", 0))
+            rec_mono = float(rec.get("mono", mono_now))
+            if rec_reset_ts > 0 and now_ts >= rec_reset_ts:
+                expired_keys.append(k)
+                continue
+            wall_elapsed = now_ts - rec_ts
+            mono_elapsed = mono_now - rec_mono
+            if wall_elapsed >= self._window_sec or mono_elapsed >= float(self._window_sec):
+                expired_keys.append(k)
+        for k in expired_keys:
+            self._sent.pop(k, None)
 
     def is_duplicate(
         self,
@@ -203,25 +220,39 @@ class WarmupDedupGuard:
         if reset_ts > 0 and reset_ts <= now_ts:
             return False
 
+        mono_now = time.monotonic()
         with self._lock:
+            self._prune_expired_locked(int(now_ts), mono_now)
             rec = self._sent.get((em, bkt))
             if not rec:
                 return False
-            last_ts = rec.get("ts", 0)
-            rec_reset_ts = rec.get("reset_ts", 0)
+            last_ts = int(rec.get("ts", 0))
+            rec_reset_ts = int(rec.get("reset_ts", 0))
+            rec_mono = float(rec.get("mono", mono_now))
             if rec_reset_ts > 0 and now_ts >= rec_reset_ts:
+                self._sent.pop((em, bkt), None)
                 return False
-            return 0 <= (now_ts - last_ts) < self._window_sec
+            wall_elapsed = int(now_ts) - last_ts
+            if wall_elapsed >= self._window_sec:
+                self._sent.pop((em, bkt), None)
+                return False
+            if wall_elapsed >= 0:
+                return True
+            # 宿主机墙钟回拨时使用单调时钟兜底判定, 防止重复预热
+            return 0.0 <= (mono_now - rec_mono) < float(self._window_sec)
 
     def record_sent(self, email: str, bucket: str, now_ts: int, reset_ts: int = 0) -> None:
         em = str(email or "").strip().lower()
         bkt = str(bucket or "").strip().lower()
         if not em or not bkt:
             return
+        mono_now = time.monotonic()
         with self._lock:
+            self._prune_expired_locked(int(now_ts), mono_now)
             self._sent[(em, bkt)] = {
                 "ts": int(now_ts),
                 "reset_ts": int(reset_ts or 0),
+                "mono": mono_now,
             }
 
     def clear(self, email: Optional[str] = None, bucket: Optional[str] = None) -> None:
@@ -288,41 +319,26 @@ def verify_warmup_response(resp_data: Any) -> Tuple[bool, Dict[str, Any], str]:
 
 def classify_warmup_http_error(status_code: int, err_body: str) -> Dict[str, Any]:
     """
-    预热 403/404/429 精细分诊 (对齐上游 PR #4126):
+    预热 403/404/429 精细分诊 (委托 core.antiban.classify_http_403):
+    严格优先级: AICODE_SCOPE_MISSING -> VALIDATION_REQUIRED -> UNSUPPORTED_LOCATION -> TOS_VIOLATION -> RATE_LIMITED
     - 403 VALIDATION_REQUIRED -> validation_blocked (10 分钟冷却 + validation_url, 不标永久封禁)
     - 403 UNSUPPORTED_LOCATION -> region_restricted (标记 region_restricted=True, 不标永久封禁)
     - 403 TOS_VIOLATION -> banned (标记 banned=True)
     - 429 -> rate_limited (优雅退避, 绝不污染周配额)
     """
     body = str(err_body or "")
-    reasons: List[str] = []
-    validation_url = ""
+    if status_code == 404:
+        return {"status": "model_not_found", "error": body}
+    if status_code == 429:
+        return {"status": "rate_limited", "error": body}
 
-    try:
-        parsed = json.loads(body) if body.strip() else {}
-    except Exception:
-        parsed = {}
-
-    if isinstance(parsed, dict):
-        err_obj = parsed.get("error") if isinstance(parsed.get("error"), dict) else {}
-        details = err_obj.get("details") if isinstance(err_obj.get("details"), list) else []
-        for det in details:
-            if not isinstance(det, dict):
-                continue
-            r = str(det.get("reason") or det.get("reasonCode") or "").strip()
-            if r:
-                reasons.append(r.upper())
-            meta = det.get("metadata") if isinstance(det.get("metadata"), dict) else {}
-            if not validation_url and meta.get("validation_url"):
-                validation_url = str(meta.get("validation_url")).strip()
-
-    upper_body = body.upper()
     if status_code == 403:
-        if "TOS_VIOLATION" in reasons or "TOS_VIOLATION" in upper_body:
-            return {"status": "banned", "reason": "TOS_VIOLATION", "error": body}
-        if "UNSUPPORTED_LOCATION" in reasons or "UNSUPPORTED_LOCATION" in upper_body:
-            return {"status": "region_restricted", "reason": "UNSUPPORTED_LOCATION", "error": body}
-        if "VALIDATION_REQUIRED" in reasons or "VALIDATION_REQUIRED" in upper_body:
+        triage = classify_http_403(status_code, body)
+        reason = str(triage.get("reason") or "").upper()
+        if reason == "AICODE_SCOPE_MISSING":
+            return {"status": "aicode_scope_missing", "reason": "AICODE_SCOPE_MISSING", "error": body}
+        if reason == "VALIDATION_REQUIRED":
+            validation_url = str(triage.get("validation_url") or "").strip()
             if not validation_url:
                 m = _VALIDATION_URL_RE.search(body)
                 if m:
@@ -334,12 +350,12 @@ def classify_warmup_http_error(status_code: int, err_body: str) -> Dict[str, Any
                 "cooldown_sec": VALIDATION_COOLDOWN_SEC,
                 "error": body,
             }
+        if reason == "UNSUPPORTED_LOCATION":
+            return {"status": "region_restricted", "reason": "UNSUPPORTED_LOCATION", "error": body}
+        if reason == "TOS_VIOLATION":
+            return {"status": "banned", "reason": "TOS_VIOLATION", "error": body}
+        if reason == "RATE_LIMITED":
+            return {"status": "rate_limited", "error": body}
         return {"status": "forbidden", "reason": "HTTP_403", "error": body}
-
-    if status_code == 404:
-        return {"status": "model_not_found", "error": body}
-
-    if status_code == 429:
-        return {"status": "rate_limited", "error": body}
 
     return {"status": "failed", "error": f"HTTP {status_code}: {body[:200]}"}

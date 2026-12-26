@@ -11,6 +11,7 @@ import datetime
 import errno
 import glob
 import json
+import logging
 import os
 import re
 import subprocess
@@ -19,10 +20,72 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 
+logger = logging.getLogger("LSDiscovery")
+
 DEFAULT_DAEMON_DIR = "~/.gemini/antigravity/daemon"
 STALE_DAEMON_JSON_TTL_SEC = 300.0
 PID_REUSE_GRACE_SEC = 2.0
 _SSH_WORKSPACE_RE = re.compile(r"--workspace_id(?:\s+|=)agy-hub-ssh\b")
+
+
+def _parse_http_port(raw_port: Any) -> Optional[int]:
+    """Validate httpPort strictly as an integer in 1..65535."""
+    if raw_port is None or isinstance(raw_port, bool):
+        return None
+    if isinstance(raw_port, int):
+        port = raw_port
+    elif isinstance(raw_port, str):
+        s = raw_port.strip()
+        if not s.isdigit():
+            return None
+        port = int(s)
+    else:
+        return None
+    return port if 1 <= port <= 65535 else None
+
+
+def _read_pid_ps_meta(pid: int) -> Optional[Tuple[str, Optional[float], str]]:
+    """
+    Single ps invocation on macOS/POSIX to fetch (state, start_ts, cmdline)
+    in one subprocess call, avoiding repeated ps spawns per PID.
+    """
+    if pid <= 0:
+        return None
+    try:
+        env = os.environ.copy()
+        env["LC_ALL"] = "C"
+        res = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "state=,lstart=,command="],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            env=env,
+        )
+        if res.returncode != 0:
+            logger.debug("ps metadata query returned %s for pid=%s", res.returncode, pid)
+            return None
+        line = (res.stdout or "").strip()
+        if not line:
+            return None
+        parts = line.split(None, 6)
+        if not parts:
+            return None
+        state = parts[0].upper()
+        start_ts: Optional[float] = None
+        cmdline = ""
+        if len(parts) >= 6:
+            lstart_raw = " ".join(parts[1:6])
+            try:
+                dt = datetime.datetime.strptime(lstart_raw, "%a %b %d %H:%M:%S %Y")
+                start_ts = dt.timestamp()
+            except ValueError as exc:
+                logger.debug("Failed to parse ps lstart=%r for pid=%s: %s", lstart_raw, pid, exc)
+            if len(parts) >= 7:
+                cmdline = parts[6].strip()
+        return (state, start_ts, cmdline)
+    except Exception as exc:
+        logger.debug("ps metadata query failed for pid=%s: %s", pid, exc)
+        return None
 
 
 def _read_pid_cmdline(pid: int) -> str:
@@ -37,7 +100,8 @@ def _read_pid_cmdline(pid: int) -> str:
             if isinstance(raw, (bytes, bytearray)):
                 return raw.replace(b"\x00", b" ").decode("utf-8", errors="ignore").strip()
             return str(raw).replace("\x00", " ").strip()
-        except OSError:
+        except OSError as exc:
+            logger.debug("Failed to read %s: %s", proc_path, exc)
             return ""
     try:
         res = subprocess.run(
@@ -49,7 +113,8 @@ def _read_pid_cmdline(pid: int) -> str:
         if res.returncode != 0:
             return ""
         return (res.stdout or "").strip()
-    except Exception:
+    except Exception as exc:
+        logger.debug("ps command query failed for pid=%s: %s", pid, exc)
         return ""
 
 
@@ -69,8 +134,8 @@ def _is_zombie_pid(pid: int) -> bool:
                     return True
                 if after:
                     return False
-        except OSError:
-            pass
+        except OSError as exc:
+            logger.debug("Failed to read %s: %s", stat_path, exc)
     try:
         res = subprocess.run(
             ["ps", "-p", str(pid), "-o", "state="],
@@ -82,7 +147,8 @@ def _is_zombie_pid(pid: int) -> bool:
             return False
         state = (res.stdout or "").strip().upper()
         return "Z" in state
-    except Exception:
+    except Exception as exc:
+        logger.debug("ps state query failed for pid=%s: %s", pid, exc)
         return False
 
 
@@ -107,7 +173,8 @@ def _read_pid_start_ts(pid: int) -> Optional[float]:
             return None
         dt = datetime.datetime.strptime(raw, "%a %b %d %H:%M:%S %Y")
         return dt.timestamp()
-    except Exception:
+    except Exception as exc:
+        logger.debug("ps lstart query failed for pid=%s: %s", pid, exc)
         return None
 
 
@@ -131,7 +198,8 @@ def _is_in_real_daemon_dir(file_path: str) -> bool:
             return False
         real_default = os.path.realpath(os.path.expanduser(DEFAULT_DAEMON_DIR))
         return file_dir == real_default
-    except OSError:
+    except OSError as exc:
+        logger.debug("Failed to resolve daemon dir for %s: %s", file_path, exc)
         return False
 
 
@@ -147,6 +215,9 @@ def is_ssh_orphan_ls_pid(pid: Any) -> bool:
     return _is_ssh_orphan_cmdline(cmdline)
 
 
+_DEFAULT_IS_SSH_ORPHAN_FN = is_ssh_orphan_ls_pid
+
+
 def _daemon_sort_key(path: str) -> Tuple[int, float, str]:
     base = os.path.basename(path)
     if base.startswith("hub_"):
@@ -157,7 +228,8 @@ def _daemon_sort_key(path: str) -> Tuple[int, float, str]:
         tier = 2
     try:
         mtime = os.path.getmtime(path) if os.path.exists(path) else 0.0
-    except OSError:
+    except OSError as exc:
+        logger.debug("Failed to stat %s: %s", path, exc)
         mtime = 0.0
     return (tier, -mtime, base)
 
@@ -170,8 +242,8 @@ def _lazy_cleanup_stale_hub_json(file_path: str, json_mtime: float, now_ts: floa
         return
     try:
         os.remove(file_path)
-    except OSError:
-        pass
+    except OSError as exc:
+        logger.debug("Failed to remove stale daemon json %s: %s", file_path, exc)
 
 
 def find_live_daemon_entries(daemon_dir: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -193,11 +265,14 @@ def find_live_daemon_entries(daemon_dir: Optional[str] = None) -> List[Dict[str,
 
     now_ts = time.time()
     entries: List[Dict[str, Any]] = []
+    use_batched_ps = not sys.platform.startswith("linux")
+
     for jf in daemon_files:
         try:
             try:
                 json_mtime = os.path.getmtime(jf)
-            except OSError:
+            except OSError as exc:
+                logger.debug("Failed to get mtime for %s: %s", jf, exc)
                 json_mtime = 0.0
 
             with open(jf, "r", encoding="utf-8") as fh:
@@ -205,9 +280,10 @@ def find_live_daemon_entries(daemon_dir: Optional[str] = None) -> List[Dict[str,
             if not isinstance(d_info, dict):
                 continue
             pid = d_info.get("pid")
-            http_port = d_info.get("httpPort")
+            http_port = _parse_http_port(d_info.get("httpPort"))
             csrf = d_info.get("csrfToken")
-            if not pid or not http_port or not csrf:
+            if not pid or http_port is None or not csrf:
+                logger.debug("Skipping invalid daemon entry %s (pid=%r, httpPort=%r)", jf, pid, d_info.get("httpPort"))
                 continue
             pid_int = int(pid)
             if pid_int <= 0:
@@ -222,34 +298,51 @@ def find_live_daemon_entries(daemon_dir: Optional[str] = None) -> List[Dict[str,
             except OSError as exc:
                 if exc.errno == errno.ESRCH:
                     _lazy_cleanup_stale_hub_json(jf, json_mtime, now_ts)
+                else:
+                    logger.debug("os.kill probe failed for pid=%s (%s): %s", pid_int, jf, exc)
                 continue
 
-            # 2. 排除僵尸态进程
-            if _is_zombie_pid(pid_int):
+            # 2. macOS/POSIX 单次 ps 提取 state, lstart, command，降低子进程风暴
+            ps_meta = _read_pid_ps_meta(pid_int) if use_batched_ps else None
+
+            # 3. 排除僵尸态进程
+            if ps_meta is not None:
+                if "Z" in ps_meta[0]:
+                    continue
+            elif _is_zombie_pid(pid_int):
                 continue
 
-            # 3. 命令行核验: 排除 SSH 孤儿, 真实 daemon 目录下非空命令行必须含 language_server
-            if is_ssh_orphan_ls_pid(pid_int):
-                continue
+            # 4. 命令行核验: 排除 SSH 孤儿, 真实 daemon 目录下非空命令行必须含 language_server
+            if ps_meta is not None and is_ssh_orphan_ls_pid is _DEFAULT_IS_SSH_ORPHAN_FN:
+                cmdline = ps_meta[2]
+                if _is_ssh_orphan_cmdline(cmdline):
+                    continue
+            else:
+                if is_ssh_orphan_ls_pid(pid_int):
+                    continue
+                cmdline = ps_meta[2] if ps_meta is not None else ""
+
             if _is_in_real_daemon_dir(jf):
-                cmdline = _read_pid_cmdline(pid_int)
+                if not cmdline and ps_meta is None:
+                    cmdline = _read_pid_cmdline(pid_int)
                 if cmdline and "language_server" not in cmdline.lower():
                     continue
 
-            # 4. 可选启动时间核验, 避免 PID 复用误命中
+            # 5. 可选启动时间核验, 避免 PID 复用误命中
             if json_mtime > 0.0:
-                proc_start_ts = _read_pid_start_ts(pid_int)
+                proc_start_ts = ps_meta[1] if ps_meta is not None else _read_pid_start_ts(pid_int)
                 if proc_start_ts is not None and proc_start_ts > (json_mtime + PID_REUSE_GRACE_SEC):
                     continue
 
             entry = dict(d_info)
             entry["pid"] = pid_int
-            entry["httpPort"] = int(http_port) if str(http_port).isdigit() else http_port
+            entry["httpPort"] = http_port
             entry["csrfToken"] = str(csrf)
             entry["_path"] = jf
             entry["_filename"] = os.path.basename(jf)
             entries.append(entry)
-        except Exception:
+        except Exception as exc:
+            logger.debug("Skipping unreadable daemon json %s: %s", jf, exc)
             continue
 
     return entries
