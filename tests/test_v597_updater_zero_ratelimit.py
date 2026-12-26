@@ -153,8 +153,11 @@ class TestV597UpdaterZeroRateLimit(unittest.TestCase):
         digest = "b" * 64
         payload = json.dumps(_sample_manifest(version="5.9.8", sha256_hex=digest)).encode("utf-8")
         called_urls: list[str] = []
+        caller_tid = threading.get_ident()
 
         def fake_urlopen(req, timeout=8.0, context=None):
+            if threading.get_ident() != caller_tid:
+                raise urllib.error.URLError("ignored stray background thread request")
             url = req.full_url if hasattr(req, "full_url") else str(req)
             called_urls.append(url)
             if url.endswith("/latest.json"):
@@ -181,8 +184,11 @@ class TestV597UpdaterZeroRateLimit(unittest.TestCase):
     # 2. Read-time rollout_pct isolation without cache pollution
     def test_02_rollout_pct_read_time_isolation_no_cache_pollution(self) -> None:
         payload = json.dumps(_sample_manifest(version="5.9.8", rollout_pct=0)).encode("utf-8")
+        caller_tid = threading.get_ident()
 
         def fake_urlopen(req, timeout=8.0, context=None):
+            if threading.get_ident() != caller_tid:
+                raise urllib.error.URLError("ignored stray background thread request")
             url = req.full_url if hasattr(req, "full_url") else str(req)
             return _FakeHTTPResponse(payload, url=url)
 
@@ -207,9 +213,12 @@ class TestV597UpdaterZeroRateLimit(unittest.TestCase):
 
     # 3. Tier 1 429 / 5xx / DNS failure must NOT cascade to Tier 2 or Tier 3
     def test_03_tier1_errors_never_cascade(self) -> None:
+        caller_tid = threading.get_ident()
         called_429: list[str] = []
 
         def fake_429(req, timeout=8.0, context=None):
+            if threading.get_ident() != caller_tid:
+                raise urllib.error.URLError("ignored stray background thread request")
             url = req.full_url if hasattr(req, "full_url") else str(req)
             called_429.append(url)
             raise _http_error(url, 429, "Too Many Requests", headers={"Retry-After": "600"})
@@ -224,6 +233,8 @@ class TestV597UpdaterZeroRateLimit(unittest.TestCase):
         called_503: list[str] = []
 
         def fake_503(req, timeout=8.0, context=None):
+            if threading.get_ident() != caller_tid:
+                raise urllib.error.URLError("ignored stray background thread request")
             url = req.full_url if hasattr(req, "full_url") else str(req)
             called_503.append(url)
             raise _http_error(url, 503, "Service Unavailable")
@@ -238,6 +249,8 @@ class TestV597UpdaterZeroRateLimit(unittest.TestCase):
         called_dns: list[str] = []
 
         def fake_dns(req, timeout=8.0, context=None):
+            if threading.get_ident() != caller_tid:
+                raise urllib.error.URLError("ignored stray background thread request")
             url = req.full_url if hasattr(req, "full_url") else str(req)
             called_dns.append(url)
             raise OSError("DNS failed")
@@ -255,8 +268,11 @@ class TestV597UpdaterZeroRateLimit(unittest.TestCase):
         dmg_name = "Antigravity-Hub-v5.9.8-macos-arm64.dmg"
         sums_body = f"{digest}  {dmg_name}\n".encode("utf-8")
         called_urls: list[str] = []
+        caller_tid = threading.get_ident()
 
         def fake_urlopen(req, timeout=8.0, context=None):
+            if threading.get_ident() != caller_tid:
+                raise urllib.error.URLError("ignored stray background thread request")
             url = req.full_url if hasattr(req, "full_url") else str(req)
             called_urls.append(url)
             if url.endswith("/latest.json"):
@@ -309,8 +325,11 @@ class TestV597UpdaterZeroRateLimit(unittest.TestCase):
         seen_if_none_match: list[str] = []
         call_step = {"n": 0}
         reset_epoch = int(time.time()) + 1800
+        caller_tid = threading.get_ident()
 
         def fake_urlopen(req, timeout=8.0, context=None):
+            if threading.get_ident() != caller_tid:
+                raise urllib.error.URLError("ignored stray background thread request")
             url = req.full_url if hasattr(req, "full_url") else str(req)
             inm = req.get_header("If-none-match") or ""
             seen_if_none_match.append(inm)
