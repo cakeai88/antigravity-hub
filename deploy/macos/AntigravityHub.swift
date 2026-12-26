@@ -2,13 +2,34 @@ import Cocoa
 import WebKit
 import Darwin
 
+final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: WKScriptMessageHandler?
+
+    init(target: WKScriptMessageHandler) {
+        self.target = target
+        super.init()
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     private var window: NSWindow!
     private var webView: WKWebView!
+    private let lifecycleQueue = DispatchQueue(label: "com.antigravity-hub.lifecycle")
     private var backendProcess: Process?
     private var keepDaemonMenuItem: NSMenuItem?
     private let hubURL = URL(string: "http://127.0.0.1:18088")!
     private let daemonLabel = "com.dunova.antigravity-hub.daemon"
+
+    // Main-thread only bounded auto-reload state for WKWebView recovery
+    private var webRecoveryTimestamps: [Date] = []
+    private var webRecoveryWorkItem: DispatchWorkItem?
+    private let maxWebRecoveryAttempts = 3
+    private let webRecoveryWindowSeconds: TimeInterval = 30.0
+    private let webRecoveryBackoffs: [TimeInterval] = [0.5, 1.5, 3.0]
 
     private let defaultContentWidth: CGFloat = 584.0
     private let minBaseContentWidth: CGFloat = 568.0
@@ -83,7 +104,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     func applicationWillTerminate(_ notification: Notification) {
         NotificationCenter.default.removeObserver(self)
-        teardownOwnedBackendProcess()
+        webRecoveryWorkItem?.cancel()
+        webRecoveryWorkItem = nil
+        if let ucc = webView?.configuration.userContentController {
+            ucc.removeScriptMessageHandler(forName: "hubTheme")
+            ucc.removeScriptMessageHandler(forName: "hubResize")
+            ucc.removeScriptMessageHandler(forName: "hubDiagAction")
+        }
+        lifecycleQueue.sync {
+            self.teardownOwnedBackendProcess()
+        }
     }
 
     private func launchAgentPlistPath(home: String = NSHomeDirectory()) -> String {
@@ -199,9 +229,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let config = WKWebViewConfiguration()
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         config.userContentController.addUserScript(makeNativeHostUserScript())
-        config.userContentController.add(self, name: "hubTheme")
-        config.userContentController.add(self, name: "hubResize")
-        config.userContentController.add(self, name: "hubDiagAction")
+        let weakHandler = WeakScriptMessageHandler(target: self)
+        config.userContentController.add(weakHandler, name: "hubTheme")
+        config.userContentController.add(weakHandler, name: "hubResize")
+        config.userContentController.add(weakHandler, name: "hubDiagAction")
 
         webView = WKWebView(frame: rect, configuration: config)
         webView.navigationDelegate = self
@@ -532,6 +563,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         return plistPath
     }
 
+    @discardableResult
+    private func waitForPortRelease(timeout: TimeInterval = 5.0) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if !isPortListening() {
+                return true
+            }
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+        return !isPortListening()
+    }
+
     private func installAndStartLaunchAgent(home: String, pythonBin: String, backendDir: String) -> Bool {
         let uid = getuid()
         let domain = "gui/\(uid)"
@@ -542,6 +585,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         do {
             let plistPath = try writeLaunchAgentPlist(home: home, pythonBin: pythonBin, backendDir: backendDir)
             _ = runLaunchctl(["bootout", target])
+            _ = waitForPortRelease(timeout: 5.0)
             let bootStatus = runLaunchctl(["bootstrap", domain, plistPath])
             let kickStatus = runLaunchctl(["kickstart", "-k", target])
             return bootStatus == 0 || kickStatus == 0
@@ -555,13 +599,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let uid = getuid()
         let target = "gui/\(uid)/\(daemonLabel)"
         _ = runLaunchctl(["bootout", target])
+        _ = waitForPortRelease(timeout: 5.0)
         try? FileManager.default.removeItem(atPath: launchAgentPlistPath(home: home))
     }
 
     @objc private func toggleKeepDaemonAtLogin(_ sender: NSMenuItem) {
         let home = NSHomeDirectory()
         if isLaunchAgentInstalled() {
-            DispatchQueue.global(qos: .userInitiated).async {
+            lifecycleQueue.async {
                 self.uninstallLaunchAgent(home: home)
                 self.refreshKeepDaemonMenuState()
             }
@@ -589,7 +634,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             return
         }
 
-        DispatchQueue.global(qos: .userInitiated).async {
+        lifecycleQueue.async {
             let ok = self.installAndStartLaunchAgent(home: home, pythonBin: pythonBin, backendDir: backendDir)
             self.refreshKeepDaemonMenuState()
             if !ok {
@@ -754,13 +799,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 if action == "openLogs" {
                     self.openDaemonLogs()
                 } else if action == "restartHub" {
-                    DispatchQueue.global(qos: .userInitiated).async {
+                    self.webRecoveryTimestamps.removeAll()
+                    self.lifecycleQueue.async {
                         if let pid = self.detectPort18088HubPid() {
                             self.terminateVerifiedHubPid(pid)
+                            _ = self.waitForPortRelease(timeout: 5.0)
                         }
-                        self.startBackendAndLoad()
+                        self.startBackendAndLoadOnLifecycleQueue()
                     }
                 } else if action == "retry" {
+                    self.webRecoveryTimestamps.removeAll()
                     self.startBackendAndLoad()
                 }
             }
@@ -887,7 +935,100 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         download.delegate = self
     }
 
+    private func buildHubLoadURL() -> URL {
+        var loadURL = self.hubURL
+        if (self.forcedTheme != nil || self.forcedModal != nil),
+           var comps = URLComponents(url: self.hubURL, resolvingAgainstBaseURL: false) {
+            var qItems: [URLQueryItem] = []
+            if let theme = self.forcedTheme {
+                qItems.append(URLQueryItem(name: "theme", value: theme))
+            }
+            if let modal = self.forcedModal {
+                qItems.append(URLQueryItem(name: "modal", value: modal))
+            }
+            comps.queryItems = qItems
+            if let u = comps.url {
+                loadURL = u
+            }
+        }
+        return loadURL
+    }
+
+    private func scheduleWebViewRecovery(reason: String, detail: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.webRecoveryWorkItem?.cancel()
+            self.webRecoveryWorkItem = nil
+
+            let now = Date()
+            self.webRecoveryTimestamps = self.webRecoveryTimestamps.filter {
+                now.timeIntervalSince($0) <= self.webRecoveryWindowSeconds
+            }
+
+            if self.webRecoveryTimestamps.count >= self.maxWebRecoveryAttempts {
+                self.renderDiagnosticPage(
+                    title: "Dashboard View Interrupted",
+                    summary: "Antigravity Hub paused automatic reloads after \(self.maxWebRecoveryAttempts) failures within \(Int(self.webRecoveryWindowSeconds))s to prevent a blank-screen loop.",
+                    detail: "Last event: \(reason)\n\(detail)\n\nClick Restart Hub Daemon or Retry to reconnect.",
+                    showRestartHub: true
+                )
+                return
+            }
+
+            let attemptIdx = self.webRecoveryTimestamps.count
+            self.webRecoveryTimestamps.append(now)
+            let delay = self.webRecoveryBackoffs[min(attemptIdx, self.webRecoveryBackoffs.count - 1)]
+            NSLog("WKWebView recovery scheduled (attempt \(attemptIdx + 1)/\(self.maxWebRecoveryAttempts), delay=\(delay)s): \(reason)")
+
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self, let wv = self.webView else { return }
+                let req = URLRequest(
+                    url: self.buildHubLoadURL(),
+                    cachePolicy: .reloadIgnoringLocalCacheData,
+                    timeoutInterval: 15.0
+                )
+                wv.load(req)
+            }
+            self.webRecoveryWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        scheduleWebViewRecovery(
+            reason: "WebKit content process terminated",
+            detail: "Endpoint: \(hubURL.absoluteString)"
+        )
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+            return
+        }
+        scheduleWebViewRecovery(
+            reason: "Navigation failed (code \(nsErr.code))",
+            detail: nsErr.localizedDescription
+        )
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+            return
+        }
+        scheduleWebViewRecovery(
+            reason: "Provisional navigation failed (code \(nsErr.code))",
+            detail: nsErr.localizedDescription
+        )
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let currentURL = webView.url, currentURL.scheme == "http" || currentURL.scheme == "https" {
+            webRecoveryWorkItem?.cancel()
+            webRecoveryWorkItem = nil
+            webRecoveryTimestamps.removeAll()
+        }
         guard let outPath = screenshotPath else { return }
         screenshotPath = nil
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
@@ -1027,10 +1168,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         proc.standardError = FileHandle.nullDevice
         do {
             try proc.run()
-            proc.waitUntilExit()
+            outPipe.fileHandleForWriting.closeFile()
             let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            outPipe.fileHandleForReading.closeFile()
+            proc.waitUntilExit()
             return String(data: data, encoding: .utf8) ?? ""
         } catch {
+            outPipe.fileHandleForWriting.closeFile()
+            outPipe.fileHandleForReading.closeFile()
             return ""
         }
     }
@@ -1112,6 +1257,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     }
 
     private func renderDiagnosticPage(title: String, summary: String, detail: String, showRestartHub: Bool = false) {
+        DispatchQueue.main.async {
+            self.renderDiagnosticPageOnMain(title: title, summary: summary, detail: detail, showRestartHub: showRestartHub)
+        }
+    }
+
+    private func renderDiagnosticPageOnMain(title: String, summary: String, detail: String, showRestartHub: Bool) {
         let isDark: Bool
         if forcedTheme == "dark" {
             isDark = true
@@ -1219,9 +1370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         </body>
         </html>
         """
-        DispatchQueue.main.async {
-            self.webView.loadHTMLString(html, baseURL: nil)
-        }
+        self.webView.loadHTMLString(html, baseURL: nil)
     }
 
     // MARK: - Backend Lifecycle
@@ -1246,23 +1395,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         }
         proc.environment = env
 
-        if let logHandle = FileHandle(forWritingAtPath: logPath) {
-            logHandle.seekToEndOfFile()
-            proc.standardOutput = logHandle
-            proc.standardError = logHandle
+        let logHandle = FileHandle(forWritingAtPath: logPath)
+        if let handle = logHandle {
+            handle.seekToEndOfFile()
+            proc.standardOutput = handle
+            proc.standardError = handle
         }
         do {
             try proc.run()
+            logHandle?.closeFile()
             self.backendProcess = proc
             return true
         } catch {
+            logHandle?.closeFile()
             NSLog("Failed to spawn Antigravity Hub backend: \(error)")
             return false
         }
     }
 
     private func startBackendAndLoad() {
-        DispatchQueue.global(qos: .userInitiated).async {
+        lifecycleQueue.async {
+            self.startBackendAndLoadOnLifecycleQueue()
+        }
+    }
+
+    private func startBackendAndLoadOnLifecycleQueue() {
             let home = NSHomeDirectory()
             let appVersion = self.expectedAppVersion()
             let plistPath = self.launchAgentPlistPath(home: home)
@@ -1395,34 +1552,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 return
             }
 
-            DispatchQueue.main.async {
-                if let cnt = initialAccountCount, cnt > 0 {
-                    let targetH = self.preferredContentHeight(forAccountCount: cnt)
-                    self.applyAdaptiveContentHeight(targetH, centerIfInitial: true)
-                }
-                var loadURL = self.hubURL
-                if (self.forcedTheme != nil || self.forcedModal != nil),
-                   var comps = URLComponents(url: self.hubURL, resolvingAgainstBaseURL: false) {
-                    var qItems: [URLQueryItem] = []
-                    if let theme = self.forcedTheme {
-                        qItems.append(URLQueryItem(name: "theme", value: theme))
-                    }
-                    if let modal = self.forcedModal {
-                        qItems.append(URLQueryItem(name: "modal", value: modal))
-                    }
-                    comps.queryItems = qItems
-                    if let u = comps.url {
-                        loadURL = u
-                    }
-                }
-                let req = URLRequest(
-                    url: loadURL,
-                    cachePolicy: .reloadIgnoringLocalCacheData,
-                    timeoutInterval: 15.0
-                )
-                self.clearWebCacheAndRun {
-                    self.webView.load(req)
-                }
+        DispatchQueue.main.async {
+            if let cnt = initialAccountCount, cnt > 0 {
+                let targetH = self.preferredContentHeight(forAccountCount: cnt)
+                self.applyAdaptiveContentHeight(targetH, centerIfInitial: true)
+            }
+            let loadURL = self.buildHubLoadURL()
+            let req = URLRequest(
+                url: loadURL,
+                cachePolicy: .reloadIgnoringLocalCacheData,
+                timeoutInterval: 15.0
+            )
+            self.clearWebCacheAndRun {
+                self.webView.load(req)
             }
         }
     }

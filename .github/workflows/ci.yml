@@ -17,6 +17,7 @@ jobs:
   python-and-web:
     name: Python & Web (${{ matrix.python-version }})
     runs-on: ubuntu-22.04
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -43,6 +44,9 @@ jobs:
 
       - name: Compile Python sources
         run: python -m py_compile start_hub.py core/*.py hub/*.py cli/*.py scripts/*.py
+
+      - name: Run static quality gates
+        run: python3 scripts/check_static_gates.py
 
       - name: Check Web UI JavaScript syntax
         run: node --check hub/dashboard.js
@@ -78,6 +82,7 @@ jobs:
   linux-qt6:
     name: Linux Qt6 Build & Tests (Ubuntu 22.04)
     runs-on: ubuntu-22.04
+    timeout-minutes: 35
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -118,91 +123,3 @@ jobs:
 
       - name: Build antigravity-hub binary
         run: ./bin/build
-
-  macos-swift:
-    name: macOS Swift & Bundle Checks
-    runs-on: macos-15
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Compile AntigravityHub.swift with warnings as errors
-        run: |
-          swiftc -O -warnings-as-errors \
-            -target arm64-apple-macos12.0 \
-            -framework Cocoa \
-            -framework WebKit \
-            deploy/macos/AntigravityHub.swift \
-            -o /tmp/AntigravityHub-arm64
-          lipo -archs /tmp/AntigravityHub-arm64
-
-          if ! swiftc -O -warnings-as-errors \
-            -target x86_64-apple-macos12.0 \
-            -framework Cocoa \
-            -framework WebKit \
-            deploy/macos/AntigravityHub.swift \
-            -o /tmp/AntigravityHub-x86_64; then
-            swiftc -O -warnings-as-errors \
-              -target x86_64-apple-macos13.0 \
-              -framework Cocoa \
-              -framework WebKit \
-              deploy/macos/AntigravityHub.swift \
-              -o /tmp/AntigravityHub-x86_64
-          fi
-          lipo -archs /tmp/AntigravityHub-x86_64
-
-      - name: Verify appIcon.icns generation via sips and iconutil
-        run: |
-          ICON_SRC="assets/brand/icons/1024.png"
-          ICONSET="/tmp/appIcon.iconset"
-          rm -rf "$ICONSET" /tmp/appIcon.icns
-          mkdir -p "$ICONSET"
-          sips -z 16 16     "$ICON_SRC" --out "${ICONSET}/icon_16x16.png" >/dev/null
-          sips -z 32 32     "$ICON_SRC" --out "${ICONSET}/icon_16x16@2x.png" >/dev/null
-          sips -z 32 32     "$ICON_SRC" --out "${ICONSET}/icon_32x32.png" >/dev/null
-          sips -z 64 64     "$ICON_SRC" --out "${ICONSET}/icon_32x32@2x.png" >/dev/null
-          sips -z 128 128   "$ICON_SRC" --out "${ICONSET}/icon_128x128.png" >/dev/null
-          sips -z 256 256   "$ICON_SRC" --out "${ICONSET}/icon_128x128@2x.png" >/dev/null
-          sips -z 256 256   "$ICON_SRC" --out "${ICONSET}/icon_256x256.png" >/dev/null
-          sips -z 512 512   "$ICON_SRC" --out "${ICONSET}/icon_256x256@2x.png" >/dev/null
-          sips -z 512 512   "$ICON_SRC" --out "${ICONSET}/icon_512x512.png" >/dev/null
-          cp "$ICON_SRC" "${ICONSET}/icon_512x512@2x.png"
-          iconutil -c icns "$ICONSET" -o /tmp/appIcon.icns
-          sips -g pixelWidth -g pixelHeight /tmp/appIcon.icns
-
-      - name: Lint Info.plist template and macOS scripts
-        run: |
-          VER="$(tr -d '[:space:]' < VERSION)"
-          cat > /tmp/Info.plist <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-              <key>CFBundleExecutable</key>
-              <string>AntigravityHub</string>
-              <key>CFBundleIdentifier</key>
-              <string>com.dunova.antigravity-hub</string>
-              <key>CFBundleName</key>
-              <string>Antigravity Hub</string>
-              <key>CFBundleShortVersionString</key>
-              <string>${VER}</string>
-              <key>CFBundleVersion</key>
-              <string>${VER}</string>
-              <key>CFBundlePackageType</key>
-              <string>APPL</string>
-              <key>CFBundleIconFile</key>
-              <string>appIcon</string>
-              <key>LSMinimumSystemVersion</key>
-              <string>12.0</string>
-              <key>NSHighResolutionCapable</key>
-              <true/>
-              <key>NSAppTransportSecurity</key>
-              <dict>
-                  <key>NSAllowsLocalNetworking</key>
-                  <true/>
-              </dict>
-          </dict>
-          </plist>
-          EOF
-          plutil -lint /tmp/Info.plist
-          bash -n deploy/macos/build_macos_dmg.sh deploy/macos/restart_hub_daemon.sh

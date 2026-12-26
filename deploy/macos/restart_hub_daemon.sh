@@ -147,18 +147,43 @@ plutil -lint "$TMP_PLIST" >/dev/null
 mv -f "$TMP_PLIST" "$PLIST_PATH"
 chmod 644 "$PLIST_PATH"
 
+# Helper: return PIDs of start_hub.py instances strictly bound to target PORT.
+# Only match processes omitting --port when PORT is the default 18088.
+find_port_hub_pids() {
+  ps -eo pid=,command= | awk -v port="$PORT" '
+    /[s]tart_hub\.py/ {
+      pid = $1
+      cmd = $0
+      sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", cmd)
+      if (cmd ~ ("(^|[[:space:]])--port([[:space:]]+|=)" port "([[:space:]]|$)")) {
+        print pid
+      } else if (port == "18088" && cmd !~ /(^|[[:space:]])--port([[:space:]]+|=)/) {
+        print pid
+      }
+    }
+  ' || true
+}
+
 # Unload prior service definition cleanly so updated plist arguments always take effect.
 launchctl bootout "${DOMAIN}/${LABEL}" 2>/dev/null || true
 
 # Terminate ONLY stray legacy start_hub.py instances matching exact port (never broad pkill).
-LEGACY_PIDS="$(ps -eo pid=,command= | awk -v p="--port ${PORT}" '/[s]tart_hub\.py/ && (index($0, p) > 0 || index($0, "--port") == 0){print $1}' || true)"
+LEGACY_PIDS="$(find_port_hub_pids)"
 for pid in $LEGACY_PIDS; do
   kill "$pid" 2>/dev/null || true
 done
-for _ in 1 2 3 4 5 6 7 8; do
-  STILL_ALIVE="$(ps -eo pid=,command= | awk -v p="--port ${PORT}" '/[s]tart_hub\.py/ && (index($0, p) > 0 || index($0, "--port") == 0){print $1}' || true)"
-  [ -z "$STILL_ALIVE" ] && break
-  sleep 0.3
+
+# Poll until target port and matched legacy PIDs are released (up to 5s) before bootstrap.
+for _ in $(seq 1 20); do
+  STILL_ALIVE="$(find_port_hub_pids)"
+  PORT_BUSY="0"
+  if lsof -nP -iTCP:"${PORT}" -sTCP:LISTEN >/dev/null 2>&1; then
+    PORT_BUSY="1"
+  fi
+  if [ -z "$STILL_ALIVE" ] && [ "$PORT_BUSY" = "0" ]; then
+    break
+  fi
+  sleep 0.25
 done
 
 if launchctl print "$DOMAIN" >/dev/null 2>&1; then

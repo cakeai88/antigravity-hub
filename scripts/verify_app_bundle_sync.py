@@ -28,7 +28,7 @@ def collect_hashes(root: Path) -> dict[str, str]:
         target = root / name
         if target.is_file():
             hashes[name] = sha256_file(target)
-    for subdir, pattern in (("core", "*.py"), ("hub", "*")):
+    for subdir, pattern in (("core", "*.py"), ("hub", "*"), ("cli", "*.py")):
         base = root / subdir
         if not base.is_dir():
             continue

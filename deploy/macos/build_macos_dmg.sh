@@ -200,17 +200,23 @@ find "$PY_DEST" -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || tru
 find "$PY_DEST" -type f \( -name '*.pyc' -o -name '*.pyo' -o -name '*.a' \) -delete 2>/dev/null || true
 
 echo "==> [5/7] Running backend compile and runtime checks..."
-python3 -m py_compile "${BACKEND_DIR}/start_hub.py" \
-  "${BACKEND_DIR}"/core/*.py \
-  "${BACKEND_DIR}"/hub/*.py \
-  "${BACKEND_DIR}"/cli/*.py
+PY_FILES=("${BACKEND_DIR}/start_hub.py")
+while IFS= read -r -d '' pyf; do
+  PY_FILES+=("$pyf")
+done < <(find "${BACKEND_DIR}/core" "${BACKEND_DIR}/hub" "${BACKEND_DIR}/cli" -type f -name '*.py' -print0)
+python3 -m py_compile "${PY_FILES[@]}"
+
+if [ -d "${REPO_ROOT}/hub/templates" ] && [ ! -d "${BACKEND_DIR}/hub/templates" ]; then
+  echo "Bundled backend missing hub/templates directory" >&2
+  exit 1
+fi
 
 HOST_ARCH="$(uname -m)"
 if [ "$HOST_ARCH" = "$ARCH" ]; then
   echo "    Host arch matches target (${ARCH}); verifying bundled Python TLS & imports..."
   PYTHONPATH="${BACKEND_DIR}" SSL_CERT_FILE=/etc/ssl/cert.pem PYTHONNOUSERSITE=1 \
     "${PY_DEST}/bin/python3" -c \
-    "import ssl, urllib.request, start_hub, hub.server, core.fleet_sync; ctx = ssl.create_default_context(); ctx.load_verify_locations('/etc/ssl/cert.pem'); print('BUNDLED_PYTHON_OK')"
+    "import ssl, urllib.request, start_hub, hub.server, core.fleet_sync, core.fs_atomic, core.time_utils, core.http_utils, core.antiban, core.rotator, core.switcher, cli.unblock_wizard; ctx = ssl.create_default_context(); ctx.load_verify_locations('/etc/ssl/cert.pem'); print('BUNDLED_PYTHON_OK')"
 else
   echo "    Cross-arch build (host=${HOST_ARCH}, target=${ARCH}); skipping bundled binary execution."
 fi

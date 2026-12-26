@@ -6,6 +6,7 @@ Gates:
   B: Lexical-scope F821 undefined name detection via AST analysis.
   C: os.replace calls missing fsync (direct or via fsync wrapper) audit.
   D: subprocess.{run,check_output,check_call,call} missing timeout= audit.
+  E: hub/dashboard.css var(--ag-*) references defined in :root audit.
 """
 from __future__ import annotations
 
@@ -14,10 +15,20 @@ import ast
 import builtins
 import json
 import py_compile
+import re
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+
+DYNAMIC_CSS_VARS: frozenset[str] = frozenset(
+    {
+        "--ag-macos-scroller-style",
+        "--ag-macos-scroller-width",
+        "--ag-table-overlay-gutter",
+        "--ag-modal-overlay-gutter",
+    }
+)
 
 BUILTIN_NAMES: frozenset[str] = frozenset(dir(builtins)) | frozenset(
     {
@@ -45,14 +56,14 @@ _MATCH_MAPPING_NODE = getattr(ast, "MatchMapping", None)
 _TYPE_ALIAS_NODE = getattr(ast, "TypeAlias", None)
 
 def collect_target_files(root: Path) -> list[Path]:
-    """Collect core/*.py, hub/*.py, and start_hub.py under root."""
+    """Collect core/*.py, hub/*.py, cli/*.py, and start_hub.py under root."""
     files: list[Path] = []
     seen: set[Path] = set()
 
-    for rel_dir in ("core", "hub"):
+    for rel_dir in ("core", "hub", "cli"):
         dir_path = root / rel_dir
         if dir_path.is_dir():
-            for p in sorted(dir_path.glob("*.py")):
+            for p in sorted(dir_path.rglob("*.py")):
                 if p.is_file() and "__pycache__" not in p.parts:
                     resolved = p.resolve()
                     if resolved not in seen:
@@ -755,10 +766,49 @@ def run_gate_d(
     findings.sort(key=lambda item: (item["file"], item["line"]))
     return findings
 
+def run_gate_e(root: Path) -> list[dict[str, Any]]:
+    """Gate E: Verify all var(--ag-*) referenced in hub/dashboard.css are defined in :root."""
+    css_path = root / "hub" / "dashboard.css"
+    if not css_path.is_file():
+        return []
+
+    raw = css_path.read_text(encoding="utf-8")
+    # Preserve line count when stripping block comments
+    stripped = re.sub(
+        r"/\*.*?\*/",
+        lambda m: "\n" * m.group(0).count("\n"),
+        raw,
+        flags=re.S,
+    )
+
+    defined_in_root: set[str] = set()
+    for block in re.findall(r":root\b[^{]*\{([^}]*)\}", stripped):
+        defined_in_root.update(re.findall(r"(--ag-[a-zA-Z0-9_-]+)\s*:", block))
+
+    errors: list[dict[str, Any]] = []
+    seen_missing: set[str] = set()
+    for lineno, line in enumerate(stripped.splitlines(), start=1):
+        for var_name in re.findall(r"var\(\s*(--ag-[a-zA-Z0-9_-]+)", line):
+            if var_name in defined_in_root or var_name in DYNAMIC_CSS_VARS:
+                continue
+            if var_name not in seen_missing:
+                seen_missing.add(var_name)
+                errors.append(
+                    {
+                        "file": "hub/dashboard.css",
+                        "line": lineno,
+                        "var": var_name,
+                        "message": f"CSS variable '{var_name}' is referenced via var() but not defined in :root",
+                    }
+                )
+
+    errors.sort(key=lambda item: (item["line"], item["var"]))
+    return errors
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     default_root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(
-        description="Run static quality gates (A: py_compile, B: F821, C: fsync, D: subprocess timeout)."
+        description="Run static quality gates (A: py_compile, B: F821, C: fsync, D: subprocess timeout, E: CSS vars)."
     )
     parser.add_argument(
         "--root",
@@ -823,8 +873,9 @@ def main(argv: list[str] | None = None) -> int:
     gate_b_errors.sort(key=lambda item: (item["file"], item["line"], item["col"]))
     gate_c_findings = run_gate_c(parsed_for_c)
     gate_d_findings = run_gate_d(parsed_for_d)
+    gate_e_errors = run_gate_e(root)
 
-    failed = bool(gate_a_errors) or bool(gate_b_errors)
+    failed = bool(gate_a_errors) or bool(gate_b_errors) or bool(gate_e_errors)
     if args.strict_fsync and gate_c_findings:
         failed = True
     if args.strict_timeout and gate_d_findings:
@@ -867,6 +918,11 @@ def main(argv: list[str] | None = None) -> int:
                 ),
                 "findings": gate_d_findings,
             },
+            "E_css_vars": {
+                "count": len(gate_e_errors),
+                "status": "FAIL" if gate_e_errors else "PASS",
+                "errors": gate_e_errors,
+            },
         },
     }
 
@@ -893,6 +949,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         for item in gate_d_findings:
             print(f"  {item['file']}:{item['line']}: {item['message']}")
+
+        print(f"[Gate E: CSS var(--ag-*)] {report['gates']['E_css_vars']['status']} ({len(gate_e_errors)})")
+        for err in gate_e_errors:
+            print(f"  {err['file']}:{err['line']}: {err['message']}")
 
     return exit_code
 

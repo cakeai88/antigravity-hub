@@ -2,6 +2,7 @@
 #include <QQmlApplicationEngine>
 #include <QCommandLineParser>
 #include <QQmlContext>
+#include <QPointer>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QTimer>
@@ -203,6 +204,7 @@ int main(int argc, char *argv[])
     }
 
     if (auto *rootWin = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst())) {
+        QPointer<QQuickWindow> safeWin(rootWin);
         if (parser.isSet(widthOpt)) {
             bool ok = false;
             const int w = parser.value(widthOpt).toInt(&ok);
@@ -218,14 +220,17 @@ int main(int argc, char *argv[])
         }
         if (parser.isSet(dialogOpt)) {
             const QString dlgName = parser.value(dialogOpt).trimmed().toLower();
-            QTimer::singleShot(120, &app, [rootWin, dlgName]() {
+            QTimer::singleShot(120, &app, [safeWin, dlgName]() {
+                if (!safeWin) {
+                    return;
+                }
                 QObject *target = nullptr;
                 if (dlgName == QLatin1String("settings")) {
-                    target = rootWin->findChild<QObject *>(QStringLiteral("settingsDialog"));
+                    target = safeWin->findChild<QObject *>(QStringLiteral("settingsDialog"));
                 } else if (dlgName == QLatin1String("add")) {
-                    target = rootWin->findChild<QObject *>(QStringLiteral("addAccountDialog"));
+                    target = safeWin->findChild<QObject *>(QStringLiteral("addAccountDialog"));
                 } else if (dlgName == QLatin1String("help")) {
-                    target = rootWin->findChild<QObject *>(QStringLiteral("helpOverlay"));
+                    target = safeWin->findChild<QObject *>(QStringLiteral("helpOverlay"));
                 }
                 if (target) {
                     QMetaObject::invokeMethod(target, "open");
@@ -234,12 +239,16 @@ int main(int argc, char *argv[])
         }
         if (parser.isSet(screenshotOpt)) {
             const QString outPath = parser.value(screenshotOpt);
-            QTimer::singleShot(350, &app, [rootWin, outPath, &app]() {
+            QTimer::singleShot(350, &app, [safeWin, outPath, &app]() {
+                if (!safeWin) {
+                    app.exit(1);
+                    return;
+                }
                 const QFileInfo fi(outPath);
                 if (!fi.dir().exists()) {
                     fi.dir().mkpath(QStringLiteral("."));
                 }
-                const QImage img = rootWin->grabWindow();
+                const QImage img = safeWin->grabWindow();
                 const bool saved = !img.isNull() && img.save(outPath);
                 app.exit(saved ? 0 : 1);
             });

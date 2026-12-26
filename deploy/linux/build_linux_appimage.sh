@@ -77,6 +77,14 @@ for sub in core hub cli; do
   find "${APPDIR}/usr/share/antigravity-hub/${sub}" -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
   find "${APPDIR}/usr/share/antigravity-hub/${sub}" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete 2>/dev/null || true
 done
+if [ -d "${REPO_ROOT}/hub/templates" ] && [ ! -d "${APPDIR}/usr/share/antigravity-hub/hub/templates" ]; then
+  echo "AppDir backend missing hub/templates directory" >&2
+  exit 1
+fi
+python3 -B -m py_compile "${APPDIR}/usr/share/antigravity-hub/start_hub.py" \
+  "${APPDIR}/usr/share/antigravity-hub"/core/*.py \
+  "${APPDIR}/usr/share/antigravity-hub"/hub/*.py \
+  "${APPDIR}/usr/share/antigravity-hub"/cli/*.py
 
 install -Dm644 "${REPO_ROOT}/pkgbuild/antigravity-hub.desktop" \
   "${APPDIR}/usr/share/applications/antigravity-hub.desktop"

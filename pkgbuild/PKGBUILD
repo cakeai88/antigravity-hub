@@ -66,6 +66,10 @@ package() {
       find "$pkgdir/usr/share/antigravity-hub/$_sub" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete 2>/dev/null || true
     fi
   done
+  if [ -d "$_projroot/hub/templates" ] && [ ! -d "$pkgdir/usr/share/antigravity-hub/hub/templates" ]; then
+    echo "ERROR: packaged backend missing hub/templates" >&2
+    return 1
+  fi
 
   # 3. Install rendered systemd user service unit
   install -dm755 "$pkgdir/usr/lib/systemd/user"

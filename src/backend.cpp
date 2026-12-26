@@ -10,8 +10,13 @@
 #include <QDesktopServices>
 #include <QClipboard>
 #include <QJsonArray>
+#include <QPointer>
 #include <QUrl>
 #include <QUrlQuery>
+
+static constexpr const char *kRefreshPollInFlightProp = "_ag_refresh_poll_in_flight";
+static constexpr const char *kUpdatePollInFlightProp = "_ag_update_poll_in_flight";
+static constexpr const char *kRestartPollInFlightProp = "_ag_restart_poll_in_flight";
 
 static QString normalizeRotationMode(const QString &raw)
 {
@@ -608,38 +613,60 @@ void BackendController::onRefreshPollTick()
         m_refreshPollTimer->stop();
         return;
     }
+    if (property(kRefreshPollInFlightProp).toBool()) {
+        return;
+    }
+    setProperty(kRefreshPollInFlightProp, true);
 
-    executeGet(QStringLiteral("/api/refresh/status"), QStringLiteral("Refresh Status"),
-               [this](const QByteArray &body, int) {
+    QPointer<BackendController> self(this);
+    QNetworkRequest request = createRequest(QStringLiteral("/api/refresh/status"));
+    QNetworkReply *reply = m_nam->get(request);
+    connect(reply, &QNetworkReply::finished, this, [self, reply]() {
+        const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray body = reply->readAll();
+        const auto netErr = reply->error();
+        reply->deleteLater();
+        if (!self) {
+            return;
+        }
+        self->setProperty(kRefreshPollInFlightProp, false);
+        if (netErr != QNetworkReply::NoError || statusCode < 200 || statusCode >= 300) {
+            if (netErr == QNetworkReply::ConnectionRefusedError && self->m_isDaemonActive) {
+                self->m_isDaemonActive = false;
+                emit self->daemonActiveChanged();
+            }
+            return;
+        }
+
         QJsonParseError parseErr;
         const QJsonDocument doc = QJsonDocument::fromJson(body, &parseErr);
         if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
             return;
         }
         const QJsonObject obj = doc.object();
-        const int done = obj.value(QStringLiteral("done")).toInt(m_refreshDone);
-        const int total = obj.value(QStringLiteral("total")).toInt(m_refreshTotal);
-        const int version = obj.value(QStringLiteral("version")).toInt(m_lastRefreshVersion);
+        const int done = obj.value(QStringLiteral("done")).toInt(self->m_refreshDone);
+        const int total = obj.value(QStringLiteral("total")).toInt(self->m_refreshTotal);
+        const int version = obj.value(QStringLiteral("version")).toInt(self->m_lastRefreshVersion);
         const qint64 poolTs = obj.value(QStringLiteral("last_pool_sync_ts")).toVariant().toLongLong();
         const bool running = obj.value(QStringLiteral("running")).toBool(false);
 
-        const bool verChanged = (version != m_lastRefreshVersion);
-        m_refreshDone = done;
-        m_refreshTotal = total;
-        m_lastRefreshVersion = version;
+        const bool verChanged = (version != self->m_lastRefreshVersion);
+        self->m_refreshDone = done;
+        self->m_refreshTotal = total;
+        self->m_lastRefreshVersion = version;
         if (poolTs > 0) {
-            m_lastPoolSyncTs = poolTs;
+            self->m_lastPoolSyncTs = poolTs;
         }
-        emit refreshStateChanged();
+        emit self->refreshStateChanged();
 
-        if (verChanged && m_accountModel) {
-            m_accountModel->reload();
-            emit accountsReloadRequested();
+        if (verChanged && self->m_accountModel) {
+            self->m_accountModel->reload();
+            emit self->accountsReloadRequested();
         }
 
         if (!running) {
-            if (m_accountModel) m_accountModel->reload();
-            emit accountsReloadRequested();
+            if (self->m_accountModel) self->m_accountModel->reload();
+            emit self->accountsReloadRequested();
 
             const int okCnt = obj.value(QStringLiteral("success")).toInt(done);
             const bool globalReset = obj.value(QStringLiteral("global_reset_detected")).toBool(false);
@@ -649,24 +676,24 @@ void BackendController::onRefreshPollTick()
             if (!blockedArr.isEmpty()) {
                 QStringList blockedNames;
                 for (const auto &v : blockedArr) blockedNames << v.toString();
-                finishRefreshCycle(tr("Refresh Quotas"),
-                                   tr("Refreshed (%1/%2); %3 still require Google verification: %4")
-                                       .arg(QString::number(okCnt), QString::number(total),
-                                            QString::number(blockedArr.size()), blockedNames.join(QStringLiteral(", "))),
-                                   true);
+                self->finishRefreshCycle(self->tr("Refresh Quotas"),
+                                         self->tr("Refreshed (%1/%2); %3 still require Google verification: %4")
+                                             .arg(QString::number(okCnt), QString::number(total),
+                                                  QString::number(blockedArr.size()), blockedNames.join(QStringLiteral(", "))),
+                                         true);
             } else if (globalReset) {
-                finishRefreshCycle(tr("Refresh Quotas"),
-                                   tr("Global reset detected! Refreshed %1/%2 accounts").arg(okCnt).arg(total), false);
+                self->finishRefreshCycle(self->tr("Refresh Quotas"),
+                                         self->tr("Global reset detected! Refreshed %1/%2 accounts").arg(okCnt).arg(total), false);
             } else if (!recArr.isEmpty()) {
                 QStringList recNames;
                 for (const auto &v : recArr) recNames << v.toString();
-                finishRefreshCycle(tr("Refresh Quotas"),
-                                   tr("Refreshed (%1/%2), unblocked: %3")
-                                       .arg(QString::number(okCnt), QString::number(total), recNames.join(QStringLiteral(", "))),
-                                   false);
+                self->finishRefreshCycle(self->tr("Refresh Quotas"),
+                                         self->tr("Refreshed (%1/%2), unblocked: %3")
+                                             .arg(QString::number(okCnt), QString::number(total), recNames.join(QStringLiteral(", "))),
+                                         false);
             } else {
-                finishRefreshCycle(tr("Refresh Quotas"),
-                                   tr("Refreshed %1/%2 accounts from Google").arg(okCnt).arg(total), false);
+                self->finishRefreshCycle(self->tr("Refresh Quotas"),
+                                         self->tr("Refreshed %1/%2 accounts from Google").arg(okCnt).arg(total), false);
             }
         }
     });
@@ -1270,20 +1297,37 @@ void BackendController::restartDaemon()
 {
     setBusy(true);
     QProcess *proc = new QProcess(this);
+    QPointer<BackendController> self(this);
+    connect(proc, &QProcess::errorOccurred,
+            this, [self, proc](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart) {
+            return;
+        }
+        if (self) {
+            self->setBusy(false);
+            const QString errStr = proc->errorString().trimmed();
+            emit self->notificationRequested(self->tr("Revival Failed"),
+                                             errStr.isEmpty() ? self->tr("Failed to start systemctl to restart service.") : errStr,
+                                             true);
+        }
+        proc->deleteLater();
+    });
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this, [this, proc](int exitCode, QProcess::ExitStatus) {
-        setBusy(false);
-        if (exitCode == 0) {
-            m_isDaemonActive = true;
-            emit daemonActiveChanged();
-            emit notificationRequested(tr("Daemon Revived"),
-                                      tr("Antigravity Hub service successfully restarted."), false);
-            fetchSettings();
-            fetchRotationStatus();
-        } else {
-            QString stderrStr = QString::fromUtf8(proc->readAllStandardError()).trimmed();
-            emit notificationRequested(tr("Revival Failed"),
-                                      stderrStr.isEmpty() ? tr("Failed to restart systemd service.") : stderrStr, true);
+            this, [self, proc](int exitCode, QProcess::ExitStatus) {
+        if (self) {
+            self->setBusy(false);
+            if (exitCode == 0) {
+                self->m_isDaemonActive = true;
+                emit self->daemonActiveChanged();
+                emit self->notificationRequested(self->tr("Daemon Revived"),
+                                                 self->tr("Antigravity Hub service successfully restarted."), false);
+                self->fetchSettings();
+                self->fetchRotationStatus();
+            } else {
+                QString stderrStr = QString::fromUtf8(proc->readAllStandardError()).trimmed();
+                emit self->notificationRequested(self->tr("Revival Failed"),
+                                                 stderrStr.isEmpty() ? self->tr("Failed to restart systemd service.") : stderrStr, true);
+            }
         }
         proc->deleteLater();
     });
@@ -1519,18 +1563,14 @@ void BackendController::reorderAccounts(const QStringList &orderedEmails)
 {
     if (orderedEmails.isEmpty()) return;
 
-    // ------------------------------------------------------------------------
-    // 步骤 1: 立即更新内存模型 (零延迟交互响应)
-    // ------------------------------------------------------------------------
+    // 步骤 1: 立即更新内存模型 (乐观响应，服务端失败时回滚)
     if (m_accountModel) {
         m_accountModel->reorderAccounts(orderedEmails);
     }
     emit accountsReordered(orderedEmails);
 
-    // ------------------------------------------------------------------------
-    // 步骤 2: 构造 application/x-www-form-urlencoded POST 请求发送至守护服务
+    // 步骤 2: 仅通过 POST /api/reorder 交由 Python 守护进程原子落盘 (单写者 SSOT)
     // 格式契约: order[]=<url_encoded_email_1>&order[]=<url_encoded_email_2>...
-    // ------------------------------------------------------------------------
     QByteArray postData;
     for (int i = 0; i < orderedEmails.size(); ++i) {
         const QString em = orderedEmails[i].trimmed();
@@ -1542,76 +1582,21 @@ void BackendController::reorderAccounts(const QStringList &orderedEmails)
         postData.append(QUrl::toPercentEncoding(em));
     }
 
+    QPointer<BackendController> self(this);
     executePost(QStringLiteral("/api/reorder"), postData,
                 QStringLiteral("application/x-www-form-urlencoded"),
                 tr("Reorder Accounts"),
-                [this](const QByteArray &, int) {
-        emit notificationRequested(tr("Reorder Accounts"),
-                                  tr("Account order persisted successfully"), false);
-    });
-
-    // ------------------------------------------------------------------------
-    // 步骤 3: 兜底与直接持久化更新 accounts_hub.json (离线容灾防护)
-    // 确保在守护服务离线或单元测试环境下，自定义顺序 100% 保持持久化
-    // ------------------------------------------------------------------------
-    QString accountsPath = m_hubDir + QStringLiteral("/data/accounts_hub.json");
-    if (!QFile::exists(accountsPath) && QFile::exists(m_hubDir + QStringLiteral("/accounts_hub.json"))) {
-        accountsPath = m_hubDir + QStringLiteral("/accounts_hub.json");
-    }
-
-    QFile file(accountsPath);
-    if (file.open(QIODevice::ReadOnly)) {
-        const QByteArray rawBytes = file.readAll();
-        file.close();
-
-        QJsonParseError parseErr;
-        QJsonDocument doc = QJsonDocument::fromJson(rawBytes, &parseErr);
-        if (parseErr.error == QJsonParseError::NoError && doc.isObject()) {
-            QJsonObject root = doc.object();
-
-            // 1. 添加/更新顶层 accounts_order JSON 数组
-            QJsonArray orderArr;
-            for (const QString &em : orderedEmails) {
-                const QString trimmed = em.trimmed();
-                if (!trimmed.isEmpty()) {
-                    orderArr.append(trimmed);
-                }
-            }
-            root[QStringLiteral("accounts_order")] = orderArr;
-
-            // 2. 同步重排 accounts 对象字段
-            const QJsonObject oldAccounts = root.value(QStringLiteral("accounts")).toObject();
-            QJsonObject reorderedAccounts;
-            for (const QString &em : orderedEmails) {
-                const QString trimmed = em.trimmed();
-                if (oldAccounts.contains(trimmed)) {
-                    reorderedAccounts[trimmed] = oldAccounts.value(trimmed);
-                }
-            }
-            for (auto it = oldAccounts.constBegin(); it != oldAccounts.constEnd(); ++it) {
-                if (!reorderedAccounts.contains(it.key())) {
-                    reorderedAccounts[it.key()] = it.value();
-                }
-            }
-            root[QStringLiteral("accounts")] = reorderedAccounts;
-
-            // 3. 回写主存储
-            if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-                file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-                file.close();
-            }
-
-            // 4. 若存在本地根目录备份文件 (~/.antigravity_hub/accounts_hub.json)，同步双写
-            const QString backupPath = m_hubDir + QStringLiteral("/accounts_hub.json");
-            if (backupPath != accountsPath && QFile::exists(backupPath)) {
-                QFile backupFile(backupPath);
-                if (backupFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-                    backupFile.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
-                    backupFile.close();
-                }
-            }
+                [self](const QByteArray &, int) {
+        if (!self) return;
+        emit self->notificationRequested(self->tr("Reorder Accounts"),
+                                         self->tr("Account order persisted successfully"), false);
+    }, [self](const QString &, int) {
+        if (!self) return;
+        if (self->m_accountModel) {
+            self->m_accountModel->reload();
         }
-    }
+        emit self->accountsReloadRequested();
+    });
 }
 
 bool BackendController::updateApplying() const
@@ -1819,38 +1804,48 @@ void BackendController::startRestartHealthPoll(const QString &targetVersion)
 
 void BackendController::onUpdatePollTick()
 {
+    if (property(kUpdatePollInFlightProp).toBool()) {
+        return;
+    }
+    setProperty(kUpdatePollInFlightProp, true);
+
+    QPointer<BackendController> self(this);
     QNetworkRequest request = createRequest(QStringLiteral("/api/update/status"));
     QNetworkReply *reply = m_nam->get(request);
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    connect(reply, &QNetworkReply::finished, this, [self, reply]() {
         const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray respBody = reply->readAll();
-        if (reply->error() != QNetworkReply::NoError || statusCode < 200 || statusCode >= 300) {
-            startRestartHealthPoll(m_updateTargetVersion);
-            reply->deleteLater();
+        const auto netErr = reply->error();
+        reply->deleteLater();
+        if (!self) {
+            return;
+        }
+        self->setProperty(kUpdatePollInFlightProp, false);
+        if (netErr != QNetworkReply::NoError || statusCode < 200 || statusCode >= 300) {
+            self->startRestartHealthPoll(self->m_updateTargetVersion);
             return;
         }
         QJsonParseError err;
         const QJsonDocument doc = QJsonDocument::fromJson(respBody, &err);
         if (err.error == QJsonParseError::NoError && doc.isObject()) {
             const QJsonObject obj = doc.object();
-            setUpdateInfoInternal(obj);
+            self->setUpdateInfoInternal(obj);
             const QJsonObject applyObj = obj.value(QStringLiteral("apply")).toObject();
             const QString st = applyObj.value(QStringLiteral("state")).toString().trimmed().toLower();
             if (st == QLatin1String("restarting")) {
-                startRestartHealthPoll(m_updateTargetVersion);
+                self->startRestartHealthPoll(self->m_updateTargetVersion);
             } else if (st == QLatin1String("error") || st == QLatin1String("idle")) {
-                if (m_updatePollTimer) {
-                    m_updatePollTimer->stop();
+                if (self->m_updatePollTimer) {
+                    self->m_updatePollTimer->stop();
                 }
                 if (st == QLatin1String("error")) {
                     const QString eMsg = applyObj.value(QStringLiteral("error")).toString();
-                    emit notificationRequested(tr("Update Failed"),
-                                               eMsg.isEmpty() ? tr("Failed to install update") : eMsg,
-                                               true);
+                    emit self->notificationRequested(self->tr("Update Failed"),
+                                                     eMsg.isEmpty() ? self->tr("Failed to install update") : eMsg,
+                                                     true);
                 }
             }
         }
-        reply->deleteLater();
     });
 }
 
@@ -1864,28 +1859,40 @@ void BackendController::onRestartPollTick()
         checkForUpdates(false);
         return;
     }
+    if (property(kRestartPollInFlightProp).toBool()) {
+        return;
+    }
+    setProperty(kRestartPollInFlightProp, true);
+
+    QPointer<BackendController> self(this);
     QNetworkRequest request = createRequest(QStringLiteral("/api/health"));
     QNetworkReply *reply = m_nam->get(request);
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    connect(reply, &QNetworkReply::finished, this, [self, reply]() {
         const int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray respBody = reply->readAll();
-        if (reply->error() == QNetworkReply::NoError && statusCode >= 200 && statusCode < 300) {
+        const auto netErr = reply->error();
+        reply->deleteLater();
+        if (!self) {
+            return;
+        }
+        self->setProperty(kRestartPollInFlightProp, false);
+        if (netErr == QNetworkReply::NoError && statusCode >= 200 && statusCode < 300) {
             QJsonParseError err;
             const QJsonDocument doc = QJsonDocument::fromJson(respBody, &err);
             if (err.error == QJsonParseError::NoError && doc.isObject()) {
                 const QJsonObject obj = doc.object();
                 const QString runningVer = obj.value(QStringLiteral("version")).toString().trimmed();
                 if (obj.value(QStringLiteral("ok")).toBool(false) &&
-                    (m_updateTargetVersion.isEmpty() || runningVer == m_updateTargetVersion)) {
-                    if (m_restartPollTimer) {
-                        m_restartPollTimer->stop();
+                    (self->m_updateTargetVersion.isEmpty() || runningVer == self->m_updateTargetVersion)) {
+                    if (self->m_restartPollTimer) {
+                        self->m_restartPollTimer->stop();
                     }
-                    checkDaemonLiveness();
-                    checkForUpdates(false);
-                    const QString shownVer = runningVer.isEmpty() ? m_updateTargetVersion : runningVer;
-                    emit notificationRequested(tr("Software Update"),
-                                               tr("Updated to v%1").arg(shownVer),
-                                               false);
+                    self->checkDaemonLiveness();
+                    self->checkForUpdates(false);
+                    const QString shownVer = runningVer.isEmpty() ? self->m_updateTargetVersion : runningVer;
+                    emit self->notificationRequested(self->tr("Software Update"),
+                                                     self->tr("Updated to v%1").arg(shownVer),
+                                                     false);
                     if (qEnvironmentVariableIsSet("APPIMAGE")) {
                         const QString launcher = QDir::homePath() + QStringLiteral("/.local/bin/antigravity-hub");
                         if (QFileInfo::exists(launcher) && QFileInfo(launcher).isExecutable()) {
@@ -1896,6 +1903,5 @@ void BackendController::onRestartPollTick()
                 }
             }
         }
-        reply->deleteLater();
     });
 }
