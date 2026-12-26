@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 - **更新链路安全加固与端到端稳定性 (`core/updater.py`, `hub/server.py`, `hub/dashboard.js`)**：新增 `_SafeUpdateRedirectHandler` 逐跳白名单校验并跨域名剥离 `Authorization` 头，强制 `SHA-256` fail-closed 校验、元数据 `2 MB` 读取上限与安全 `Content-Length` 解析；`apply_update_async` 默认 `force_check=False` 并在重检失败时安全复用已验证缓存元数据；修复 `/api/update/status` 预热单飞、`/api/update/check` 尊重 `force` 参数以及前端 `dashboard.js` 重启探测单例定时器。
+- **自动轮换硬跳过缺少 `aicode` 权限的账号 (`core/rotator.py`, `core/switcher.py`)**：自动轮换硬跳过缺少 `aicode` 权限的账号（`core/rotator.py`），避免切入后触发 Antigravity IDE v2.43+ 强制登出与二次白屏重载，并在写入 `oauth_creds.json` 时对齐实际 `scope`（`core/switcher.py`）。
+- **在途根会话 `notFullyIdle` 识别与热切二次稳定驻留校验 (`core/recovery.py`, `core/switcher.py`)**：切号前快照与活跃检测新增识别 `notFullyIdle` 在途等待后台任务或子代理的根会话（`core/recovery.py`），并在热切就绪探测与投递 `[Quota Ready]` 接力指令前增加二次稳定驻留校验（`core/switcher.py`, `core/recovery.py`），消除登出竞态与漏唤醒问题。
 
 ## [5.9.6] - 2026-12-26
 

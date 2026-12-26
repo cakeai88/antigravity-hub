@@ -817,6 +817,7 @@ class AntigravityPhysicalManager:
         device_profile: Optional[Dict[str, str]] = None,
         google_sub: str = "",
         clear_stale_user_scope: bool = False,
+        aicode_scope_missing: bool = False,
     ):
         """
         同步本地文件凭据 (对齐官方 Standalone 架构与方案 A 设备指纹隔离，100% 保留对话缓存):
@@ -885,13 +886,22 @@ class AntigravityPhysicalManager:
 
         # 2. 更新 oauth_creds.json
         try:
+            oauth_scope = (
+                "https://www.googleapis.com/auth/userinfo.email openid "
+                "https://www.googleapis.com/auth/cloud-platform "
+                "https://www.googleapis.com/auth/userinfo.profile "
+                "https://www.googleapis.com/auth/cclog "
+                "https://www.googleapis.com/auth/experimentsandconfigs"
+                if aicode_scope_missing
+                else "https://www.googleapis.com/auth/aicode https://www.googleapis.com/auth/userinfo.email openid https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs"
+            )
             oauth_payload = {
                 "access_token": str(access_token),
                 "refresh_token": str(refresh_token),
                 "token_type": "Bearer",
                 "expiry_date": safe_expiry_ms,
                 "id_token": "",
-                "scope": "https://www.googleapis.com/auth/aicode https://www.googleapis.com/auth/userinfo.email openid https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.profile https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs"
+                "scope": oauth_scope
             }
             if atomic_write_json(OAUTH_CREDS_PATH, oauth_payload, fsync=True, skip_if_unchanged=True):
                 try:
@@ -1133,6 +1143,7 @@ class AntigravityPhysicalManager:
                             device_profile=t_dev_prof,
                             google_sub=t_sub,
                             clear_stale_user_scope=True,
+                            aicode_scope_missing=bool(target_account.get("aicode_scope_missing")),
                         )
                         logger.info(f"🛡️ [Post-Kill Re-assert] 凭据权威二次补写断言成功: {t_email}")
                     except Exception as rex:
@@ -1216,6 +1227,9 @@ class AntigravityPhysicalManager:
         last_mismatch_email = ""
         last_err_summary = ""
         err_count = 0
+        stable_probes = 0
+        stable_first_ts = 0.0
+        dwell_sec = 0.0 if os.environ.get("ANTIGRAVITY_FAST_TEST") == "1" else 0.8
 
         while time.time() < deadline:
             if cancel_check is not None and cancel_check():
@@ -1243,6 +1257,13 @@ class AntigravityPhysicalManager:
                     models_list = ((us.get("cascadeModelConfigData") or {}).get("clientModelConfigs") or [])
 
                     if u_email and target_norm and u_email_norm != target_norm:
+                        if stable_probes >= 1:
+                            logger.warning(
+                                f"⚠️ [Hot Switch Unstable] 新 language_server (PID {pid_int}) 二次确认期间邮箱漂移为 "
+                                f"{u_email} (期望 {target_email})，重置稳定计数继续探测"
+                            )
+                            stable_probes = 0
+                            stable_first_ts = 0.0
                         now_mono = time.monotonic()
                         if u_email_norm == last_mismatch_email:
                             mismatch_count += 1
@@ -1264,10 +1285,24 @@ class AntigravityPhysicalManager:
                         mismatch_count = 0
                         last_mismatch_email = ""
                         if len(models_list) > 0:
-                            logger.info(
-                                f"✅ [Hot Switch Ready] 新 language_server (PID {pid_int}) 已完成状态认证与模型目录加载 ({len(models_list)} 模型): {u_email}"
+                            if stable_probes == 0:
+                                stable_probes = 1
+                                stable_first_ts = time.monotonic()
+                                if dwell_sec > 0:
+                                    time.sleep(dwell_sec)
+                                continue
+                            if (time.monotonic() - stable_first_ts) >= dwell_sec:
+                                logger.info(
+                                    f"✅ [Hot Switch Ready] 新 language_server (PID {pid_int}) 已完成状态认证与模型目录加载 ({len(models_list)} 模型): {u_email}"
+                                )
+                                return True
+                            continue
+                        if stable_probes >= 1:
+                            logger.warning(
+                                f"⚠️ [Hot Switch Unstable] 新 language_server (PID {pid_int}) 二次确认期间模型目录回空: {u_email}，重置稳定计数继续探测"
                             )
-                            return True
+                            stable_probes = 0
+                            stable_first_ts = 0.0
                         # 邮箱已就绪但模型目录仍在异步拉取，继续短暂等待最多 4 秒避免 IPC 接力报找不到模型
                         if email_ready_since <= 0.0:
                             email_ready_since = time.time()
@@ -1276,7 +1311,21 @@ class AntigravityPhysicalManager:
                                 f"⚠️ [Hot Switch Ready] 新 language_server (PID {pid_int}) 认证已就绪但模型目录为空: {u_email}"
                             )
                             return True
+                    else:
+                        if stable_probes >= 1:
+                            logger.warning(
+                                f"⚠️ [Hot Switch Unstable] 新 language_server (PID {pid_int}) 二次确认期间邮箱变空，重置稳定计数继续探测"
+                            )
+                            stable_probes = 0
+                            stable_first_ts = 0.0
                 except Exception as ex:
+                    if stable_probes >= 1:
+                        logger.warning(
+                            f"⚠️ [Hot Switch Unstable] 新 language_server (PID {pid_int}) 二次确认期间探测异常 "
+                            f"({type(ex).__name__}: {ex})，重置稳定计数继续探测"
+                        )
+                        stable_probes = 0
+                        stable_first_ts = 0.0
                     err_count += 1
                     err_summary = f"{type(ex).__name__}: {ex}"
                     if err_summary != last_err_summary:
@@ -1489,6 +1538,7 @@ class AntigravityPhysicalManager:
         oauth_channel: str,
         is_auto_rotation: bool = False,
         cancel_check: Optional[Any] = None,
+        aicode_scope_missing: bool = False,
     ) -> Tuple[bool, str]:
         """
         M2 安全冷重启兜底：
@@ -1541,6 +1591,7 @@ class AntigravityPhysicalManager:
             device_profile=device_profile,
             google_sub=google_sub,
             clear_stale_user_scope=True,
+            aicode_scope_missing=bool(aicode_scope_missing),
         )
 
         try:
@@ -1657,6 +1708,7 @@ class AntigravityPhysicalManager:
                 "proxy_url": proxy_url,
                 "google_sub": google_sub,
                 "oauth_channel": oauth_channel,
+                "aicode_scope_missing": bool(target_acc.get("aicode_scope_missing")),
             }
             live_at, _refreshed = self.ensure_fresh_token(fresh_acc)
             fresh_ch = normalize_oauth_channel(fresh_acc.get("oauth_channel"), default="")
@@ -1718,6 +1770,7 @@ class AntigravityPhysicalManager:
                     device_profile=device_profile,
                     google_sub=google_sub,
                     clear_stale_user_scope=True,
+                    aicode_scope_missing=bool(target_acc.get("aicode_scope_missing")),
                 )
 
             wrote_credentials = True
@@ -1782,6 +1835,7 @@ class AntigravityPhysicalManager:
                         oauth_channel=oauth_channel,
                         is_auto_rotation=is_auto_rotation,
                         cancel_check=cancel_check,
+                        aicode_scope_missing=bool(target_acc.get("aicode_scope_missing")),
                     )
                     if not cold_ok:
                         return _rollback_and_fail(f"{hot_err}; {cold_msg}")

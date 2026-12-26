@@ -345,6 +345,10 @@ class AntigravitySessionRecoveryManager:
                         eff_mtime = sm
         return eff_mtime
 
+    @staticmethod
+    def _is_traj_active(traj: Dict[str, Any]) -> bool:
+        return str(traj.get("status", "")) == "CASCADE_RUN_STATUS_RUNNING" or bool(traj.get("notFullyIdle"))
+
     def check_subagent_is_active(
         self,
         sub_session_id: str,
@@ -356,7 +360,7 @@ class AntigravitySessionRecoveryManager:
         """
         检查单个子代理会话是否真正处于运行中：
         - 彻底废除仅因 .json 残留 SUBAGENT_STATE_ALIVE 就永久误判存活的历史 Bug；
-        - 若存在权威 LS 运行时状态，严格以 CASCADE_RUN_STATUS_RUNNING 为唯一判据；
+        - 若存在权威 LS 运行时状态，以 CASCADE_RUN_STATUS_RUNNING 或 notFullyIdle 为判据；
         - 回退模式要求：未被 KILLED、近期有写入且其自身 transcript 尾部未正常收尾。
         """
         if parent_session_dir:
@@ -372,7 +376,7 @@ class AntigravitySessionRecoveryManager:
 
         if live_trajectories is not None and sub_session_id in live_trajectories:
             sub_traj = live_trajectories.get(sub_session_id) or {}
-            return sub_traj.get("status") == "CASCADE_RUN_STATUS_RUNNING"
+            return self._is_traj_active(sub_traj)
 
         sub_dir = os.path.join(self.brain_dir, sub_session_id)
         if not os.path.isdir(sub_dir):
@@ -536,7 +540,7 @@ class AntigravitySessionRecoveryManager:
             for cid, csum in live_trajectories.items():
                 if not isinstance(csum, dict):
                     continue
-                if csum.get("status") == "CASCADE_RUN_STATUS_RUNNING":
+                if self._is_traj_active(csum):
                     running_roots.add(cid)
                     cmeta = csum.get("trajectoryMetadata") or {}
                     rcid = cmeta.get("rootConversationId")
@@ -570,7 +574,7 @@ class AntigravitySessionRecoveryManager:
                     continue
                 ls_status = str(traj.get("status", ""))
                 term_reason = str(traj.get("latestExecutorTerminationReason", ""))
-                is_run = (ls_status == "CASCADE_RUN_STATUS_RUNNING") or (cid in running_roots)
+                is_run = self._is_traj_active(traj) or (cid in running_roots)
                 if is_run:
                     candidate_ids.append(cid)
                     continue
@@ -629,7 +633,7 @@ class AntigravitySessionRecoveryManager:
                     ls_mtime = self._parse_iso_timestamp(traj.get("lastModifiedTime", ""))
                     latest_ts = max(ls_mtime, eff_mtime)
 
-                    is_running = (ls_status == "CASCADE_RUN_STATUS_RUNNING") or (session_id in running_roots)
+                    is_running = self._is_traj_active(traj) or (session_id in running_roots)
                     is_recent_error = (
                         ls_status == "CASCADE_RUN_STATUS_IDLE"
                         and term_reason == "EXECUTOR_TERMINATION_REASON_ERROR"
@@ -787,6 +791,45 @@ class AntigravitySessionRecoveryManager:
 
         return False
 
+    def _wait_until_ls_models_ready(self, timeout_sec: float = 6.0) -> bool:
+        """投递接力提示词前确认 language_server 已稳定登录并加载模型目录。"""
+        if os.environ.get("ANTIGRAVITY_FAST_TEST") == "1":
+            return True
+
+        live_env = self.detect_live_ls_env()
+        addr = str(live_env.get("ANTIGRAVITY_LS_ADDRESS") or "").strip()
+        csrf = str(live_env.get("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
+        if not addr or not csrf:
+            return True
+
+        url = f"http://{addr}/exa.language_server_pb.LanguageServerService/GetUserStatus"
+        no_proxy_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        deadline = time.monotonic() + max(0.0, float(timeout_sec))
+        while time.monotonic() < deadline:
+            req = urllib.request.Request(
+                url,
+                data=b"{}",
+                headers={
+                    "Content-Type": "application/json",
+                    "x-codeium-csrf-token": csrf,
+                },
+                method="POST",
+            )
+            try:
+                with no_proxy_opener.open(req, timeout=1.5) as resp:
+                    payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                us = payload.get("userStatus") or {}
+                u_email = str(us.get("email") or "").strip()
+                models_list = ((us.get("cascadeModelConfigData") or {}).get("clientModelConfigs") or [])
+                if u_email and len(models_list) > 0:
+                    return True
+            except Exception:
+                pass
+            time.sleep(0.25)
+
+        logger.warning(f"⚠️ 等待 language_server ({addr}) 模型目录就绪超时 ({timeout_sec:.1f}s)，继续尝试投递接力")
+        return False
+
     def batch_recover_all_working_sessions(
         self,
         prompt: str = "",
@@ -835,6 +878,8 @@ class AntigravitySessionRecoveryManager:
         if not sessions_to_recover:
             logger.info("ℹ️ 当前无在途中断会话需要唤醒 (0 个，已尊重精准快照)")
             return 0
+
+        self._wait_until_ls_models_ready()
 
         success_count = 0
         for sess in sessions_to_recover:

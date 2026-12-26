@@ -607,6 +607,13 @@ class AntigravityQuotaRotator:
             ):
                 continue
 
+            if acc.get("aicode_scope_missing"):
+                logger.info(
+                    f"🛡️ [缺少 aicode 权限跳过] 账号 {email} 缺少 aicode scope，"
+                    f"切入将触发 IDE 强制登出，跳过自动选号（请重新 OAuth 授权）"
+                )
+                continue
+
             if not _has_usable_refresh_token(acc):
                 continue
 
