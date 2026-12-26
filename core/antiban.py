@@ -6,11 +6,12 @@ core/antiban.py - 反风控指纹对齐、错峰抖动、403 精细分诊与快�
 对齐上游 lbjlaq/Antigravity-Manager 实践：
 1. 本机官方客户端 (version, cl) 动态 User-Agent 指纹对齐（含进程内单例缓存与稳态回退 2.36.0）；
 2. 多账号批量刷新与 Token 续签随机错峰抖动（单账号 0 延迟，多账号按槽位与让位抖动打散）；
-3. 403 精细分诊与 10 分钟临时验证冷却（严格按优先级区分 region/tos/validation/ineligible/generic）；
+3. 403 精细分诊与 10 分钟临时验证冷却（严格按优先级区分 aicode/validation/region/tos/rate_limit）；
 4. 防旧/已过期配额快照覆盖更新的有效配额桶。
 """
 
 import json
+import math
 import os
 import platform
 import plistlib
@@ -20,8 +21,10 @@ import struct
 import sys
 import threading
 import time
-from datetime import datetime, timezone
+import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
+
+from core.time_utils import parse_iso_ts, safe_float
 
 
 DEFAULT_OFFICIAL_VERSION = "2.36.0"
@@ -33,6 +36,36 @@ _CACHED_FINGERPRINT: Optional[Tuple[str, str]] = None
 
 _SEMVER_RE = re.compile(r"^(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)$")
 _URL_RE = re.compile(r"https://[^\s\"'<>\\]+")
+
+_IGNORED_VALIDATION_HOSTS = frozenset(
+    {
+        "gstatic.com",
+        "googleusercontent.com",
+        "fonts.googleapis.com",
+        "developers.google.com",
+        "cloud.google.com",
+        "support.google.com",
+        "policies.google.com",
+        "www.w3.org",
+        "schema.org",
+    }
+)
+
+_IGNORED_VALIDATION_EXTS = (
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".svg",
+    ".ico",
+    ".webp",
+    ".css",
+    ".js",
+    ".woff",
+    ".woff2",
+    ".ttf",
+    ".pdf",
+)
 
 
 def _extract_version_cl_from_mapping(obj: Any) -> Tuple[str, str]:
@@ -101,22 +134,23 @@ def _read_asar_entries(asar_path: str, target_names: Tuple[str, ...]) -> Dict[st
 
 
 def _probe_app_resources_dir(resources_dir: str) -> Tuple[str, str]:
-    """扫描 resources 目录（优先解包 app 目录，其次 app.asar）成对提取 (version, cl)。"""
+    """扫描 resources 目录（优先解包 app 与 app.asar.unpacked 目录，其次 app.asar）成对提取 (version, cl)。"""
     if not resources_dir or not os.path.isdir(resources_dir):
         return "", ""
 
-    app_dir = os.path.join(resources_dir, "app")
-    for fname in ("product.json", "package.json"):
-        fpath = os.path.join(app_dir, fname)
-        if os.path.isfile(fpath):
-            try:
-                with open(fpath, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                ver, cl = _extract_version_cl_from_mapping(data)
-                if ver:
-                    return ver, cl
-            except Exception:
-                pass
+    for sub_dir in ("app", "app.asar.unpacked"):
+        app_dir = os.path.join(resources_dir, sub_dir)
+        for fname in ("product.json", "package.json"):
+            fpath = os.path.join(app_dir, fname)
+            if os.path.isfile(fpath):
+                try:
+                    with open(fpath, "r", encoding="utf-8") as f:
+                        data = json.load(f)
+                    ver, cl = _extract_version_cl_from_mapping(data)
+                    if ver:
+                        return ver, cl
+                except Exception:
+                    pass
 
     asar_path = os.path.join(resources_dir, "app.asar")
     entries = _read_asar_entries(asar_path, ("product.json", "package.json"))
@@ -257,6 +291,29 @@ def compute_token_refresh_jitter_sec(
     return round(r.uniform(0.05, 0.35), 4)
 
 
+def _is_valid_validation_url(candidate: Any) -> bool:
+    """校验候选解封链接仅为合法 https URL 且非静态图片或文档域名。"""
+    url = str(candidate or "").strip()
+    if not url:
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host:
+        return False
+    for ignored in _IGNORED_VALIDATION_HOSTS:
+        if host == ignored or host.endswith(f".{ignored}"):
+            return False
+    path_low = (parsed.path or "").lower()
+    if any(path_low.endswith(ext) for ext in _IGNORED_VALIDATION_EXTS):
+        return False
+    return True
+
+
 def _extract_validation_url(body: str, parsed_json: Optional[Dict[str, Any]]) -> Optional[str]:
     """从 403 响应体中提取 Google VALIDATION_REQUIRED 解封链接。"""
     if isinstance(parsed_json, dict):
@@ -271,27 +328,32 @@ def _extract_validation_url(body: str, parsed_json: Optional[Dict[str, Any]]) ->
                     meta = det.get("metadata") if isinstance(det.get("metadata"), dict) else {}
                     v_url = meta.get("validation_url") or meta.get("url")
                     if reason == "VALIDATION_REQUIRED" and v_url:
-                        return str(v_url).strip()
+                        cleaned = str(v_url).strip()
+                        if _is_valid_validation_url(cleaned):
+                            return cleaned
                 for det in details:
                     if isinstance(det, dict) and isinstance(det.get("metadata"), dict):
                         v_url = det["metadata"].get("validation_url")
                         if v_url:
-                            return str(v_url).strip()
+                            cleaned = str(v_url).strip()
+                            if _is_valid_validation_url(cleaned):
+                                return cleaned
     if body:
-        m = _URL_RE.search(body)
-        if m:
-            return m.group(0).rstrip(".,;)")
+        for m in _URL_RE.finditer(body):
+            cleaned = m.group(0).rstrip(".,;)")
+            if _is_valid_validation_url(cleaned):
+                return cleaned
     return None
 
 
-def classify_403_body(body: str) -> Dict[str, Any]:
+def classify_http_403(
+    status_code: int,
+    body: str,
+    headers: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """
-    403 精细分诊（严格按优先级区分）：
-    1. location_unsupported（地区受限，不标永久封禁）
-    2. tos_banned（高置信 TOS 或封禁）
-    3. validation_required（提取 validation_url 并设置 10 分钟冷却）
-    4. ineligible（资格/订阅不满足，如 SUBSCRIPTION_REQUIRED）
-    5. generic_403（其余常规 403）
+    全局唯一 HTTP 403/429 分类函数，严格优先级：
+    AICODE_SCOPE_MISSING -> VALIDATION_REQUIRED -> UNSUPPORTED_LOCATION -> TOS_VIOLATION -> RATE_LIMITED -> UNKNOWN
     """
     raw = str(body or "")
     low = raw.lower()
@@ -314,7 +376,38 @@ def classify_403_body(body: str) -> Dict[str, Any]:
     reason_blob = " ".join(reasons).lower()
     combined = f"{low} {reason_blob}"
 
-    # 1. location_unsupported
+    # 1. AICODE_SCOPE_MISSING（优先隔离，绝不误封账号）
+    if (
+        "insufficient authentication scopes" in combined
+        or "aicode_scope_missing" in combined
+        or ("aicode" in combined and "scope" in combined)
+    ):
+        return {
+            "kind": "aicode_scope_missing",
+            "reason": "AICODE_SCOPE_MISSING",
+            "validation_url": None,
+            "permanent_ban": False,
+            "cooldown_sec": 0,
+        }
+
+    # 2. VALIDATION_REQUIRED（严格优先于 TOS_VIOLATION，防止文末条款链接导致误封）
+    val_markers = (
+        "validation_required",
+        "validation_url",
+        "verify your account",
+        "verification required",
+    )
+    if any(mk in combined for mk in val_markers):
+        val_url = _extract_validation_url(raw, parsed)
+        return {
+            "kind": "validation_required",
+            "reason": "VALIDATION_REQUIRED",
+            "validation_url": val_url or "",
+            "permanent_ban": False,
+            "cooldown_sec": VALIDATION_COOLDOWN_SECONDS,
+        }
+
+    # 3. UNSUPPORTED_LOCATION（地区受限，不标永久封禁）
     loc_markers = (
         "unsupported_location",
         "location_unsupported",
@@ -333,36 +426,7 @@ def classify_403_body(body: str) -> Dict[str, Any]:
             "cooldown_sec": 0,
         }
 
-    # 2. 确定性高置信 TOS/封禁 reason 优先于模糊文本，但明确 VALIDATION_REQUIRED 不被条款链接误杀
-    hard_tos_reasons = (
-        "tos_violation",
-        "terms_of_service_violation",
-        "account_suspended",
-        "account_disabled",
-        "user_suspended",
-        "abuse_detected",
-    )
-    if any(mk in reason_blob for mk in hard_tos_reasons):
-        return {
-            "kind": "tos_banned",
-            "reason": "TOS_VIOLATION",
-            "validation_url": None,
-            "permanent_ban": True,
-            "cooldown_sec": 0,
-        }
-
-    # 3. 确定性 VALIDATION_REQUIRED（置于模糊文本封禁匹配之前，防止携带条款链接的验证挑战被误标永久封禁）
-    if "validation_required" in reason_blob or "validation_required" in low:
-        val_url = _extract_validation_url(raw, parsed)
-        return {
-            "kind": "validation_required",
-            "reason": "VALIDATION_REQUIRED",
-            "validation_url": val_url or "",
-            "permanent_ban": False,
-            "cooldown_sec": VALIDATION_COOLDOWN_SECONDS,
-        }
-
-    # 4. 文本级高置信 TOS/封禁匹配（不使用裸词 terms_of_service）
+    # 4. TOS_VIOLATION（高置信封禁）
     tos_markers = (
         "tos_violation",
         "terms_of_service_violation",
@@ -385,23 +449,48 @@ def classify_403_body(body: str) -> Dict[str, Any]:
             "cooldown_sec": 0,
         }
 
-    # 5. 其余验证挑战线索
-    val_markers = (
-        "validation_url",
-        "verify your account",
-        "verification required",
+    # 5. RATE_LIMITED
+    rate_markers = (
+        "rate_limit",
+        "rate limit",
+        "too many requests",
+        "resource_exhausted",
+        "quota_exceeded",
     )
-    if any(mk in combined for mk in val_markers):
-        val_url = _extract_validation_url(raw, parsed)
+    retry_after = 0
+    if isinstance(headers, dict):
+        for hk, hv in headers.items():
+            if str(hk).lower() == "retry-after":
+                retry_after = int(max(0.0, safe_float(hv, 0.0)))
+                break
+    if int(status_code or 0) == 429 or any(mk in combined for mk in rate_markers):
         return {
-            "kind": "validation_required",
-            "reason": "VALIDATION_REQUIRED",
-            "validation_url": val_url or "",
+            "kind": "rate_limited",
+            "reason": "RATE_LIMITED",
+            "validation_url": None,
             "permanent_ban": False,
-            "cooldown_sec": VALIDATION_COOLDOWN_SECONDS,
+            "cooldown_sec": retry_after or 60,
         }
 
-    # 4. ineligible
+    # 6. UNKNOWN
+    return {
+        "kind": "unknown",
+        "reason": "UNKNOWN",
+        "validation_url": None,
+        "permanent_ban": False,
+        "cooldown_sec": 0,
+    }
+
+
+def classify_403_body(body: str) -> Dict[str, Any]:
+    """
+    向后兼容的 403 响应体分诊入口，委托 classify_http_403 并保留 ineligible/generic_403 兼容返回。
+    """
+    res = classify_http_403(403, body)
+    if res["reason"] != "UNKNOWN":
+        return res
+
+    low = str(body or "").lower()
     inelig_markers = (
         "subscription_required",
         "not_eligible",
@@ -409,7 +498,7 @@ def classify_403_body(body: str) -> Dict[str, Any]:
         "tier_not_eligible",
         "ineligible",
     )
-    if any(mk in combined for mk in inelig_markers):
+    if any(mk in low for mk in inelig_markers):
         return {
             "kind": "ineligible",
             "reason": "INELIGIBLE",
@@ -418,7 +507,6 @@ def classify_403_body(body: str) -> Dict[str, Any]:
             "cooldown_sec": 0,
         }
 
-    # 5. generic_403
     return {
         "kind": "generic_403",
         "reason": "HTTP_403",
@@ -430,18 +518,8 @@ def classify_403_body(body: str) -> Dict[str, Any]:
 
 def _parse_iso_ts(iso_str: Optional[str]) -> float:
     """将 ISO8601 时间字符串解析为 Unix 秒级时间戳，失败返回 0.0。"""
-    s = str(iso_str or "").strip()
-    if not s:
-        return 0.0
-    try:
-        if s.endswith("Z"):
-            s = s[:-1] + "+00:00"
-        dt = datetime.fromisoformat(s)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.timestamp()
-    except Exception:
-        return 0.0
+    ts = parse_iso_ts(iso_str)
+    return 0.0 if ts is None else ts
 
 
 def should_accept_quota_snapshot(
@@ -456,11 +534,11 @@ def should_accept_quota_snapshot(
     - 若新快照观测时间严格早于旧快照，且新快照重置时间已过期（或无有效未来锚点），拒绝覆写；
     - 若当前旧桶仍处于未来有效倒计时内 (prev_reset > now_ts)，而新快照携带已过期重置时间 (0 < new_reset <= now_ts)，拒绝覆写。
     """
-    now_val = float(time.time() if now_ts is None else now_ts)
+    now_val = safe_float(time.time() if now_ts is None else now_ts, time.time())
     prev_rst_ts = _parse_iso_ts(prev_reset_iso)
     new_rst_ts = _parse_iso_ts(new_reset_iso)
-    prev_obs = float(prev_observed_ts or 0.0)
-    new_obs = float(new_observed_ts or 0.0)
+    prev_obs = safe_float(prev_observed_ts, 0.0)
+    new_obs = safe_float(new_observed_ts, 0.0)
 
     # 观测时间倒流且新快照不是严格更新的未来桶：拒绝
     if prev_obs > 0 and new_obs > 0 and new_obs < prev_obs:
@@ -488,7 +566,7 @@ def is_stale_same_window_regression(
 ) -> bool:
     """
     判定新配额读数是否为同一活跃重置窗口内的陈旧向上回弹：
-    - 仅当 old_val 与 new_val 均为数值、两侧重置时刻均为未来且差值在 window_tol_sec 内时生效；
+    - 仅当 old_val 与 new_val 均为有限数值、两侧重置时刻均为未来且差值在 window_tol_sec 内时生效；
     - 仅权威刷新（allow_zero_recovery=True，如 live_api 或 forceRefresh=True）允许同窗口全局重置至 >= global_reset_floor；
     - 缓存或友机读数（allow_zero_recovery=False）严禁拿陈旧 0.99 至 1.0 快照把已消耗或耗尽账号抬回满额；
     - 若 allow_zero_recovery=True 且 old_val <= 0.005，允许权威刷新修复假零。
@@ -500,18 +578,19 @@ def is_stale_same_window_regression(
         new_f = float(new_val)
     except (TypeError, ValueError):
         return False
+    if not (math.isfinite(old_f) and math.isfinite(new_f)):
+        return False
 
-    now_val = float(time.time() if now_ts is None else now_ts)
+    now_val = safe_float(time.time() if now_ts is None else now_ts, time.time())
     old_rst_ts = _parse_iso_ts(old_reset_iso)
     new_rst_ts = _parse_iso_ts(new_reset_iso)
     if old_rst_ts <= now_val or new_rst_ts <= now_val:
         return False
-    if abs(new_rst_ts - old_rst_ts) > float(window_tol_sec):
+    if abs(new_rst_ts - old_rst_ts) > safe_float(window_tol_sec, 120.0):
         return False
 
-    if allow_zero_recovery and new_f >= float(global_reset_floor):
+    if allow_zero_recovery and new_f >= safe_float(global_reset_floor, 0.98):
         return False
     if allow_zero_recovery and old_f <= 0.005:
         return False
-    return bool(new_f > old_f + float(epsilon))
-
+    return bool(new_f > old_f + safe_float(epsilon, 0.005))
