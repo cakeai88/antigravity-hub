@@ -19,6 +19,8 @@ if PROJECT_ROOT not in sys.path:
 from core.fleet_sync import (
     FleetSyncGuard,
     email_fingerprint,
+    encrypt_account_sync_record,
+    encrypt_account_sync_record_v2,
     is_allowed_lan_or_vlan_ip,
     normalize_slot,
 )
@@ -230,6 +232,83 @@ class TestFleetSyncGuard(unittest.TestCase):
                 snap_off = json.load(f)
             self.assertFalse(snap_off["enabled"])
             self.assertEqual(snap_off["email_nodes"], {})
+
+    def test_v2_peer_latch_session_scoped_allows_v1_rollback_after_restart(self):
+        """Session-scoped _verified_v2_peers allows lossless rollback to v1 after restart without deleting disk files."""
+        secret = b"fleet-v2-rollback-test-secret"
+        email = "u1@example.com"
+        fp = email_fingerprint(email)
+        now = int(time.time())
+
+        with tempfile.TemporaryDirectory() as td, patch.dict(
+            os.environ, {"ANTIGRAVITY_FLEET_SECRET": secret.decode("utf-8")}
+        ):
+            epoch_path = os.path.join(td, "data", "fleet_epoch.json")
+            os.makedirs(os.path.dirname(epoch_path), exist_ok=True)
+            # Seed a legacy _verified_v2_peers entry to verify cleanup on load/persist
+            with open(epoch_path, "w", encoding="utf-8") as f:
+                json.dump({"node_a": 2, "_verified_v2_peers": ["peer_b"]}, f)
+
+            applied_1 = []
+            g1 = FleetSyncGuard(
+                node_uid="node_a",
+                port=18089,
+                base_dir=td,
+                enable_udp_broadcast=False,
+                require_v2=False,
+            )
+            g1._enabled = True
+            g1.set_pool_emails([email])
+            g1._apply_account_states_fn = lambda d: (applied_1.append(d), len(d))[1]
+
+            # Ingest valid v2 bundle from peer_b
+            v2_blob = encrypt_account_sync_record_v2(
+                email, {"last_refreshed_ts": now, "tier": "PRO"}, secret, "peer_b", 1
+            )
+            v2_bundle = {
+                "v": 2,
+                "node_uid": "peer_b",
+                "state_epoch": 1,
+                "ts": now,
+                "items": [{"fp": fp, "blob": v2_blob}],
+            }
+            self.assertEqual(g1.ingest_account_sync_bundle(v2_bundle, sender_ip="127.0.0.1"), 1)
+            self.assertEqual(len(applied_1), 1)
+
+            # Same-session downgrade to v1 from peer_b is still blocked
+            v1_blob = "v1:" + encrypt_account_sync_record(email, {"last_refreshed_ts": now + 1, "tier": "PRO"})
+            v1_bundle = {
+                "v": 1,
+                "node_uid": "peer_b",
+                "state_epoch": 0,
+                "ts": now + 1,
+                "items": [{"fp": fp, "blob": v1_blob}],
+            }
+            self.assertEqual(g1.ingest_account_sync_bundle(v1_bundle, sender_ip="127.0.0.1"), 0)
+
+            # fleet_epoch.json must NOT persist _verified_v2_peers
+            with open(epoch_path, "r", encoding="utf-8") as f:
+                epoch_data = json.load(f)
+            self.assertNotIn("_verified_v2_peers", epoch_data)
+
+            # Restart Node A with the same base_dir (no disk files deleted): v1 rollback from peer_b succeeds
+            applied_2 = []
+            g2 = FleetSyncGuard(
+                node_uid="node_a",
+                port=18089,
+                base_dir=td,
+                enable_udp_broadcast=False,
+                require_v2=False,
+            )
+            g2._enabled = True
+            g2.set_pool_emails([email])
+            g2._apply_account_states_fn = lambda d: (applied_2.append(d), len(d))[1]
+            self.assertEqual(g2.ingest_account_sync_bundle(v1_bundle, sender_ip="127.0.0.1"), 1)
+            self.assertEqual(len(applied_2), 1)
+
+            with open(epoch_path, "r", encoding="utf-8") as f:
+                epoch_data_after = json.load(f)
+            self.assertNotIn("_verified_v2_peers", epoch_data_after)
 
 
 if __name__ == "__main__":

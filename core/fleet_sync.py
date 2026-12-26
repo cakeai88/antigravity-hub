@@ -769,24 +769,14 @@ class FleetSyncGuard:
                     if isinstance(data, dict):
                         raw_val = data.get(self.node_uid, 0)
                         persisted_for_self = max(0, int(raw_val or 0))
-                        raw_v2 = data.get("_verified_v2_peers")
-                        if isinstance(raw_v2, list):
-                            for item in raw_v2:
-                                s = str(item or "").strip()
-                                if s:
-                                    self._verified_v2_peers.add(s)
             except Exception:
                 persisted_for_self = 0
         init_epoch = max(persisted_for_self, 0) + 1
         self._persist_state_epoch(init_epoch)
         return init_epoch
 
-    def _persist_state_epoch(
-        self,
-        epoch: Optional[int] = None,
-        verified_v2_peers: Optional[Iterable[str]] = None,
-    ) -> None:
-        """Persist monotonic epoch per node_uid and verified v2 peers into sidecar fleet_epoch.json."""
+    def _persist_state_epoch(self, epoch: int) -> None:
+        """Persist monotonic epoch per node_uid into sidecar fleet_epoch.json (cleaning legacy keys)."""
         if not self._epoch_file_path:
             return
         with self._epoch_io_lock:
@@ -796,26 +786,13 @@ class FleetSyncGuard:
                     loaded = read_json_quarantine(self._epoch_file_path, default={}, expect_type=dict)
                     if isinstance(loaded, dict):
                         data = dict(loaded)
-                if epoch is not None:
+                data.pop("_verified_v2_peers", None)
+                prev = 0
+                try:
+                    prev = max(0, int(data.get(self.node_uid) or 0))
+                except Exception:
                     prev = 0
-                    try:
-                        prev = max(0, int(data.get(self.node_uid) or 0))
-                    except Exception:
-                        prev = 0
-                    data[self.node_uid] = max(prev, int(epoch))
-                if verified_v2_peers is not None:
-                    merged_v2: Set[str] = set()
-                    existing_v2 = data.get("_verified_v2_peers")
-                    if isinstance(existing_v2, list):
-                        for item in existing_v2:
-                            s = str(item or "").strip()
-                            if s:
-                                merged_v2.add(s)
-                    for item in verified_v2_peers:
-                        s = str(item or "").strip()
-                        if s:
-                            merged_v2.add(s)
-                    data["_verified_v2_peers"] = sorted(merged_v2)
+                data[self.node_uid] = max(prev, int(epoch))
                 atomic_write_json(self._epoch_file_path, data, mode=0o600, fsync=True)
             except Exception as e:
                 logger.debug(f"Persist fleet epoch skipped ({self._epoch_file_path}): {e}")
@@ -1566,17 +1543,11 @@ class FleetSyncGuard:
                     decrypted[em_l] = sanitize_v1_inbound_state(st)
 
         if v2_verified and puid:
-            persist_v2_peers: Optional[Set[str]] = None
             with self._lock:
-                added_v2_peer = puid not in self._verified_v2_peers
                 self._verified_v2_peers.add(puid)
-                if added_v2_peer:
-                    persist_v2_peers = set(self._verified_v2_peers)
                 prev_epoch, _ = self._peer_state_epochs.get(puid, (0, 0.0))
                 if bundle_epoch > prev_epoch:
                     self._peer_state_epochs[puid] = (bundle_epoch, bundle_ts)
-            if persist_v2_peers is not None:
-                self._persist_state_epoch(epoch=None, verified_v2_peers=persist_v2_peers)
 
         if not decrypted:
             return 0
