@@ -312,7 +312,7 @@
     function lsSet(key, val) {
         try {
             window.localStorage.setItem(key, String(val));
-        } catch (e) {}
+        } catch (e) { console.debug('[storage] lsSet:', e); }
     }
 
     function t(key) {
@@ -369,7 +369,7 @@
             const navLang = (navigator.language || (navigator.languages && navigator.languages[0]) || '').toLowerCase();
             if (navLang.startsWith('zh')) return 'zh-CN';
             if (navLang.startsWith('en')) return 'en';
-        } catch (e) {}
+        } catch (e) { console.debug('[settings] local sync:', e); }
         return state.ssrLang || 'en';
     }
 
@@ -386,12 +386,12 @@
     function persistPreferencePatch(patch) {
         if (!patch || typeof patch !== 'object') return;
         try {
-            fetch('/api/settings', {
+            apiRequest('/api/settings', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(patch)
-            }).catch(() => {});
-        } catch (e) {}
+            }, 15000).catch(err => { console.debug('[settings] patch failed:', err); });
+        } catch (e) { console.debug('[settings] patch error:', e); }
     }
 
     function normalizePageSize(rawVal) {
@@ -498,7 +498,7 @@
             if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.hubTheme) {
                 window.webkit.messageHandlers.hubTheme.postMessage(effective === 'dark' ? 'dark' : 'light');
             }
-        } catch (e) {}
+        } catch (e) { console.debug('[theme] native bridge:', e); }
     }
 
     function cycleTheme() {
@@ -909,7 +909,7 @@
                     clearTimeout(state.toastTimerId);
                     container.classList.remove('show');
                     container.innerHTML = '';
-                    try { cfg.onAction(); } catch (_) {}
+                    try { cfg.onAction(); } catch (err) { console.debug('[toast] onAction:', err); }
                 });
                 item.appendChild(actBtn);
             } else {
@@ -1106,11 +1106,9 @@
     }
 
     function startCountdownTicker() {
-        if (state.countdownTimerId) {
-            clearInterval(state.countdownTimerId);
-        }
+        PollRegistry.stop('countdown');
         tickCountdowns();
-        state.countdownTimerId = setInterval(tickCountdowns, 10000);
+        PollRegistry.start('countdown', tickCountdowns, 10000);
     }
 
     /* ------------------------------------------------------------
@@ -1516,7 +1514,7 @@
                 setCssVarIfChanged(el, '--ag-modal-overlay-gutter', gutterVal);
             });
             setCssVarIfChanged(document.documentElement, '--ag-modal-overlay-gutter', anyModalOverlay ? '12px' : '0px');
-        } catch (e) {}
+        } catch (e) { console.debug('[ui] minor error:', e); }
     }
 
     function scheduleSyncScrollbarGutter() {
@@ -1600,7 +1598,7 @@
                             }
                         }
                     }
-                } catch (e) {}
+                } catch (e) { console.debug('[layout] measure height:', e); }
                 syncScrollbarGutter();
             };
 
@@ -1609,7 +1607,7 @@
             } else {
                 measureAndSync();
             }
-        } catch (e) {}
+        } catch (e) { console.debug('[layout] schedule height:', e); }
     }
 
     function clearSearch() {
@@ -1739,7 +1737,7 @@
     async function doBatchExport() {
         if (state.selectedEmails.size === 0) return;
         try {
-            const resp = await fetch('/api/export_selected', {
+            const resp = await apiRequest('/api/export_selected', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ emails: Array.from(state.selectedEmails) })
@@ -1779,7 +1777,7 @@
         openConfirmModal(t('confirmTitle'), msg, async () => {
             showToast(t('deleting'), 'info');
             try {
-                const resp = await fetch('/api/delete_accounts', {
+                const resp = await apiRequest('/api/delete_accounts', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ emails: toDelete })
@@ -1902,32 +1900,45 @@
         });
     }
 
+    let _tableFetchSeq = 0;
+    let _tableFetchCtrl = null;
+
     async function fetchTableSafely(force) {
         if (state.isReordering) return;
         if (state.isRefreshing && !force) return;
+        const seq = ++_tableFetchSeq;
+        if (_tableFetchCtrl) {
+            try { _tableFetchCtrl.abort(); } catch (e) { console.debug('[table] abort prev:', e); }
+        }
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        _tableFetchCtrl = ctrl;
         try {
-            const resp = await fetch('/api/table', { cache: 'no-store' });
+            const resp = await apiRequest('/api/table', { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined }, 15000);
+            if (seq !== _tableFetchSeq) return;
             if (!resp.ok) {
                 setOfflineState(true);
                 return;
             }
             const html = await resp.text();
+            if (seq !== _tableFetchSeq) return;
             setOfflineState(false);
             applyTbodyAndOOB(html);
             applyRowRefreshingClasses();
             updateSyncTooltips();
         } catch (e) {
+            if (e && e.name === 'AbortError' && seq !== _tableFetchSeq) return;
+            console.debug('[table] fetchTableSafely failed:', e);
             setOfflineState(true);
+        } finally {
+            if (_tableFetchCtrl === ctrl) _tableFetchCtrl = null;
         }
     }
 
     function setupAutoRefreshTimer() {
-        if (state.refreshTimerId) {
-            clearInterval(state.refreshTimerId);
-            state.refreshTimerId = null;
-        }
+        PollRegistry.stop('autoRefresh');
+        state.refreshTimerId = null;
         if (state.refreshSec > 0) {
-            state.refreshTimerId = setInterval(fetchTableSafely, state.refreshSec * 1000);
+            PollRegistry.start('autoRefresh', () => fetchTableSafely(false), state.refreshSec * 1000);
         }
     }
 
@@ -1958,7 +1969,7 @@
         }
         document.body.removeChild(ta);
         if (prevActive && typeof prevActive.focus === 'function') {
-            try { prevActive.focus({ preventScroll: true }); } catch (e) {}
+            try { prevActive.focus({ preventScroll: true }); } catch (e) { console.debug('[copy] restore focus:', e); }
         }
         return ok;
     }
@@ -1990,19 +2001,123 @@
         }
     }
 
-    async function fetchWithTimeout(url, options, timeoutMs) {
-        const opts = Object.assign({ cache: 'no-store' }, options || {});
-        if (typeof AbortController !== 'undefined' && timeoutMs > 0) {
+    const PollRegistry = (() => {
+        const tasks = new Map();
+        let paused = false;
+
+        function schedule(name, entry) {
+            if (paused || !entry.active) return;
+            if (entry.timerId) {
+                clearTimeout(entry.timerId);
+                entry.timerId = null;
+            }
+            entry.timerId = setTimeout(async () => {
+                entry.timerId = null;
+                if (paused || !entry.active || entry.running) return;
+                entry.running = true;
+                try {
+                    await entry.fn();
+                } catch (err) {
+                    console.debug('[PollRegistry:' + name + ']', err);
+                } finally {
+                    entry.running = false;
+                    if (entry.active && !paused && tasks.get(name) === entry) {
+                        schedule(name, entry);
+                    }
+                }
+            }, entry.intervalMs);
+        }
+
+        return {
+            start(name, fn, intervalMs) {
+                this.stop(name);
+                const entry = {
+                    fn,
+                    intervalMs: Math.max(50, Number(intervalMs) || 1000),
+                    timerId: null,
+                    active: true,
+                    running: false
+                };
+                tasks.set(name, entry);
+                schedule(name, entry);
+            },
+            stop(name) {
+                const entry = tasks.get(name);
+                if (!entry) return;
+                entry.active = false;
+                if (entry.timerId) {
+                    clearTimeout(entry.timerId);
+                    entry.timerId = null;
+                }
+                tasks.delete(name);
+            },
+            has(name) {
+                return tasks.has(name);
+            },
+            pauseAll() {
+                if (paused) return;
+                paused = true;
+                tasks.forEach(entry => {
+                    if (entry.timerId) {
+                        clearTimeout(entry.timerId);
+                        entry.timerId = null;
+                    }
+                });
+            },
+            resumeAll() {
+                if (!paused) return;
+                paused = false;
+                tasks.forEach((entry, name) => {
+                    if (entry.active && !entry.running && !entry.timerId) {
+                        schedule(name, entry);
+                    }
+                });
+            }
+        };
+    })();
+
+    const SLOW_API_PATTERNS = ['/api/switch', '/api/refresh', '/api/rotate-on-429', '/api/oauth/'];
+
+    function resolveApiTimeout(url, timeoutMs) {
+        if (typeof timeoutMs === 'number' && timeoutMs > 0) return timeoutMs;
+        const u = String(url || '');
+        for (let i = 0; i < SLOW_API_PATTERNS.length; i++) {
+            if (u.indexOf(SLOW_API_PATTERNS[i]) === 0) return 60000;
+        }
+        return 15000;
+    }
+
+    async function apiRequest(url, opts, timeoutMs) {
+        const reqOpts = Object.assign({ cache: 'no-store' }, opts || {});
+        const effTimeout = resolveApiTimeout(url, timeoutMs);
+        if (typeof AbortController !== 'undefined' && effTimeout > 0) {
             const ctrl = new AbortController();
-            const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-            opts.signal = ctrl.signal;
+            const extSignal = reqOpts.signal;
+            let onExtAbort = null;
+            if (extSignal) {
+                if (extSignal.aborted) {
+                    ctrl.abort();
+                } else {
+                    onExtAbort = () => ctrl.abort();
+                    extSignal.addEventListener('abort', onExtAbort, { once: true });
+                }
+            }
+            const timer = setTimeout(() => ctrl.abort(), effTimeout);
+            reqOpts.signal = ctrl.signal;
             try {
-                return await fetch(url, opts);
+                return await fetch(url, reqOpts);
             } finally {
                 clearTimeout(timer);
+                if (extSignal && onExtAbort) {
+                    try { extSignal.removeEventListener('abort', onExtAbort); } catch (e) { console.debug('[apiRequest] removeEventListener:', e); }
+                }
             }
         }
-        return await fetch(url, opts);
+        return await fetch(url, reqOpts);
+    }
+
+    async function fetchWithTimeout(url, options, timeoutMs) {
+        return await apiRequest(url, options, timeoutMs);
     }
 
     function setLoadingBar(active, done, total) {
@@ -2033,10 +2148,8 @@
     }
 
     function finishRefreshUI(targetBtn) {
-        if (state.refreshPollTimerId) {
-            clearInterval(state.refreshPollTimerId);
-            state.refreshPollTimerId = null;
-        }
+        PollRegistry.stop('refreshPoll');
+        state.refreshPollTimerId = null;
         if (state.refreshWatchdogId) {
             clearTimeout(state.refreshWatchdogId);
             state.refreshWatchdogId = null;
@@ -2145,12 +2258,13 @@
                 }
             }, 90000);
 
-            let pollBusy = false;
-            state.refreshPollTimerId = setInterval(async () => {
-                if (pollBusy || !state.isRefreshing) return;
-                pollBusy = true;
+            PollRegistry.start('refreshPoll', async () => {
+                if (!state.isRefreshing) {
+                    PollRegistry.stop('refreshPoll');
+                    return;
+                }
                 try {
-                    const sResp = await fetchWithTimeout('/api/refresh/status', { method: 'GET' }, 10000);
+                    const sResp = await apiRequest('/api/refresh/status', { method: 'GET' }, 10000);
                     if (!sResp.ok) return;
                     const st = await sResp.json();
                     if (st.total > 0) {
@@ -2168,8 +2282,7 @@
                         finishRefreshUI(targetBtn);
                     }
                 } catch (e) {
-                } finally {
-                    pollBusy = false;
+                    console.debug('[refreshPoll]', e);
                 }
             }, 400);
         } catch (err) {
@@ -2310,14 +2423,14 @@
         const prevEmail = applyOptimisticActiveRow(email);
 
         try {
-            const resp = await fetch('/api/switch', {
+            const resp = await apiRequest('/api/switch', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/x-www-form-urlencoded',
                     'Accept': 'application/json'
                 },
                 body: 'email=' + encodeURIComponent(email)
-            });
+            }, 60000);
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
             if (seq === state.switchSeq) {
                 showToast(t('switchDone'), 'success');
@@ -2331,12 +2444,25 @@
     }
 
     async function reloadTableNow() {
+        const seq = ++_tableFetchSeq;
+        if (_tableFetchCtrl) {
+            try { _tableFetchCtrl.abort(); } catch (e) { console.debug('[table] abort prev:', e); }
+        }
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        _tableFetchCtrl = ctrl;
         try {
-            const resp = await fetch('/api/table', { cache: 'no-store' });
-            if (!resp.ok) return;
+            const resp = await apiRequest('/api/table', { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined }, 15000);
+            if (seq !== _tableFetchSeq || !resp.ok) return;
             const html = await resp.text();
+            if (seq !== _tableFetchSeq) return;
             applyTbodyAndOOB(html);
-        } catch (e) { /* ignore transient poll failure */ }
+        } catch (e) {
+            if (!(e && e.name === 'AbortError' && seq !== _tableFetchSeq)) {
+                console.debug('[table] reloadTableNow failed:', e);
+            }
+        } finally {
+            if (_tableFetchCtrl === ctrl) _tableFetchCtrl = null;
+        }
     }
 
     function syncWatchingButtonBadges(watchingList) {
@@ -2358,10 +2484,10 @@
     }
 
     function startUnblockStatusPoll() {
-        if (state.unblockPollTimerId) return;
-        state.unblockPollTimerId = setInterval(async () => {
+        if (PollRegistry.has('unblockPoll')) return;
+        PollRegistry.start('unblockPoll', async () => {
             try {
-                const resp = await fetch('/api/unblock/status', { cache: 'no-store' });
+                const resp = await apiRequest('/api/unblock/status', { cache: 'no-store' }, 15000);
                 if (!resp.ok) return;
                 const data = await resp.json();
                 const items = data.items || {};
@@ -2394,10 +2520,12 @@
                     await reloadTableNow();
                 }
                 if (activeList.length === 0 && state.watchedUnblockEmails.size === 0) {
-                    clearInterval(state.unblockPollTimerId);
+                    PollRegistry.stop('unblockPoll');
                     state.unblockPollTimerId = null;
                 }
-            } catch (e) { /* keep polling silently */ }
+            } catch (e) {
+                console.debug('[unblockPoll]', e);
+            }
         }, 3000);
     }
 
@@ -2408,7 +2536,7 @@
         if (!email) return;
         showToast(t('unblocking'), 'info');
         try {
-            const resp = await fetch('/api/unblock', {
+            const resp = await apiRequest('/api/unblock', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                 body: 'email=' + encodeURIComponent(email)
@@ -2438,7 +2566,7 @@
         if (!email) return;
         showToast(t('unblockChecking'), 'info');
         try {
-            const resp = await fetch('/api/unblock/check', {
+            const resp = await apiRequest('/api/unblock/check', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ email: email, force_token: true })
@@ -2463,7 +2591,7 @@
         if (!email) return;
         showToast(t('unblockChecking'), 'info');
         try {
-            const resp = await fetch('/api/unblock/check', {
+            const resp = await apiRequest('/api/unblock/check', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ email: email, force_token: false })
@@ -2491,7 +2619,7 @@
         state.unlockInFlight = true;
         showToast(t('unlocking'), 'info');
         try {
-            const resp = await fetch('/api/unlock', { method: 'POST' });
+            const resp = await apiRequest('/api/unlock', { method: 'POST' }, 15000);
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
             const html = await resp.text();
             applyTbodyAndOOB(html);
@@ -2525,7 +2653,7 @@
         }
         if (!email) return;
         try {
-            const resp = await fetch('/api/set_tier', {
+            const resp = await apiRequest('/api/set_tier', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ email: email, tier_override: nextTier })
@@ -2654,7 +2782,7 @@
 
     async function fetchRotationStatus() {
         try {
-            const resp = await fetch('/api/rotation-status', { cache: 'no-store' });
+            const resp = await apiRequest('/api/rotation-status', { cache: 'no-store' }, 15000);
             if (!resp.ok) return null;
             const cfg = await resp.json();
             if (cfg && typeof cfg === 'object') {
@@ -2723,13 +2851,13 @@
             const payload = { source: optCfg.source || 'web_header' };
             if (reqMode) payload.mode = reqMode;
             if (acknowledgedRisk) payload.tos_risk_acknowledged = true;
-            const resp = await fetch('/api/toggle-rotation', {
+            const resp = await apiRequest('/api/toggle-rotation', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
-            });
+            }, 15000);
             let res = null;
-            try { res = await resp.json(); } catch (_) {}
+            try { res = await resp.json(); } catch (err) { console.debug('[rotation] json parse:', err); }
             if (!resp.ok) {
                 const detail = (res && (res.error || res.message)) ? String(res.error || res.message) : ('HTTP ' + resp.status);
                 throw new Error(detail);
@@ -3176,8 +3304,22 @@
     /* ------------------------------------------------------------
      * 9. Reorder (Boundary-Safe) & Grip-Only Drag Sort
      * ------------------------------------------------------------ */
-    async function saveCurrentAccountOrder() {
+    function setReorderLock(ms) {
+        if (_reorderUnlockTimer) {
+            clearTimeout(_reorderUnlockTimer);
+            _reorderUnlockTimer = null;
+        }
         state.isReordering = true;
+        if (typeof ms === 'number' && ms > 0) {
+            _reorderUnlockTimer = setTimeout(() => {
+                _reorderUnlockTimer = null;
+                state.isReordering = false;
+            }, ms);
+        }
+    }
+
+    async function saveCurrentAccountOrder() {
+        setReorderLock(0);
         const tbody = getTbody();
         if (!tbody) {
             state.isReordering = false;
@@ -3196,16 +3338,16 @@
         lsSet('hub_default_sort', 'default');
         updateSortHeaders();
         try {
-            const resp = await fetch('/api/reorder', {
+            const resp = await apiRequest('/api/reorder', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                 body: body
-            });
+            }, 15000);
             if (resp.ok) showToast(t('reordered'), 'success');
         } catch (err) {
             showToast('Reorder failed: ' + err.message, 'error');
         } finally {
-            setTimeout(() => { state.isReordering = false; }, 1200);
+            setReorderLock(1200);
         }
     }
 
@@ -3271,7 +3413,7 @@
             if (ctx.grip && ctx.grip.hasPointerCapture && ctx.grip.hasPointerCapture(ctx.pointerId)) {
                 ctx.grip.releasePointerCapture(ctx.pointerId);
             }
-        } catch (e) {}
+        } catch (e) { console.debug('[drag] releasePointerCapture:', e); }
         clearDragIndicators();
         state.dragSrcRow = null;
         state.dragAllow = false;
@@ -3404,20 +3546,23 @@
                     const before = ctx.insertBefore;
                     const didMove = ctx.moved && src && tgt && src !== tgt && src.parentNode === tbody && tgt.parentNode === tbody;
                     cancelActivePointerDrag();
+                    let saved = false;
                     if (didMove) {
                         if (before) {
                             if (src.nextSibling !== tgt) {
                                 tbody.insertBefore(src, tgt);
+                                saved = true;
                                 saveCurrentAccountOrder();
                             }
                         } else {
                             if (tgt.nextSibling !== src) {
                                 tbody.insertBefore(src, tgt.nextSibling);
+                                saved = true;
                                 saveCurrentAccountOrder();
                             }
                         }
                     }
-                    _reorderUnlockTimer = setTimeout(() => { state.isReordering = false; }, 800);
+                    if (!saved) setReorderLock(800);
                 }
 
                 ctx.onMove = function (ev) {
@@ -3451,7 +3596,7 @@
                 _activePointerDrag = ctx;
                 try {
                     if (grip.setPointerCapture) grip.setPointerCapture(e.pointerId);
-                } catch (err) {}
+                } catch (err) { console.debug('[drag] setPointerCapture:', err); }
                 window.addEventListener('pointermove', ctx.onMove, true);
                 window.addEventListener('pointerup', ctx.onUp, true);
                 window.addEventListener('pointercancel', ctx.onCancel, true);
@@ -3576,7 +3721,7 @@
         updateSettingsTosBanner();
         syncAllCustomSelects();
 
-        fetch('/api/settings', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(cfg => {
+        apiRequest('/api/settings', { cache: 'no-store' }, 15000).then(r => r.ok ? r.json() : null).then(cfg => {
             if (seq !== state.settingsLoadSeq || !cfg) return;
             if (cfgRot && cfg.rotation_mode) cfgRot.value = cfg.rotation_mode;
             state.settingsLoadedRotMode = ROTATION_MODES.includes(cfg.rotation_mode)
@@ -3791,13 +3936,13 @@
         const saveBtn = document.getElementById('btn-settings-save');
         if (saveBtn) saveBtn.disabled = true;
         try {
-            const resp = await fetch('/api/settings', {
+            const resp = await apiRequest('/api/settings', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
-            });
+            }, 15000);
             let savedData = null;
-            try { savedData = await resp.json(); } catch (_) {}
+            try { savedData = await resp.json(); } catch (err) { console.debug('[settings] json parse:', err); }
             if (!resp.ok) {
                 const detail = (savedData && (savedData.error || savedData.message)) ? String(savedData.error || savedData.message) : ('HTTP ' + resp.status);
                 throw new Error(detail);
@@ -3925,7 +4070,7 @@
         if (!emailEl) return;
         const isEn = state.lang === 'en';
         try {
-            const resp = await fetch('/api/import/probe', { cache: 'no-store' });
+            const resp = await apiRequest('/api/import/probe', { cache: 'no-store' }, 15000);
             if (!resp.ok) return;
             const info = await resp.json();
             if (info.ide_active_email) {
@@ -3958,7 +4103,7 @@
                     legacyRow.hidden = true;
                 }
             }
-        } catch (_) {}
+        } catch (err) { console.debug('[import] probe failed:', err); }
     }
 
     function openImportModal() {
@@ -3979,10 +4124,8 @@
             el.classList.remove('show');
             el.hidden = true;
         }
-        if (state.oauthPollTimerId) {
-            clearInterval(state.oauthPollTimerId);
-            state.oauthPollTimerId = null;
-        }
+        PollRegistry.stop('oauthPoll');
+        state.oauthPollTimerId = null;
         const statusBox = document.getElementById('oauth-status-box');
         if (statusBox) {
             statusBox.hidden = true;
@@ -3991,10 +4134,8 @@
     }
 
     function cancelGoogleOAuth() {
-        if (state.oauthPollTimerId) {
-            clearInterval(state.oauthPollTimerId);
-            state.oauthPollTimerId = null;
-        }
+        PollRegistry.stop('oauthPoll');
+        state.oauthPollTimerId = null;
         state.currentOAuthUrl = '';
         state.currentOAuthState = '';
         const statusBox = document.getElementById('oauth-status-box');
@@ -4030,11 +4171,11 @@
         const orig = btn ? btn.textContent : '';
         if (btn) btn.disabled = true;
         try {
-            const resp = await fetch('/api/oauth/start', {
+            const resp = await apiRequest('/api/oauth/start', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ isolated: Boolean(isolated), open_browser: true })
-            });
+            }, 60000);
             const data = await resp.json();
             if (!resp.ok || data.status !== 'ok') {
                 showToast('OAuth error: ' + (data.message || resp.status), 'error');
@@ -4052,25 +4193,26 @@
                 statusText.textContent = state.lang === 'en' ? 'Waiting for OAuth callback...' : '等待浏览器授权回调...';
             }
 
-            if (state.oauthPollTimerId) clearInterval(state.oauthPollTimerId);
-            state.oauthPollTimerId = setInterval(async () => {
+            PollRegistry.start('oauthPoll', async () => {
                 try {
-                    const pResp = await fetch('/api/oauth/poll?state=' + encodeURIComponent(state.currentOAuthState));
+                    const pResp = await apiRequest('/api/oauth/poll?state=' + encodeURIComponent(state.currentOAuthState), { cache: 'no-store' }, 15000);
                     if (!pResp.ok) return;
                     const pData = await pResp.json();
                     if (pData.status === 'success') {
-                        clearInterval(state.oauthPollTimerId);
+                        PollRegistry.stop('oauthPoll');
                         state.oauthPollTimerId = null;
                         closeImportModal();
-                        fetchTableSafely();
+                        fetchTableSafely(false);
                         showToast(pData.message || ('Added ' + pData.email), 'success');
                     } else if (pData.status === 'error') {
-                        clearInterval(state.oauthPollTimerId);
+                        PollRegistry.stop('oauthPoll');
                         state.oauthPollTimerId = null;
                         if (statusText) statusText.textContent = pData.message;
                         showToast(pData.message, 'error');
                     }
-                } catch (e) {}
+                } catch (e) {
+                    console.debug('[oauthPoll]', e);
+                }
             }, 1500);
         } catch (err) {
             showToast('OAuth failed: ' + err.message, 'error');
@@ -4093,11 +4235,11 @@
         if (!val) return;
         if (btn) btn.disabled = true;
         try {
-            const resp = await fetch('/api/oauth/manual_code', {
+            const resp = await apiRequest('/api/oauth/manual_code', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ code_or_url: val })
-            });
+            }, 60000);
             const data = await resp.json();
             if (resp.ok && data.status === 'ok') {
                 if (input) input.value = '';
@@ -4117,7 +4259,7 @@
     async function doSyncActiveAccount(btn) {
         if (btn) btn.disabled = true;
         try {
-            const resp = await fetch('/api/ingest_active', { method: 'POST' });
+            const resp = await apiRequest('/api/ingest_active', { method: 'POST' }, 15000);
             const data = await resp.json();
             if (resp.ok && data.status === 'ok') {
                 closeImportModal();
@@ -4136,7 +4278,7 @@
     async function doImportLegacyTools(btn) {
         if (btn) btn.disabled = true;
         try {
-            const resp = await fetch('/api/import/legacy_tools', { method: 'POST' });
+            const resp = await apiRequest('/api/import/legacy_tools', { method: 'POST' }, 15000);
             const data = await resp.json();
             if (resp.ok && data.status === 'ok') {
                 closeImportModal();
@@ -4390,7 +4532,7 @@
         if (!content && _importState.files.length === 0) return;
         const seq = ++_importState.previewSeq;
         try {
-            const resp = await fetch('/api/import/preview', {
+            const resp = await apiRequest('/api/import/preview', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -4401,7 +4543,7 @@
             if (seq !== _importState.previewSeq) return;
             const data = await resp.json();
             renderImportPreview(data);
-        } catch (_) {}
+        } catch (err) { console.debug('[import] preview:', err); }
     }
 
     async function doSubmitJsonImport(btn) {
@@ -4414,7 +4556,7 @@
         }
         if (btn) btn.disabled = true;
         try {
-            const resp = await fetch('/api/import', {
+            const resp = await apiRequest('/api/import', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -4440,7 +4582,8 @@
 
     async function doExportAccounts() {
         try {
-            const resp = await fetch('/api/export', { method: 'POST' });
+            // POST-only contract: fetch('/api/export', { method: 'POST' })
+            const resp = await apiRequest('/api/export', { method: 'POST' }, 15000);
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
             const blob = await resp.blob();
             const now = new Date();
@@ -4691,7 +4834,14 @@
         });
 
         window.addEventListener('keydown', onGlobalKeyDown);
-        window.addEventListener('focus', fetchTableSafely);
+        window.addEventListener('focus', () => fetchTableSafely(false));
+        window.addEventListener('pagehide', () => {
+            PollRegistry.pauseAll();
+        });
+        window.addEventListener('pageshow', (ev) => {
+            PollRegistry.resumeAll();
+            if (ev && ev.persisted) fetchTableSafely(false);
+        });
         window.addEventListener('resize', () => {
             closeContextMenu();
             closeCustomSelectMenu();
@@ -4723,7 +4873,7 @@
             if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.hubResize) {
                 document.documentElement.dataset.nativeApp = 'macos';
             }
-        } catch (e) {}
+        } catch (e) { console.debug('[bootstrap] nativeApp detect:', e); }
         initFromQueryAndStorage();
         initAllCustomSelects();
         applyTheme(state.theme);
@@ -4753,13 +4903,13 @@
                 setTimeout(() => { fetchUpdateStatus(); }, 3500);
             }
         }, 1200);
-        setInterval(() => { fetchUpdateStatus(); }, 1800000);
+        PollRegistry.start('updateStatusPeriodic', () => fetchUpdateStatus(), 1800000);
         try {
             const modalParam = (new URLSearchParams(window.location.search).get('modal') || '').toLowerCase();
             if (modalParam === 'settings') openSettingsModal();
             else if (modalParam === 'import') openImportModal();
             else if (modalParam === 'help') openHelpModal();
-        } catch (_) {}
+        } catch (err) { console.debug('[bootstrap] modal param:', err); }
     }
 
     let _latestUpdateInfo = null;
@@ -4846,7 +4996,7 @@
 
     async function fetchUpdateStatus() {
         try {
-            const resp = await fetch('/api/update/status', { cache: 'no-store' });
+            const resp = await apiRequest('/api/update/status', { cache: 'no-store' }, 15000);
             if (!resp.ok) return null;
             const info = await resp.json();
             renderUpdateUI(info);
@@ -4866,7 +5016,7 @@
         }
         if (checkBtn) checkBtn.disabled = true;
         try {
-            const resp = await fetch('/api/update/check', {
+            const resp = await apiRequest('/api/update/check', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ force: Boolean(force) })
@@ -4893,37 +5043,39 @@
     }
 
     function waitForHubRestartAndReload(targetVer) {
-        if (_restartWaitTimer) return;
+        if (PollRegistry.has('restartWait')) return;
         const startTs = Date.now();
-        _restartWaitTimer = setInterval(async () => {
+        PollRegistry.start('restartWait', async () => {
             if (Date.now() - startTs > 90000) {
-                clearInterval(_restartWaitTimer);
+                PollRegistry.stop('restartWait');
                 _restartWaitTimer = null;
                 return;
             }
             try {
-                const resp = await fetch('/api/health', { cache: 'no-store' });
+                const resp = await apiRequest('/api/health', { cache: 'no-store' }, 5000);
                 if (resp.ok) {
                     const data = await resp.json();
                     if (data && data.ok && (!targetVer || data.version === targetVer)) {
-                        clearInterval(_restartWaitTimer);
+                        PollRegistry.stop('restartWait');
                         _restartWaitTimer = null;
                         window.location.reload();
                     }
                 }
-            } catch (_) {}
+            } catch (err) {
+                console.debug('[restartWait]', err);
+            }
         }, 1200);
     }
 
     function pollUpdateProgress(targetVer) {
-        if (_updatePollTimer) clearInterval(_updatePollTimer);
+        PollRegistry.stop('updatePoll');
         _updatePollNullStreak = 0;
-        _updatePollTimer = setInterval(async () => {
+        PollRegistry.start('updatePoll', async () => {
             const info = await fetchUpdateStatus();
             if (!info) {
                 _updatePollNullStreak += 1;
                 if (_updatePollNullStreak >= 3) {
-                    clearInterval(_updatePollTimer);
+                    PollRegistry.stop('updatePoll');
                     _updatePollTimer = null;
                     _updatePollNullStreak = 0;
                     waitForHubRestartAndReload(targetVer);
@@ -4933,11 +5085,11 @@
             _updatePollNullStreak = 0;
             const st = (info.apply && info.apply.state) || 'idle';
             if (st === 'restarting') {
-                clearInterval(_updatePollTimer);
+                PollRegistry.stop('updatePoll');
                 _updatePollTimer = null;
                 waitForHubRestartAndReload(targetVer);
             } else if (st === 'error' || st === 'idle') {
-                clearInterval(_updatePollTimer);
+                PollRegistry.stop('updatePoll');
                 _updatePollTimer = null;
                 if (st === 'error' && info.apply && info.apply.error) {
                     showToast(info.apply.error, 'error', 5000);
@@ -4953,11 +5105,11 @@
             return;
         }
         try {
-            const resp = await fetch('/api/update/apply', {
+            const resp = await apiRequest('/api/update/apply', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({})
-            });
+            }, 60000);
             const data = await resp.json();
             if (!resp.ok || !data.ok) {
                 throw new Error((data && (data.error || data.message)) || ('HTTP ' + resp.status));
@@ -4976,12 +5128,14 @@
         const banner = document.getElementById('update-banner');
         if (banner) banner.hidden = true;
         try {
-            await fetch('/api/update/dismiss', {
+            await apiRequest('/api/update/dismiss', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ version: ver })
-            });
-        } catch (_) {}
+            }, 15000);
+        } catch (err) {
+            console.debug('[dismissUpdateBanner]', err);
+        }
     }
 
     if (document.readyState === 'loading') {
