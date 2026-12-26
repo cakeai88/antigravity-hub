@@ -25,6 +25,11 @@ import uuid
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Union
 
 from core.credential_contract import get_hub_base_dir
+from core.fs_atomic import (
+    ReentrantFileLock,
+    accounts_lock_path,
+    atomic_write_json as _fs_atomic_write_json,
+)
 
 logger = logging.getLogger("AntigravitySwitchHardening")
 
@@ -137,21 +142,151 @@ def get_state_vscdb_path() -> str:
 
 
 def _atomic_write_json(file_path: str, data: Any, indent: int = 2) -> bool:
-    """通过临时文件 + fsync + os.replace 原子写入 JSON"""
+    """通过 core.fs_atomic.atomic_write_json 实现临时文件 + fsync + os.replace 原子写入 JSON"""
     try:
         parent = os.path.dirname(os.path.abspath(file_path))
         if not os.path.isdir(parent):
             return False
-        tmp_path = f"{file_path}.tmp.{os.getpid()}.{time.time()}"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=indent, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, file_path)
+        _fs_atomic_write_json(
+            file_path,
+            data,
+            mode=0o600,
+            fsync=True,
+            indent=indent,
+            ensure_ascii=False,
+        )
         return True
     except Exception as exc:
         logger.warning(f"原子写入 {file_path} 失败: {exc}")
         return False
+
+
+def backup_sqlite_db(src_path: str, dst_path: str) -> bool:
+    """使用 sqlite3.backup() 对 SQLite 数据库（如 state.vscdb）执行在线一致性快照备份。"""
+    if not src_path or not os.path.isfile(src_path) or not dst_path:
+        return False
+    parent = os.path.dirname(os.path.abspath(dst_path))
+    if parent:
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+    tmp_dst = f"{dst_path}.tmp.{os.getpid()}.{time.time()}"
+    src_conn: Optional[sqlite3.Connection] = None
+    dst_conn: Optional[sqlite3.Connection] = None
+    try:
+        src_conn = sqlite3.connect(src_path, timeout=5.0)
+        dst_conn = sqlite3.connect(tmp_dst, timeout=5.0)
+        src_conn.backup(dst_conn)
+        dst_conn.close()
+        dst_conn = None
+        src_conn.close()
+        src_conn = None
+        try:
+            os.chmod(tmp_dst, 0o600)
+        except OSError:
+            pass
+        with open(tmp_dst, "rb") as f_sync:
+            os.fsync(f_sync.fileno())
+        os.replace(tmp_dst, dst_path)
+        return True
+    except Exception as exc:
+        logger.warning(f"sqlite3.backup 备份 {src_path} -> {dst_path} 失败: {exc}")
+        if os.path.exists(tmp_dst):
+            try:
+                os.remove(tmp_dst)
+            except OSError:
+                pass
+        return False
+    finally:
+        for conn in (dst_conn, src_conn):
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+
+def restore_sqlite_db_safe(
+    backup_path: str,
+    target_path: str,
+    is_ide_running: Optional[Callable[[], bool]] = None,
+) -> bool:
+    """
+    安全恢复 state.vscdb 备份：
+    1. 确认目标文件无存活 IDE 写入；
+    2. 清理同名 -wal / -shm 残留文件；
+    3. 优先通过 sqlite3.backup() 将备份原子恢复至目标库。
+    """
+    if not backup_path or not os.path.isfile(backup_path) or not target_path:
+        return False
+    try:
+        ide_active = bool(is_ide_running()) if is_ide_running is not None else bool(probe_language_server_pids())
+    except Exception:
+        ide_active = False
+    if ide_active:
+        logger.warning(f"⚠️ 检测到存活 IDE/language_server 正在运行，跳过回滚 {target_path} 以防损坏 SQLite")
+        return False
+
+    parent = os.path.dirname(os.path.abspath(target_path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+
+    for suffix in ("-wal", "-shm"):
+        wal_path = f"{target_path}{suffix}"
+        if os.path.exists(wal_path):
+            try:
+                os.remove(wal_path)
+            except OSError as exc:
+                logger.warning(f"清理 {wal_path} 失败: {exc}")
+
+    src_conn: Optional[sqlite3.Connection] = None
+    dst_conn: Optional[sqlite3.Connection] = None
+    try:
+        src_conn = sqlite3.connect(backup_path, timeout=5.0)
+        dst_conn = sqlite3.connect(target_path, timeout=5.0)
+        src_conn.backup(dst_conn)
+        dst_conn.close()
+        dst_conn = None
+        src_conn.close()
+        src_conn = None
+        for suffix in ("-wal", "-shm"):
+            wal_path = f"{target_path}{suffix}"
+            if os.path.exists(wal_path):
+                try:
+                    os.remove(wal_path)
+                except OSError:
+                    pass
+        return True
+    except Exception as exc:
+        logger.warning(f"sqlite3.backup 恢复 {target_path} 失败，尝试回退文件替换: {exc}")
+        for conn in (dst_conn, src_conn):
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        src_conn = None
+        dst_conn = None
+        tmp_restore = f"{target_path}.restore.{os.getpid()}.{time.time()}"
+        try:
+            shutil.copy2(backup_path, tmp_restore)
+            with open(tmp_restore, "rb") as f_sync:
+                os.fsync(f_sync.fileno())
+            os.replace(tmp_restore, target_path)
+            return True
+        except Exception as copy_exc:
+            logger.warning(f"回退文件恢复 {target_path} 失败: {copy_exc}")
+            if os.path.exists(tmp_restore):
+                try:
+                    os.remove(tmp_restore)
+                except OSError:
+                    pass
+            return False
+    finally:
+        for conn in (dst_conn, src_conn):
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
 
 def _upsert_vscdb_items(vscdb_path: str, items: Dict[str, str], delete_keys: Optional[List[str]] = None) -> bool:
@@ -373,10 +508,11 @@ def _probe_language_server_pids_procfs() -> Set[str]:
 
 
 def probe_language_server_pids() -> Set[str]:
-    """探测当前运行中的 language_server antigravity 进程 PID 集合 (排除 Remote-SSH 孤儿进程)"""
+    """探测当前运行中的 language_server antigravity 进程 PID 集合 (排除自身 PID 与 Remote-SSH 孤儿进程)"""
     from core.ls_discovery import is_ssh_orphan_ls_pid
     if sys.platform.startswith("linux") and getattr(subprocess.run, "__module__", "") == "subprocess" and os.path.isdir("/proc"):
         return _probe_language_server_pids_procfs()
+    my_pid = str(os.getpid())
     try:
         res = subprocess.run(
             ["pgrep", "-f", "language_server.*antigravity"],
@@ -387,7 +523,9 @@ def probe_language_server_pids() -> Set[str]:
         return {
             tok.strip()
             for tok in (res.stdout or "").split()
-            if tok.strip().isdigit() and not is_ssh_orphan_ls_pid(int(tok.strip()))
+            if tok.strip().isdigit()
+            and tok.strip() != my_pid
+            and not is_ssh_orphan_ls_pid(int(tok.strip()))
         }
     except Exception:
         return set()
@@ -573,11 +711,33 @@ class KeychainFileLock(_BaseProcessFileLock):
     DEFAULT_LOCK_FILENAME: str = "keychain.lock"
 
 
-class HubAccountsFileLock(_BaseProcessFileLock):
-    """跨进程 accounts_hub.json 账本互斥锁，供 switcher 与 importer 共同复用。"""
+class HubAccountsFileLock(ReentrantFileLock):
+    """跨进程可重入 accounts_hub.json 账本互斥锁，复用 core.fs_atomic.ReentrantFileLock 单一锁源。"""
 
     LOCK_PATH: Optional[str] = None
     DEFAULT_LOCK_FILENAME: str = "hub_accounts.lock"
+
+    def __init__(
+        self,
+        lock_file: Optional[Union[str, float, int]] = None,
+        timeout: float = 15.0,
+        *,
+        base_dir: Optional[str] = None,
+        timeout_sec: Optional[float] = None,
+    ) -> None:
+        if isinstance(lock_file, (int, float)):
+            timeout = float(lock_file)
+            lock_file = None
+        eff_timeout = float(timeout_sec) if timeout_sec is not None else float(timeout)
+        if lock_file:
+            resolved = os.path.expanduser(str(lock_file))
+        elif self.LOCK_PATH:
+            resolved = os.path.expanduser(self.LOCK_PATH)
+        else:
+            resolved = accounts_lock_path(get_hub_base_dir(base_dir))
+        super().__init__(resolved, timeout_sec=eff_timeout)
+        self.lock_file: str = self.lock_path
+        self.timeout: float = self.timeout_sec
 
 
 class SwitchStateStore:
@@ -682,25 +842,7 @@ class SwitchStateStore:
         path = self.state_file
         parent_dir = os.path.dirname(os.path.abspath(path))
         os.makedirs(parent_dir, mode=0o700, exist_ok=True)
-        tmp_path = f"{path}.tmp.{os.getpid()}.{time.time()}"
-        try:
-            with open(tmp_path, "w", encoding="utf-8") as wf:
-                json.dump(clean, wf, indent=2, ensure_ascii=False)
-                wf.flush()
-                os.fsync(wf.fileno())
-            os.chmod(tmp_path, 0o600)
-            os.replace(tmp_path, path)
-            try:
-                os.chmod(path, 0o600)
-            except OSError:
-                pass
-        except Exception:
-            if os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except OSError:
-                    pass
-            raise
+        _fs_atomic_write_json(path, clean, mode=0o600, fsync=True, indent=2, ensure_ascii=False)
 
     def _lock(self) -> _BaseProcessFileLock:
         return _BaseProcessFileLock(lock_file=self.lock_file, timeout=self.lock_timeout)
@@ -710,17 +852,34 @@ class SwitchStateStore:
         with self._lock():
             return self._read_unlocked()
 
+    def _is_switching_unlocked(self, state: Dict[str, Any], now_ts: Optional[float] = None) -> bool:
+        if state.get("state") != self.STATE_SWITCHING:
+            return False
+        now = time.time() if now_ts is None else float(now_ts)
+        deadline = float(state.get("deadline_ts") or 0.0)
+        if now > deadline:
+            return False
+        owner_pid = int(state.get("pid") or 0)
+        return owner_pid > 0 and _pid_is_alive(str(owner_pid))
+
     def begin_switch(
         self,
         prev_email: str,
         target_email: str,
         old_ls_pids: Iterable[Any] = (),
         ttl_sec: float = 30.0,
+        allow_override: bool = True,
     ) -> Dict[str, Any]:
-        """开启新一轮切号事务，单调递增 switch_epoch 并记录当前 PID 与截止时间。"""
+        """开启新一轮切号事务，检查活跃切换防并发重入，单调递增 switch_epoch 并记录当前 PID 与截止时间。"""
         with self._lock():
             cur = self._read_unlocked()
             now = time.time()
+            if self._is_switching_unlocked(cur, now_ts=now):
+                cur_pid = int(cur.get("pid") or 0)
+                if cur_pid != os.getpid() or not allow_override:
+                    raise RuntimeError(
+                        f"Switch already in progress (epoch={cur.get('switch_epoch')}, pid={cur_pid})"
+                    )
             next_epoch = int(cur.get("switch_epoch") or 0) + 1
             record = self._sanitize(
                 {

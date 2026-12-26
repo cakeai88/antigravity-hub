@@ -268,9 +268,17 @@ def build_unified_keyring_payload(
 
 
 def _is_macos_keychain_locked(returncode: int, stderr: str) -> bool:
-    """判断 macOS security 命令返回是否表示 Keychain 已锁定或禁止交互。"""
+    """判断 macOS security 命令返回是否表示 Keychain 已锁定、禁止交互或用户取消。"""
     err = stderr or ""
-    return returncode == 36 or "-25308" in err or "User interaction is not allowed" in err
+    err_low = err.lower()
+    return (
+        returncode in (36, 128)
+        or "-25308" in err
+        or "-128" in err
+        or "user interaction is not allowed" in err_low
+        or "user canceled" in err_low
+        or "user cancelled" in err_low
+    )
 
 
 def read_keychain_slot_raw(
