@@ -8,6 +8,7 @@ Pure functions/classes with parameter injection and zero reverse imports from hu
 from __future__ import annotations
 
 import collections.abc
+import copy
 import html as _html
 import threading
 import time
@@ -17,6 +18,7 @@ from typing import Any, Dict, Iterable, Iterator, Mapping, Optional, Tuple
 
 DEFAULT_ALLOWED_LOCAL_HOSTS: Tuple[str, ...] = ("127.0.0.1", "localhost", "::1")
 _LOOPBACK_CLIENT_IPS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"})
+_UNSAFE_URL_CHARS = frozenset({"'", '"', "<", ">", "`"})
 
 
 def escape_html(val: Any) -> str:
@@ -36,12 +38,16 @@ def escape_attr(val: Any) -> str:
 def sanitize_https_url(url: Any) -> str:
     """
     Allow only https:// URLs (and loopback http://127.0.0.1 / localhost / [::1]).
-    Rejects javascript:, data:, vbscript:, control characters, and malformed URLs.
+    Rejects javascript:, data:, vbscript:, control characters, whitespace, quotes,
+    angle brackets, backticks, and malformed URLs.
     """
     raw = str(url or "").strip()
     if not raw:
         return ""
-    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+    if any(
+        ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() or ch in _UNSAFE_URL_CHARS
+        for ch in raw
+    ):
         return ""
     try:
         parsed = urllib.parse.urlsplit(raw)
@@ -120,11 +126,41 @@ class OAuthStateStore(collections.abc.MutableMapping):
                 self._data.pop(state_key, None)
                 return None
             entry["status"] = "processing"
-            return dict(entry)
+            return copy.deepcopy(entry)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        with self._lock:
+            self._prune_unlocked()
+            if key not in self._data:
+                return default
+            return copy.deepcopy(self._data[key])
+
+    def pop(self, key: str, *args: Any) -> Any:
+        if len(args) > 1:
+            raise TypeError(f"pop expected at most 2 arguments, got {1 + len(args)}")
+        with self._lock:
+            self._prune_unlocked()
+            if key in self._data:
+                return copy.deepcopy(self._data.pop(key))
+            if args:
+                return args[0]
+            raise KeyError(key)
+
+    def setdefault(self, key: str, default: Any = None) -> Any:
+        with self._lock:
+            self._prune_unlocked()
+            if key not in self._data:
+                self._data[key] = default
+                if len(self._data) > self.max_entries:
+                    self._prune_unlocked()
+            if key not in self._data:
+                return copy.deepcopy(default)
+            return copy.deepcopy(self._data[key])
 
     def __getitem__(self, key: str) -> Dict[str, Any]:
         with self._lock:
-            return self._data[key]
+            self._prune_unlocked()
+            return copy.deepcopy(self._data[key])
 
     def __setitem__(self, key: str, value: Dict[str, Any]) -> None:
         with self._lock:
@@ -139,14 +175,17 @@ class OAuthStateStore(collections.abc.MutableMapping):
 
     def __iter__(self) -> Iterator[str]:
         with self._lock:
+            self._prune_unlocked()
             return iter(list(self._data.keys()))
 
     def __len__(self) -> int:
         with self._lock:
+            self._prune_unlocked()
             return len(self._data)
 
     def __contains__(self, key: object) -> bool:
         with self._lock:
+            self._prune_unlocked()
             return key in self._data
 
     def clear(self) -> None:
@@ -181,6 +220,26 @@ def _header_get(headers: Any, name: str) -> str:
     return ""
 
 
+def _parse_origin_like(raw_url: str, *, allow_path: bool) -> Optional[Tuple[str, str, int]]:
+    if not raw_url or raw_url.lower() == "null":
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(raw_url)
+        scheme = (parsed.scheme or "").lower()
+        host = (parsed.hostname or "").lower()
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    if not allow_path and (parsed.path not in ("", "/") or parsed.query or parsed.fragment):
+        return None
+    if not scheme or not host:
+        return None
+    effective_port = port if port is not None else (443 if scheme == "https" else 80)
+    return scheme, host, effective_port
+
+
 def is_safe_local_request(
     headers: Any,
     client_ip: str = "",
@@ -190,8 +249,8 @@ def is_safe_local_request(
     allowed_hosts: Iterable[str] = DEFAULT_ALLOWED_LOCAL_HOSTS,
 ) -> bool:
     """
-    Validate Host / Origin / Sec-Fetch-Site against DNS rebinding and cross-site CSRF,
-    while allowing local 127.0.0.1 / ::1 CLI, Qt6, Swift, and test requests without Origin.
+    Validate Host / Origin / Sec-Fetch-Site / Referer against DNS rebinding and cross-site CSRF,
+    while allowing local 127.0.0.1 / ::1 CLI, Qt6, Swift, and test requests without Origin/Referer.
     """
     if client_ip:
         ip_norm = str(client_ip).strip().lower()
@@ -218,10 +277,9 @@ def is_safe_local_request(
         return False
     if host_name not in allowed:
         return False
-    if expected_port is not None:
-        effective_host_port = host_port if host_port is not None else 80
-        if effective_host_port != int(expected_port):
-            return False
+    effective_host_port = host_port if host_port is not None else 80
+    if expected_port is not None and effective_host_port != int(expected_port):
+        return False
 
     if require_same_origin:
         sec_fetch_site = _header_get(headers, "Sec-Fetch-Site").lower()
@@ -230,28 +288,24 @@ def is_safe_local_request(
 
         origin_header = _header_get(headers, "Origin")
         if origin_header:
-            if origin_header.lower() == "null":
+            origin_parts = _parse_origin_like(origin_header, allow_path=False)
+            if origin_parts is None:
                 return False
-            try:
-                parsed_origin = urllib.parse.urlsplit(origin_header)
-                origin_scheme = (parsed_origin.scheme or "").lower()
-                origin_host = (parsed_origin.hostname or "").lower()
-                origin_port = parsed_origin.port
-            except ValueError:
-                return False
-            if (
-                parsed_origin.username is not None
-                or parsed_origin.password is not None
-                or parsed_origin.path not in ("", "/")
-                or parsed_origin.query
-                or parsed_origin.fragment
-            ):
-                return False
+            origin_scheme, origin_host, effective_origin_port = origin_parts
             if origin_scheme != "http" or origin_host not in allowed:
                 return False
-            if expected_port is not None:
-                effective_origin_port = origin_port if origin_port is not None else 80
-                if effective_origin_port != int(expected_port):
+            if (origin_host, effective_origin_port) != (host_name, effective_host_port):
+                return False
+        elif not sec_fetch_site:
+            referer_header = _header_get(headers, "Referer")
+            if referer_header:
+                ref_parts = _parse_origin_like(referer_header, allow_path=True)
+                if ref_parts is None:
+                    return False
+                ref_scheme, ref_host, effective_ref_port = ref_parts
+                if ref_scheme != "http" or ref_host not in allowed:
+                    return False
+                if (ref_host, effective_ref_port) != (host_name, effective_host_port):
                     return False
 
     return True

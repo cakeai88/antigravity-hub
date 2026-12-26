@@ -1097,6 +1097,7 @@ class HubEngine:
         self._last_ls_save_ts: float = 0.0
         self._last_global_reconcile_ts: float = 0.0
         self._expired_probe_backoff: Dict[str, float] = {}
+        self._scope_missing_lock = threading.Lock()
         self._last_aicode_scope_missing: Dict[str, bool] = {}
         self._cached_accounts_data: Dict[str, Any] = {}
         self._deleted_tombstones: set = set()
@@ -1511,15 +1512,17 @@ class HubEngine:
 
     def _set_aicode_scope_missing(self, token: str, missing: bool) -> None:
         key = self._token_scope_key(token)
-        if len(self._last_aicode_scope_missing) >= 256 and key not in self._last_aicode_scope_missing:
-            oldest_key = next(iter(self._last_aicode_scope_missing), None)
-            if oldest_key is not None:
-                self._last_aicode_scope_missing.pop(oldest_key, None)
-        self._last_aicode_scope_missing[key] = bool(missing)
+        with self._scope_missing_lock:
+            if len(self._last_aicode_scope_missing) >= 256 and key not in self._last_aicode_scope_missing:
+                oldest_key = next(iter(self._last_aicode_scope_missing), None)
+                if oldest_key is not None:
+                    self._last_aicode_scope_missing.pop(oldest_key, None)
+            self._last_aicode_scope_missing[key] = bool(missing)
 
     def _pop_aicode_scope_missing(self, token: str) -> Optional[bool]:
         key = self._token_scope_key(token)
-        return self._last_aicode_scope_missing.pop(key, None)
+        with self._scope_missing_lock:
+            return self._last_aicode_scope_missing.pop(key, None)
 
     def mark_accounts_deleted(self, emails: List[str]) -> None:
         with self.lock:
@@ -3303,14 +3306,14 @@ class HubEngine:
                     try:
                         email = d.get("email")
                         if email:
-                            with self.lock, HubAccountsFileLock(BASE_DATA_DIR):
+                            with self.lock, _HUB_WRITE_LOCK, HubAccountsFileLock(BASE_DATA_DIR):
                                 with open(ACCOUNTS_HUB_FILE, "r", encoding="utf-8") as hf:
                                     hd = json.load(hf)
                                 if email in hd.get("accounts", {}):
                                     hd["accounts"][email]["validation_blocked"] = validation_blocked
                                     hd["accounts"][email]["validation_url"] = val_url if validation_blocked else None
                                     hd["accounts"][email]["validation_blocked_reason"] = "VALIDATION_REQUIRED" if validation_blocked else None
-                                    atomic_write_json(ACCOUNTS_HUB_FILE, hd)
+                                    _fs_atomic_write_json(ACCOUNTS_HUB_FILE, hd, indent=2, fsync=True)
                     except Exception as he:
                         logger.warning(f"同步 accounts_hub.json 状态异常: {he}")
         except Exception as e:
