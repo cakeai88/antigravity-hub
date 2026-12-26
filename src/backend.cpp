@@ -17,6 +17,7 @@
 static constexpr const char *kRefreshPollInFlightProp = "_ag_refresh_poll_in_flight";
 static constexpr const char *kUpdatePollInFlightProp = "_ag_update_poll_in_flight";
 static constexpr const char *kRestartPollInFlightProp = "_ag_restart_poll_in_flight";
+static constexpr const char *kReorderSeqProp = "_ag_reorder_seq";
 
 static QString normalizeRotationMode(const QString &raw)
 {
@@ -1313,10 +1314,10 @@ void BackendController::restartDaemon()
         proc->deleteLater();
     });
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this, [self, proc](int exitCode, QProcess::ExitStatus) {
+            this, [self, proc](int exitCode, QProcess::ExitStatus exitStatus) {
         if (self) {
             self->setBusy(false);
-            if (exitCode == 0) {
+            if (exitStatus == QProcess::NormalExit && exitCode == 0) {
                 self->m_isDaemonActive = true;
                 emit self->daemonActiveChanged();
                 emit self->notificationRequested(self->tr("Daemon Revived"),
@@ -1563,13 +1564,7 @@ void BackendController::reorderAccounts(const QStringList &orderedEmails)
 {
     if (orderedEmails.isEmpty()) return;
 
-    // 步骤 1: 立即更新内存模型 (乐观响应，服务端失败时回滚)
-    if (m_accountModel) {
-        m_accountModel->reorderAccounts(orderedEmails);
-    }
-    emit accountsReordered(orderedEmails);
-
-    // 步骤 2: 仅通过 POST /api/reorder 交由 Python 守护进程原子落盘 (单写者 SSOT)
+    // 步骤 1: 先构建表单载荷；若清洗后为空则直接返回，不发空 POST
     // 格式契约: order[]=<url_encoded_email_1>&order[]=<url_encoded_email_2>...
     QByteArray postData;
     for (int i = 0; i < orderedEmails.size(); ++i) {
@@ -1581,17 +1576,28 @@ void BackendController::reorderAccounts(const QStringList &orderedEmails)
         postData.append("order[]=");
         postData.append(QUrl::toPercentEncoding(em));
     }
+    if (postData.isEmpty()) return;
 
+    const quint64 seq = property(kReorderSeqProp).toULongLong() + 1;
+    setProperty(kReorderSeqProp, static_cast<qulonglong>(seq));
+
+    // 步骤 2: 立即更新内存模型 (乐观响应，仅当最新请求失败时回滚)
+    if (m_accountModel) {
+        m_accountModel->reorderAccounts(orderedEmails);
+    }
+    emit accountsReordered(orderedEmails);
+
+    // 步骤 3: 仅通过 POST /api/reorder 交由 Python 守护进程原子落盘 (单写者 SSOT)
     QPointer<BackendController> self(this);
     executePost(QStringLiteral("/api/reorder"), postData,
                 QStringLiteral("application/x-www-form-urlencoded"),
                 tr("Reorder Accounts"),
-                [self](const QByteArray &, int) {
-        if (!self) return;
+                [self, seq](const QByteArray &, int) {
+        if (!self || seq != self->property(kReorderSeqProp).toULongLong()) return;
         emit self->notificationRequested(self->tr("Reorder Accounts"),
                                          self->tr("Account order persisted successfully"), false);
-    }, [self](const QString &, int) {
-        if (!self) return;
+    }, [self, seq](const QString &, int) {
+        if (!self || seq != self->property(kReorderSeqProp).toULongLong()) return;
         if (self->m_accountModel) {
             self->m_accountModel->reload();
         }

@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     private var window: NSWindow!
     private var webView: WKWebView!
     private let lifecycleQueue = DispatchQueue(label: "com.antigravity-hub.lifecycle")
+    private let backendProcessLock = NSLock()
     private var backendProcess: Process?
     private var keepDaemonMenuItem: NSMenuItem?
     private let hubURL = URL(string: "http://127.0.0.1:18088")!
@@ -111,9 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
             ucc.removeScriptMessageHandler(forName: "hubResize")
             ucc.removeScriptMessageHandler(forName: "hubDiagAction")
         }
-        lifecycleQueue.sync {
-            self.teardownOwnedBackendProcess()
-        }
+        teardownOwnedBackendProcess()
     }
 
     private func launchAgentPlistPath(home: String = NSHomeDirectory()) -> String {
@@ -575,6 +574,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         return !isPortListening()
     }
 
+    @discardableResult
+    private func waitForLaunchAgentUnload(target: String, timeout: TimeInterval = 5.0) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if !isPortListening() && runLaunchctl(["print", target]) != 0 {
+                return true
+            }
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+        return !isPortListening() && runLaunchctl(["print", target]) != 0
+    }
+
     private func installAndStartLaunchAgent(home: String, pythonBin: String, backendDir: String) -> Bool {
         let uid = getuid()
         let domain = "gui/\(uid)"
@@ -585,10 +596,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         do {
             let plistPath = try writeLaunchAgentPlist(home: home, pythonBin: pythonBin, backendDir: backendDir)
             _ = runLaunchctl(["bootout", target])
-            _ = waitForPortRelease(timeout: 5.0)
-            let bootStatus = runLaunchctl(["bootstrap", domain, plistPath])
+            _ = waitForLaunchAgentUnload(target: target, timeout: 5.0)
+            var bootStatus = runLaunchctl(["bootstrap", domain, plistPath])
+            if bootStatus != 0 && runLaunchctl(["print", target]) != 0 {
+                Thread.sleep(forTimeInterval: 0.35)
+                bootStatus = runLaunchctl(["bootstrap", domain, plistPath])
+            }
+            guard bootStatus == 0 || runLaunchctl(["print", target]) == 0 else {
+                return false
+            }
             let kickStatus = runLaunchctl(["kickstart", "-k", target])
-            return bootStatus == 0 || kickStatus == 0
+            return bootStatus == 0 || kickStatus == 0 || runLaunchctl(["print", target]) == 0
         } catch {
             NSLog("Failed to write LaunchAgent plist: \(error)")
             return false
@@ -799,6 +817,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 if action == "openLogs" {
                     self.openDaemonLogs()
                 } else if action == "restartHub" {
+                    self.webRecoveryWorkItem?.cancel()
+                    self.webRecoveryWorkItem = nil
                     self.webRecoveryTimestamps.removeAll()
                     self.lifecycleQueue.async {
                         if let pid = self.detectPort18088HubPid() {
@@ -808,6 +828,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                         self.startBackendAndLoadOnLifecycleQueue()
                     }
                 } else if action == "retry" {
+                    self.webRecoveryWorkItem?.cancel()
+                    self.webRecoveryWorkItem = nil
                     self.webRecoveryTimestamps.removeAll()
                     self.startBackendAndLoad()
                 }
@@ -1168,14 +1190,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         proc.standardError = FileHandle.nullDevice
         do {
             try proc.run()
-            outPipe.fileHandleForWriting.closeFile()
-            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-            outPipe.fileHandleForReading.closeFile()
+            try? outPipe.fileHandleForWriting.close()
+            let data = (try? outPipe.fileHandleForReading.readToEnd()) ?? Data()
+            try? outPipe.fileHandleForReading.close()
             proc.waitUntilExit()
             return String(data: data, encoding: .utf8) ?? ""
         } catch {
-            outPipe.fileHandleForWriting.closeFile()
-            outPipe.fileHandleForReading.closeFile()
+            try? outPipe.fileHandleForWriting.close()
+            try? outPipe.fileHandleForReading.close()
             return ""
         }
     }
@@ -1397,17 +1419,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
         let logHandle = FileHandle(forWritingAtPath: logPath)
         if let handle = logHandle {
-            handle.seekToEndOfFile()
+            _ = try? handle.seekToEnd()
             proc.standardOutput = handle
             proc.standardError = handle
         }
         do {
             try proc.run()
-            logHandle?.closeFile()
+            try? logHandle?.close()
+            backendProcessLock.lock()
             self.backendProcess = proc
+            backendProcessLock.unlock()
             return true
         } catch {
-            logHandle?.closeFile()
+            try? logHandle?.close()
             NSLog("Failed to spawn Antigravity Hub backend: \(error)")
             return false
         }
@@ -1572,7 +1596,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     // Only terminate the backend process spawned by this app instance.
     // Never pkill external headless start_hub.py daemons.
     private func teardownOwnedBackendProcess() {
-        guard let proc = backendProcess else { return }
+        backendProcessLock.lock()
+        let proc = backendProcess
+        backendProcess = nil
+        backendProcessLock.unlock()
+        guard let proc = proc else { return }
         if proc.isRunning {
             let pid = proc.processIdentifier
             proc.terminate()
@@ -1584,7 +1612,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 kill(pid, SIGKILL)
             }
         }
-        backendProcess = nil
     }
 }
 

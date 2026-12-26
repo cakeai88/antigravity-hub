@@ -93,7 +93,9 @@ def _resolve_lock_base_dir(accounts_file: str) -> str:
         abs_path = os.path.abspath(os.path.expanduser(accounts_file))
         parent = os.path.dirname(abs_path)
         if os.path.basename(parent) == "data":
-            return os.path.dirname(parent)
+            up = os.path.dirname(parent)
+            if up and up not in (parent, os.path.sep):
+                return up
         return parent
     return os.environ.get("ANTIGRAVITY_HUB_DIR") or BASE_DATA_DIR
 
@@ -990,7 +992,20 @@ def import_accounts_payload_detailed(
 
         existing_accounts = hub_data.get("accounts")
         if not isinstance(existing_accounts, dict):
-            existing_accounts = {}
+            logger.error(
+                f"拒绝覆盖结构异常的账本 {accounts_file}: accounts 字段类型为 {type(existing_accounts).__name__}"
+            )
+            return {
+                "ok": False,
+                "added": 0,
+                "updated": 0,
+                "skipped": res["skipped_count"],
+                "duplicate": res["duplicate_count"],
+                "detected_format": res["detected_format"],
+                "emails": [],
+                "warnings": res["warnings"],
+                "message": f"账号底表损坏或不可读，已中止导入以防止数据覆盖: accounts 字段非字典 ({type(existing_accounts).__name__})",
+            }
 
         for email, new_rec in parsed.items():
             if email in existing_accounts:
@@ -1424,7 +1439,8 @@ def legacy_import_antigravity_tools(accounts_file: str = HUB_ACCOUNTS_FILE) -> b
             try:
                 with HubAccountsFileLock(base_dir=_resolve_lock_base_dir(accounts_file), timeout_sec=15.0):
                     cur = read_json_strict(accounts_file, missing_ok=False, expect_type=dict)
-                    if ext_idx["active_email"] in cur.get("accounts", {}):
+                    accounts = cur.get("accounts")
+                    if isinstance(accounts, dict) and ext_idx["active_email"] in accounts:
                         cur["active_email"] = ext_idx["active_email"]
                         _atomic_write_json(accounts_file, cur)
             except Exception:
