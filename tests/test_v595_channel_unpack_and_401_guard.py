@@ -23,6 +23,7 @@ from core.credential_contract import (
     normalize_oauth_channel,
 )
 from core.switcher import AntigravityPhysicalManager
+from hub import importer as hub_importer
 from hub import server as hub_server
 
 
@@ -72,7 +73,7 @@ def test_active_system_credential_field_order_and_unpack():
     assert unpacked_status == "OK"
 
 
-def test_valid_oauth_channels_normalize_and_detect_274b_token():
+def test_valid_oauth_channels_normalize_and_reject_length_heuristic():
     assert VALID_OAUTH_CHANNELS == frozenset({OAUTH_CHANNEL_LEGACY_10710, OAUTH_CHANNEL_UNIFIED_884})
     assert normalize_oauth_channel("OK") == OAUTH_CHANNEL_UNKNOWN
     assert normalize_oauth_channel("ERROR") == OAUTH_CHANNEL_UNKNOWN
@@ -80,9 +81,28 @@ def test_valid_oauth_channels_normalize_and_detect_274b_token():
     assert normalize_oauth_channel("unified_884") == OAUTH_CHANNEL_UNIFIED_884
 
     token_274 = "ya29." + ("a" * 269)
+    token_291 = "ya29." + ("b" * 286)
     assert len(token_274) == 274
-    detected = detect_oauth_channel({"access_token": token_274, "refresh_token": "1//rt_884"})
-    assert detected == OAUTH_CHANNEL_UNIFIED_884
+    assert len(token_291) == 291
+    assert detect_oauth_channel({"access_token": token_274, "refresh_token": "1//rt_legacy_274"}) == OAUTH_CHANNEL_LEGACY_10710
+    assert detect_oauth_channel({"access_token": token_291, "refresh_token": "1//rt_legacy_291"}) == OAUTH_CHANNEL_LEGACY_10710
+
+    assert (
+        detect_oauth_channel({"access_token": "ya29.short", "refresh_token": "1//rt_u1"}, from_unified_slot=True)
+        == OAUTH_CHANNEL_UNIFIED_884
+    )
+    assert (
+        detect_oauth_channel({"access_token": "ya29.short", "refresh_token": "1//rt_u2", "unified": True})
+        == OAUTH_CHANNEL_UNIFIED_884
+    )
+    assert (
+        detect_oauth_channel({"access_token": "ya29.short", "refresh_token": "1//rt_u3", "oauth_channel": "unified_884"})
+        == OAUTH_CHANNEL_UNIFIED_884
+    )
+    assert (
+        detect_oauth_channel({"access_token": "ya29.short", "refresh_token": "1//rt_u4", "writer_id": "w" * 43})
+        == OAUTH_CHANNEL_UNIFIED_884
+    )
 
 
 def test_auto_ingest_protects_legacy_and_rejects_new_unified_without_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -267,3 +287,117 @@ def test_switcher_refresh_google_token_401_unauthorized_client_stops_immediately
     res = mgr.refresh_google_token("1//rt_switcher_401")
     assert res is None
     assert call_count["n"] == 1
+
+
+def test_ensure_fresh_token_refreshes_291b_legacy_and_stamps_channel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    token_291 = "ya29." + ("c" * 286)
+    assert len(token_291) == 291
+    acc = {
+        "email": "legacy291@example.com",
+        "refresh_token": "1//rt_legacy_291_ok",
+        "access_token": token_291,
+        "expires_at": int(time.time()) - 120,
+    }
+    engine, _ = _make_isolated_engine(
+        tmp_path,
+        monkeypatch,
+        accounts_map={"legacy291@example.com": dict(acc)},
+        active_email="",
+    )
+    monkeypatch.setattr(credential_contract, "get_unified_oauth_client_config", lambda: None)
+
+    class _FakeResp:
+        def __init__(self, payload_bytes: bytes):
+            self._payload = payload_bytes
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    def _fake_urlopen(req, timeout=10, context=None):
+        return _FakeResp(json.dumps({"access_token": "ya29.new", "expires_in": 3600}).encode("utf-8"))
+
+    monkeypatch.setattr(hub_server.urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setattr(credential_contract, "direct_urlopen", _fake_urlopen)
+
+    cached_acc = engine._cached_accounts_data["accounts"]["legacy291@example.com"]
+    at, refreshed = engine.ensure_fresh_token(acc, force=True)
+    assert at == "ya29.new"
+    assert refreshed is True
+    assert getattr(hub_server._LAST_TOKEN_REFRESH_ERROR, "error", "") != "CHANNEL_CLIENT_UNAVAILABLE"
+    assert acc.get("oauth_channel") == OAUTH_CHANNEL_LEGACY_10710
+    assert cached_acc.get("oauth_channel") == OAUTH_CHANNEL_LEGACY_10710
+
+
+def test_importer_does_not_block_291b_legacy_update_but_blocks_unified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    accounts_file = tmp_path / "accounts_hub.json"
+    initial_data = {
+        "active_email": "imp_test@example.com",
+        "accounts": {
+            "imp_test@example.com": {
+                "email": "imp_test@example.com",
+                "refresh_token": "1//rt_legacy_orig",
+                "access_token": "ya29.legacy_orig",
+                "oauth_channel": OAUTH_CHANNEL_LEGACY_10710,
+                "expires_at": int(time.time()) + 1800,
+            }
+        },
+        "last_updated": int(time.time()),
+    }
+    accounts_file.write_text(json.dumps(initial_data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    class _NoOpLock:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    monkeypatch.setattr(hub_importer, "HubAccountsFileLock", _NoOpLock)
+    monkeypatch.setattr(hub_importer, "get_unified_oauth_client_config", lambda: None)
+    monkeypatch.setattr(credential_contract, "get_unified_oauth_client_config", lambda: None)
+
+    token_291 = "ya29." + ("d" * 286)
+    assert len(token_291) == 291
+    res_legacy = hub_importer.import_accounts_payload_detailed(
+        payload=[
+            {
+                "email": "imp_test@example.com",
+                "refresh_token": "1//rt_legacy_updated_291",
+                "access_token": token_291,
+            }
+        ],
+        accounts_file=str(accounts_file),
+    )
+    assert res_legacy["ok"] is True
+    after_legacy = json.loads(accounts_file.read_text(encoding="utf-8"))["accounts"]["imp_test@example.com"]
+    assert after_legacy["access_token"] == token_291
+    assert after_legacy["refresh_token"] == "1//rt_legacy_updated_291"
+
+    res_unified = hub_importer.import_accounts_payload_detailed(
+        payload=[
+            {
+                "email": "imp_test@example.com",
+                "refresh_token": "1//rt_unified_blocked",
+                "access_token": "ya29.unified_blocked",
+                "unified": True,
+            }
+        ],
+        accounts_file=str(accounts_file),
+    )
+    assert res_unified["ok"] is True
+    after_unified = json.loads(accounts_file.read_text(encoding="utf-8"))["accounts"]["imp_test@example.com"]
+    assert after_unified["access_token"] == token_291
+    assert after_unified["refresh_token"] == "1//rt_legacy_updated_291"

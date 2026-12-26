@@ -80,7 +80,7 @@ def get_shared_rotator() -> Any:
         return _SHARED_ROTATOR
 
 
-def _load_repo_version(default: str = "5.9.5") -> str:
+def _load_repo_version(default: str = "5.9.6") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -92,7 +92,7 @@ def _load_repo_version(default: str = "5.9.5") -> str:
     return default
 
 
-__version__ = "5.9.5"
+__version__ = "5.9.6"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -3956,11 +3956,13 @@ class HubEngine:
 
             use_native_refresh = getattr(self.refresh_google_token, "__func__", None) is HubEngine.refresh_google_token
             acc_proxy = str(acc.get("proxy_url") or "").strip()
+            resolved_ch = OAUTH_CHANNEL_LEGACY_10710
             if use_native_refresh:
                 acc_ch = _normalize_oauth_channel_safe(acc.get("oauth_channel"))
                 if acc_ch == OAUTH_CHANNEL_UNKNOWN:
                     acc_ch = _normalize_oauth_channel_safe(credential_contract.detect_oauth_channel(acc))
-                refreshed = self.refresh_google_token(rt, oauth_channel=acc_ch, proxy_url=acc_proxy)
+                resolved_ch = acc_ch if acc_ch in _get_valid_oauth_channels() else OAUTH_CHANNEL_LEGACY_10710
+                refreshed = self.refresh_google_token(rt, oauth_channel=resolved_ch, proxy_url=acc_proxy)
             else:
                 refreshed = self.refresh_google_token(rt)
             if (not refreshed or "access_token" not in refreshed) and getattr(_LAST_TOKEN_REFRESH_ERROR, "error", "") == "unauthorized_client":
@@ -3978,6 +3980,7 @@ class HubEngine:
                     if backup_refreshed and "access_token" in backup_refreshed:
                         rt = backup_rt
                         refreshed = backup_refreshed
+                        resolved_ch = OAUTH_CHANNEL_LEGACY_10710
                         acc["refresh_token"] = backup_rt
                         acc["oauth_channel"] = OAUTH_CHANNEL_LEGACY_10710
                         if isinstance(acc.get("token"), dict):
@@ -4010,6 +4013,7 @@ class HubEngine:
             acc["access_token"] = at
             acc["expires_at"] = exp
             acc["expiry_timestamp"] = exp
+            acc["oauth_channel"] = resolved_ch
             if isinstance(acc.get("token"), dict):
                 acc["token"]["access_token"] = at
                 acc["token"]["expiry_timestamp"] = exp
@@ -4020,6 +4024,7 @@ class HubEngine:
                 ca["access_token"] = at
                 ca["expires_at"] = exp
                 ca["expiry_timestamp"] = exp
+                ca["oauth_channel"] = resolved_ch
                 if isinstance(ca.get("token"), dict):
                     ca["token"]["access_token"] = at
                     ca["token"]["expiry_timestamp"] = exp

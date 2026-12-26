@@ -122,13 +122,17 @@ def detect_oauth_channel(
     *,
     from_unified_slot: bool = False,
 ) -> str:
-    """根据槽位来源与凭据结构判定 OAuth 通道类型。"""
+    """根据槽位来源与凭据结构判定 OAuth 通道类型（不以 access_token 长度推断通道）。"""
     if from_unified_slot:
         return OAUTH_CHANNEL_UNIFIED_884
     if not isinstance(payload, dict) or not payload:
         return OAUTH_CHANNEL_UNKNOWN
     if payload.get("unified") is True:
         return OAUTH_CHANNEL_UNIFIED_884
+
+    declared = normalize_oauth_channel(payload.get("oauth_channel"), default="")
+    if declared in VALID_OAUTH_CHANNELS:
+        return declared
 
     tok = payload.get("token") if isinstance(payload.get("token"), dict) else payload
     has_expires_in = "expires_in" in tok and tok.get("expires_in") is not None
@@ -137,14 +141,6 @@ def detect_oauth_channel(
 
     if len(writer_id) >= 36 and not has_expires_in and not id_token_val:
         return OAUTH_CHANNEL_UNIFIED_884
-    if not has_expires_in and len(str(tok.get("access_token") or "")) >= 270:
-        return OAUTH_CHANNEL_UNIFIED_884
-
-    declared = normalize_oauth_channel(payload.get("oauth_channel"), default="")
-    if declared in VALID_OAUTH_CHANNELS:
-        return declared
-    if has_expires_in and payload.get("unified") is not True:
-        return OAUTH_CHANNEL_LEGACY_10710
     return OAUTH_CHANNEL_LEGACY_10710
 
 

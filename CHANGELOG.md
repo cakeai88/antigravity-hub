@@ -4,6 +4,13 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.9.6] - 2026-12-26
+
+### Fixed
+- **修复 `access_token` 长度误判 `unified_884` 通道 (`core/credential_contract.py`, `hub/importer.py`)**：移除基于 `access_token` 长度（`>= 270` 字节）判定 `unified_884` 通道的规则，避免部分正常 `legacy_10710` 账号（实测存在 291B 合法令牌且账本无 `expires_in` 字段）误触发 `CHANNEL_CLIENT_UNAVAILABLE` 而无法刷新。
+- **重构 `detect_oauth_channel` 判定优先级 (`core/credential_contract.py`)**：调整判定顺序为显式 `from_unified_slot`、`unified=True`、已归一化 `oauth_channel`、`writer_id` 结构特征，均不命中时默认回退 `legacy_10710`。
+- **刷新成功后持久化回写 `oauth_channel` 与回归单测 (`hub/server.py`, `core/switcher.py`, `tests/`)**：在 `ensure_fresh_token` 与 `refresh_account_token` 刷新成功后持久化回写 `oauth_channel`，并补齐 291B `legacy_10710` 刷新与导入回归单测。
+
 ## [5.9.5] - 2026-12-25
 
 ### Added

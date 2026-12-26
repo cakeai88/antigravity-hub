@@ -381,6 +381,11 @@ class AntigravityPhysicalManager:
             account["access_token"] = new_at
             account["expiry_timestamp"] = new_exp
             account["expires_at"] = new_exp
+            account["oauth_channel"] = (
+                oauth_channel
+                if oauth_channel in (OAUTH_CHANNEL_LEGACY_10710, OAUTH_CHANNEL_UNIFIED_884)
+                else OAUTH_CHANNEL_LEGACY_10710
+            )
             jwt_sub = str(tok.get("_jwt_sub") or "").strip()
             if jwt_sub and not str(account.get("google_sub") or "").strip():
                 account["google_sub"] = jwt_sub
@@ -1654,6 +1659,10 @@ class AntigravityPhysicalManager:
                 "oauth_channel": oauth_channel,
             }
             live_at, _refreshed = self.ensure_fresh_token(fresh_acc)
+            fresh_ch = normalize_oauth_channel(fresh_acc.get("oauth_channel"), default="")
+            if fresh_ch in (OAUTH_CHANNEL_LEGACY_10710, OAUTH_CHANNEL_UNIFIED_884):
+                oauth_channel = fresh_ch
+                target_acc["oauth_channel"] = fresh_ch
             final_at = live_at or at
             final_exp = int(fresh_acc.get("expiry_timestamp") or fresh_acc.get("expires_at") or exp)
             if not google_sub and fresh_acc.get("google_sub"):

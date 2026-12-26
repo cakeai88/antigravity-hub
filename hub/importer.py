@@ -33,6 +33,7 @@ from core.credential_contract import (
     OAUTH_CHANNEL_LEGACY_10710,
     OAUTH_CHANNEL_UNIFIED_884,
     OAUTH_CHANNEL_UNKNOWN,
+    detect_oauth_channel,
     get_unified_oauth_client_config,
     is_unified_channel,
     normalize_oauth_channel,
@@ -471,7 +472,10 @@ def normalize_account_record(raw: Dict[str, Any], default_email: str = "") -> Op
     if "hdy_only" in raw:
         rec["hdy_only"] = bool(raw["hdy_only"])
     norm_ch = normalize_oauth_channel(raw.get("oauth_channel"), default="")
-    if norm_ch in (OAUTH_CHANNEL_LEGACY_10710, OAUTH_CHANNEL_UNIFIED_884):
+    if raw.get("unified") is True:
+        rec["unified"] = True
+        rec["oauth_channel"] = OAUTH_CHANNEL_UNIFIED_884
+    elif norm_ch in (OAUTH_CHANNEL_LEGACY_10710, OAUTH_CHANNEL_UNIFIED_884):
         rec["oauth_channel"] = norm_ch
     return rec
 
@@ -972,18 +976,11 @@ def import_accounts_payload_detailed(
                 now_imp_ts = int(time.time())
                 cur_channel = normalize_oauth_channel(cur.get("oauth_channel"), default="")
                 new_channel = normalize_oauth_channel(new_rec.get("oauth_channel"), default="")
-                new_tok_sub = new_rec.get("token") if isinstance(new_rec.get("token"), dict) else {}
-                new_at_str = str(new_rec.get("access_token") or new_tok_sub.get("access_token") or "")
-                has_new_expires_in = (
-                    new_rec.get("expires_in") is not None
-                    or new_tok_sub.get("expires_in") is not None
-                )
-                looks_like_unified_884 = len(new_at_str) >= 270 and not has_new_expires_in
                 is_cur_legacy = cur_channel == OAUTH_CHANNEL_LEGACY_10710 or (
                     not cur_channel and bool(cur.get("refresh_token"))
                 )
                 is_new_unified = is_unified_channel(new_channel) or (
-                    not new_channel and looks_like_unified_884
+                    not new_channel and is_unified_channel(detect_oauth_channel(new_rec))
                 )
                 block_channel_overwrite = (
                     is_cur_legacy
