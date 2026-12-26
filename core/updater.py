@@ -1191,17 +1191,16 @@ class HubUpdateManager:
         ctx = _build_ssl_context()
         try:
             with _open_url(req, timeout_sec, ctx) as resp:
-                total = 0
                 cl_raw = _safe_header_get(getattr(resp, "headers", None), "Content-Length")
+                parsed_cl = 0
                 if cl_raw:
                     try:
                         parsed_cl = int(cl_raw)
-                        if parsed_cl > MAX_ASSET_BYTES:
-                            raise ValueError(f"Release asset exceeds {MAX_ASSET_BYTES // (1024 * 1024)} MB limit")
-                        if parsed_cl > 0:
-                            total = parsed_cl
                     except (TypeError, ValueError):
-                        total = 0
+                        parsed_cl = 0
+                if parsed_cl > MAX_ASSET_BYTES:
+                    raise ValueError(f"Release asset exceeds {MAX_ASSET_BYTES // (1024 * 1024)} MB limit")
+                total = parsed_cl if parsed_cl > 0 else 0
 
                 written = 0
                 with open(dest_path, "wb") as f:
