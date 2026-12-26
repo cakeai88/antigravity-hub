@@ -132,7 +132,7 @@ class TestV594Switch2PCAndLocks(unittest.TestCase):
         self.assertFalse(store.is_switching())
 
         s2 = store.begin_switch("b@ex.com", "c@ex.com", old_ls_pids=(102,), ttl_sec=30.0)
-        s3 = store.begin_switch("c@ex.com", "d@ex.com", old_ls_pids=(103,), ttl_sec=30.0)
+        s3 = store.begin_switch("c@ex.com", "d@ex.com", old_ls_pids=(103,), ttl_sec=30.0, allow_override=True)
         self.assertGreater(s3["switch_epoch"], s2["switch_epoch"])
         try:
             res = store.commit_switch(s2["switch_epoch"], switch_id=str(s2.get("switch_id", "")))

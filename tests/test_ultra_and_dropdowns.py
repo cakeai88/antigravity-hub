@@ -438,7 +438,7 @@ class UltraAndDropdownsTests(unittest.TestCase):
             with patch.object(server, "BASE_DATA_DIR", str(hub_dir)), \
                  patch.object(server, "HUB_DIR", str(data_dir)), \
                  patch.object(server, "ACCOUNTS_HUB_FILE", str(data_dir / "accounts_hub.json")), \
-                 patch("os.path.expanduser", side_effect=lambda p: str(daemon_dir) if "daemon" in p else str(hub_dir / "accounts_hub.json")), \
+                 patch("os.path.expanduser", side_effect=lambda p: str(daemon_dir) if "daemon" in p else (str(hub_dir / "accounts_hub.json") if str(p).startswith("~") else p)), \
                  patch("urllib.request.urlopen", side_effect=_fake_urlopen):
                 eng = server.HubEngine()
                 changed = eng.sync_from_local_language_server()
