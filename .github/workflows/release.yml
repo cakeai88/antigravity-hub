@@ -170,6 +170,17 @@ jobs:
           sha256sum Antigravity-Hub-* antigravity-hub-* install.sh > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Generate update manifest (latest.json)
+        run: |
+          VER="$(tr -d '[:space:]' < VERSION)"
+          python3 scripts/generate_update_manifest.py \
+            --version "${VER}" \
+            --repo "${{ github.repository }}" \
+            --artifacts-dir release-artifacts \
+            --changelog CHANGELOG.md \
+            --output release-artifacts/latest.json
+          cat release-artifacts/latest.json
+
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -186,7 +197,10 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-artifacts/* --clobber
           else
-            gh release create "$TAG" release-artifacts/* \
+            gh release create "$TAG" \
+              --draft \
               --title "Antigravity Hub ${TAG}" \
               --generate-notes
+            gh release upload "$TAG" release-artifacts/* --clobber
+            gh release edit "$TAG" --draft=false
           fi

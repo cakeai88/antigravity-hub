@@ -5,7 +5,7 @@
 set -euo pipefail
 
 REPO="dunova/antigravity-hub"
-TAG="${ANTIGRAVITY_HUB_VERSION:-v5.9.6}"
+TAG="${ANTIGRAVITY_HUB_VERSION:-v5.9.7}"
 INSTALL_ROOT="${HOME}/.local/share/antigravity-hub"
 BIN_DIR="${HOME}/.local/bin"
 APP_DIR="${HOME}/.local/share/applications"

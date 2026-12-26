@@ -7092,12 +7092,16 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
                 st_obj = um.get_cached_status()
                 cfg = get_hub_settings()
                 if not st_obj.get("checked_at") and (cfg.get("update_notify_enabled", True) or cfg.get("auto_update_enabled", False)):
-                    threading.Thread(
-                        target=um.maybe_auto_check_and_update,
-                        args=(get_hub_settings,),
-                        daemon=True,
-                        name="HubUpdateStatusWarmup",
-                    ).start()
+                    warmup_fn = getattr(um, "trigger_background_warmup_once", None)
+                    if callable(warmup_fn):
+                        warmup_fn(get_hub_settings)
+                    else:
+                        threading.Thread(
+                            target=um.maybe_auto_check_and_update,
+                            args=(get_hub_settings,),
+                            daemon=True,
+                            name="HubUpdateStatusWarmup",
+                        ).start()
                 st_obj["update_notify_enabled"] = bool(cfg.get("update_notify_enabled", True))
                 st_obj["auto_update_enabled"] = bool(cfg.get("auto_update_enabled", False))
                 st_obj["dismissed_update_version"] = str(cfg.get("dismissed_update_version") or "")
@@ -7387,7 +7391,15 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             try:
                 from core.updater import get_update_manager
                 um = get_update_manager(__version__)
-                st_obj = um.check_for_updates(force=True)
+                force_req = True
+                if post_data:
+                    try:
+                        req_body = json.loads(post_data)
+                        if isinstance(req_body, dict) and "force" in req_body:
+                            force_req = bool(req_body["force"])
+                    except Exception:
+                        pass
+                st_obj = um.check_for_updates(force=force_req)
                 cfg = get_hub_settings()
                 st_obj["update_notify_enabled"] = bool(cfg.get("update_notify_enabled", True))
                 st_obj["auto_update_enabled"] = bool(cfg.get("auto_update_enabled", False))
@@ -8347,16 +8359,29 @@ def start_background_workers():
                 time.sleep(30)
 
     def update_worker():
-        time.sleep(1.5)
+        startup_delay = 1.5
+        try:
+            from core.updater import get_update_manager
+            um_init = get_update_manager(__version__)
+            delay_fn = getattr(um_init, "get_startup_delay_sec", None)
+            if callable(delay_fn):
+                startup_delay = float(delay_fn())
+        except Exception:
+            startup_delay = 1.5
+        time.sleep(max(0.0, startup_delay))
         while True:
             next_sleep = 1800
             try:
                 from core.updater import get_update_manager
                 um = get_update_manager(__version__)
                 um.maybe_auto_check_and_update(get_hub_settings)
-                st = um.get_cached_status()
-                if st.get("checked_at") and not st.get("ok"):
-                    next_sleep = 120
+                poll_fn = getattr(um, "get_next_poll_delay_sec", None)
+                if callable(poll_fn):
+                    next_sleep = float(poll_fn())
+                else:
+                    st = um.get_cached_status()
+                    if st.get("checked_at") and not st.get("ok"):
+                        next_sleep = 120
             except Exception as e:
                 logger.debug(f"后台版本检查异常: {e}")
                 next_sleep = 120

@@ -4764,6 +4764,8 @@
 
     let _latestUpdateInfo = null;
     let _updatePollTimer = null;
+    let _restartWaitTimer = null;
+    let _updatePollNullStreak = 0;
 
     function renderUpdateUI(info) {
         if (!info || typeof info !== 'object') return;
@@ -4891,10 +4893,12 @@
     }
 
     function waitForHubRestartAndReload(targetVer) {
+        if (_restartWaitTimer) return;
         const startTs = Date.now();
-        const timer = setInterval(async () => {
+        _restartWaitTimer = setInterval(async () => {
             if (Date.now() - startTs > 90000) {
-                clearInterval(timer);
+                clearInterval(_restartWaitTimer);
+                _restartWaitTimer = null;
                 return;
             }
             try {
@@ -4902,7 +4906,8 @@
                 if (resp.ok) {
                     const data = await resp.json();
                     if (data && data.ok && (!targetVer || data.version === targetVer)) {
-                        clearInterval(timer);
+                        clearInterval(_restartWaitTimer);
+                        _restartWaitTimer = null;
                         window.location.reload();
                     }
                 }
@@ -4912,14 +4917,20 @@
 
     function pollUpdateProgress(targetVer) {
         if (_updatePollTimer) clearInterval(_updatePollTimer);
+        _updatePollNullStreak = 0;
         _updatePollTimer = setInterval(async () => {
             const info = await fetchUpdateStatus();
             if (!info) {
-                clearInterval(_updatePollTimer);
-                _updatePollTimer = null;
-                waitForHubRestartAndReload(targetVer);
+                _updatePollNullStreak += 1;
+                if (_updatePollNullStreak >= 3) {
+                    clearInterval(_updatePollTimer);
+                    _updatePollTimer = null;
+                    _updatePollNullStreak = 0;
+                    waitForHubRestartAndReload(targetVer);
+                }
                 return;
             }
+            _updatePollNullStreak = 0;
             const st = (info.apply && info.apply.state) || 'idle';
             if (st === 'restarting') {
                 clearInterval(_updatePollTimer);
