@@ -32,6 +32,7 @@ import shutil
 import ssl
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -39,6 +40,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, Optional, Tuple
+
+from core.fs_atomic import ReentrantFileLock, atomic_write_json, read_json_quarantine
 
 logger = logging.getLogger("HubUpdater")
 
@@ -60,7 +63,7 @@ MAX_ASSET_BYTES = 300 * 1024 * 1024
 AUTO_UPDATE_MAX_ATTEMPTS = 3
 AUTO_UPDATE_RETRY_DELAYS_SEC = (1800, 7200, 21600)
 
-SEMVER_RE = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
+SEMVER_RE = re.compile(r"(?:^|(?<=\s))v?(\d+)\.(\d+)\.(\d+)(?![0-9A-Za-z._+-])")
 TAG_FROM_URL_RE = re.compile(r"/releases/tag/(v?\d+\.\d+\.\d+)(?:[/?#]|$)")
 HEX_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 COHORT_ID_RE = re.compile(r"^[0-9a-f]{16}$")
@@ -151,15 +154,40 @@ class _SafeUpdateRedirectHandler(urllib.request.HTTPRedirectHandler):
         return new_req
 
 
-def _open_url(req: urllib.request.Request, timeout_sec: float, ctx: ssl.SSLContext):
-    """Open URL via hop-by-hop safe redirect opener, or delegate to mocked urlopen in unit tests."""
+def _open_url(
+    req: urllib.request.Request,
+    timeout_sec: float,
+    ctx: ssl.SSLContext,
+    opener: Optional[Any] = None,
+):
+    """Open URL via explicit opener, mocked urlopen in tests, or hop-by-hop safe redirect opener."""
+    if opener is not None:
+        if hasattr(opener, "open") and callable(opener.open):
+            return opener.open(req, timeout=timeout_sec)
+        return opener(req, timeout=timeout_sec, context=ctx)
     if getattr(urllib.request.urlopen, "__module__", "") != "urllib.request":
         return urllib.request.urlopen(req, timeout=timeout_sec, context=ctx)
-    opener = urllib.request.build_opener(
+    default_opener = urllib.request.build_opener(
         urllib.request.HTTPSHandler(context=ctx),
         _SafeUpdateRedirectHandler(),
     )
-    return opener.open(req, timeout=timeout_sec)
+    return default_opener.open(req, timeout=timeout_sec)
+
+
+def safe_extract_tar(tar_path: str, dest_dir: str) -> None:
+    """Safely extract a tar archive preventing tar-slip path traversal."""
+    dest_abs = os.path.realpath(dest_dir)
+    with tarfile.open(tar_path, "r:*") as tf:
+        if hasattr(tarfile, "data_filter"):
+            tf.extractall(dest_abs, filter="data")
+            return
+        for member in tf.getmembers():
+            if member.issym() or member.islnk():
+                raise ValueError(f"Refusing symlink/hardlink in tar archive: {member.name}")
+            target_path = os.path.realpath(os.path.join(dest_abs, member.name))
+            if os.path.commonpath([dest_abs, target_path]) != dest_abs:
+                raise ValueError(f"Blocked tar-slip path traversal entry: {member.name}")
+        tf.extractall(dest_abs)
 
 
 def _read_bounded_bytes(resp: Any, max_bytes: int, err_msg: str) -> bytes:
@@ -356,8 +384,9 @@ def detect_macos_app_bundle() -> Optional[str]:
 class HubUpdateManager:
     """Thread-safe update checker and seamless local self-updater."""
 
-    def __init__(self, current_version: str):
+    def __init__(self, current_version: str, opener: Optional[Any] = None):
         self.current_version = normalize_version(current_version) or str(current_version or "0.0.0")
+        self._opener: Optional[Any] = opener
         self._lock = threading.RLock()
         self._check_lock = threading.Lock()
 
@@ -376,6 +405,7 @@ class HubUpdateManager:
         self._auto_attempt_ver: str = ""
         self._auto_attempt_count: int = 0
         self._auto_attempt_next_ts: float = 0.0
+        self._auto_pending_ver: str = ""
 
         # Backward compatibility aliases
         self._etag: str = ""
@@ -420,14 +450,14 @@ class HubUpdateManager:
         return f"{GITHUB_REPO}|{manifest_url}|{update_url}|{sys_name}-{arch}|{self.current_version}"
 
     def _load_disk_cache(self) -> None:
-        """Restore Host-Global and Key-Scoped cache fields safely (fail-open on corrupt JSON)."""
+        """Restore Host-Global and Key-Scoped cache fields safely under file lock."""
         cache_path = _get_update_cache_path()
         need_save_cohort = False
         if cache_path and os.path.isfile(cache_path):
             try:
-                with open(cache_path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                if isinstance(data, dict):
+                with ReentrantFileLock(f"{cache_path}.lock", timeout_sec=10.0):
+                    data = read_json_quarantine(cache_path, default={}, expect_type=dict)
+                if isinstance(data, dict) and data:
                     with self._lock:
                         host_global = data.get("host_global")
                         if isinstance(host_global, dict):
@@ -480,67 +510,47 @@ class HubUpdateManager:
             self._save_disk_cache()
 
     def _save_disk_cache(self) -> None:
-        """Atomically persist Host-Global and Key-Scoped cache domains (mkstemp + fsync + os.replace)."""
+        """Atomically persist Host-Global and Key-Scoped cache domains under ReentrantFileLock."""
         cache_path = _get_update_cache_path()
         if not cache_path:
             return
-        tmp_path = ""
         try:
-            parent = os.path.dirname(cache_path)
-            if parent:
-                os.makedirs(parent, exist_ok=True)
-            with self._lock:
-                existing_scopes: Dict[str, Any] = {}
-                if os.path.isfile(cache_path):
-                    try:
-                        with open(cache_path, "r", encoding="utf-8") as rf:
-                            old_data = json.load(rf)
+            with ReentrantFileLock(f"{cache_path}.lock", timeout_sec=10.0):
+                with self._lock:
+                    existing_scopes: Dict[str, Any] = {}
+                    if os.path.isfile(cache_path):
+                        old_data = read_json_quarantine(cache_path, default={}, expect_type=dict)
                         if isinstance(old_data, dict) and isinstance(old_data.get("scopes"), dict):
                             existing_scopes = dict(old_data["scopes"])
-                    except Exception:
-                        existing_scopes = {}
 
-                scope_key = self._cache_scope_key()
-                existing_scopes[scope_key] = {
-                    "manifest_etag": self._manifest_etag,
-                    "api_etag": self._api_etag,
-                    "consecutive_failures": self._consecutive_failures,
-                    "next_allowed_check_ts": self._next_allowed_check_ts,
-                    "raw_release": dict(self._raw_release) if isinstance(self._raw_release, dict) else None,
-                    "auto_attempt_ver": self._auto_attempt_ver,
-                    "auto_attempt_count": self._auto_attempt_count,
-                    "auto_attempt_next_ts": self._auto_attempt_next_ts,
-                }
-                if len(existing_scopes) > 16:
-                    for old_k in list(existing_scopes.keys())[:-16]:
-                        if old_k != scope_key:
-                            existing_scopes.pop(old_k, None)
+                    scope_key = self._cache_scope_key()
+                    existing_scopes[scope_key] = {
+                        "manifest_etag": self._manifest_etag,
+                        "api_etag": self._api_etag,
+                        "consecutive_failures": self._consecutive_failures,
+                        "next_allowed_check_ts": self._next_allowed_check_ts,
+                        "raw_release": dict(self._raw_release) if isinstance(self._raw_release, dict) else None,
+                        "auto_attempt_ver": self._auto_attempt_ver,
+                        "auto_attempt_count": self._auto_attempt_count,
+                        "auto_attempt_next_ts": self._auto_attempt_next_ts,
+                    }
+                    if len(existing_scopes) > 16:
+                        for old_k in list(existing_scopes.keys())[:-16]:
+                            if old_k != scope_key:
+                                existing_scopes.pop(old_k, None)
 
-                payload = {
-                    "schema": 2,
-                    "host_global": {
-                        "cohort_id": self._cohort_id,
-                        "api_rate_limit_until": self._api_rate_limit_until,
-                        "api_rate_limit_error": self._api_rate_limit_error,
-                    },
-                    "scopes": existing_scopes,
-                }
-
-                fd, tmp_path = tempfile.mkstemp(prefix="update_cache.", suffix=".tmp", dir=parent or None)
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    json.dump(payload, f, ensure_ascii=False, indent=2)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(tmp_path, cache_path)
-                tmp_path = ""
+                    payload = {
+                        "schema": 2,
+                        "host_global": {
+                            "cohort_id": self._cohort_id,
+                            "api_rate_limit_until": self._api_rate_limit_until,
+                            "api_rate_limit_error": self._api_rate_limit_error,
+                        },
+                        "scopes": existing_scopes,
+                    }
+                atomic_write_json(cache_path, payload, mode=0o600, fsync=True)
         except Exception as exc:
             logger.debug(f"Disk update cache save skipped: {exc}")
-        finally:
-            if tmp_path and os.path.exists(tmp_path):
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
 
     def _materialize_result(self, raw_release: Dict[str, Any], force: bool = False) -> Dict[str, Any]:
         """Evaluate rollout_pct at read time without mutating cached raw_release."""
@@ -733,7 +743,7 @@ class HubUpdateManager:
         req = urllib.request.Request(manifest_url, headers=headers, method="GET")
         ctx = _build_ssl_context()
         try:
-            with _open_url(req, timeout_sec, ctx) as resp:
+            with _open_url(req, timeout_sec, ctx, opener=self._opener) as resp:
                 resp_etag = _safe_header_get(getattr(resp, "headers", None), "ETag")
                 raw_bytes = _read_bounded_bytes(
                     resp,
@@ -869,12 +879,12 @@ class HubUpdateManager:
         try:
             req = urllib.request.Request(web_url, headers=headers, method="HEAD")
             try:
-                with _open_url(req, timeout_sec, ctx) as resp:
+                with _open_url(req, timeout_sec, ctx, opener=self._opener) as resp:
                     final_url = resp.geturl()
             except urllib.error.HTTPError as exc:
                 if exc.code == 405:
                     get_req = urllib.request.Request(web_url, headers=headers, method="GET")
-                    with _open_url(get_req, timeout_sec, ctx) as resp:
+                    with _open_url(get_req, timeout_sec, ctx, opener=self._opener) as resp:
                         final_url = resp.geturl()
                 elif exc.code in (403, 429):
                     reset_epoch = _parse_rate_limit_reset_epoch(exc.headers, now) + random.uniform(0.0, 60.0)
@@ -915,7 +925,7 @@ class HubUpdateManager:
             if is_allowed_update_url(sums_url):
                 try:
                     sums_req = urllib.request.Request(sums_url, headers=headers, method="GET")
-                    with _open_url(sums_req, timeout_sec, ctx) as resp:
+                    with _open_url(sums_req, timeout_sec, ctx, opener=self._opener) as resp:
                         sums_bytes = _read_bounded_bytes(
                             resp,
                             MAX_METADATA_BYTES,
@@ -949,7 +959,7 @@ class HubUpdateManager:
                     if is_allowed_update_url(cand_url):
                         try:
                             head_req = urllib.request.Request(cand_url, headers=headers, method="HEAD")
-                            with _open_url(head_req, timeout_sec, ctx) as resp:
+                            with _open_url(head_req, timeout_sec, ctx, opener=self._opener) as resp:
                                 status_code = getattr(resp, "status", 200)
                                 if status_code == 200:
                                     asset_name = cand_name
@@ -1008,7 +1018,7 @@ class HubUpdateManager:
         now_ts = time.time() if now is None else now
         try:
             ctx = _build_ssl_context()
-            with _open_url(req, timeout_sec, ctx) as resp:
+            with _open_url(req, timeout_sec, ctx, opener=self._opener) as resp:
                 resp_etag = _safe_header_get(getattr(resp, "headers", None), "ETag")
                 raw_bytes = _read_bounded_bytes(
                     resp,
@@ -1190,7 +1200,7 @@ class HubUpdateManager:
         )
         ctx = _build_ssl_context()
         try:
-            with _open_url(req, timeout_sec, ctx) as resp:
+            with _open_url(req, timeout_sec, ctx, opener=self._opener) as resp:
                 cl_raw = _safe_header_get(getattr(resp, "headers", None), "Content-Length")
                 parsed_cl = 0
                 if cl_raw:
@@ -1249,7 +1259,7 @@ class HubUpdateManager:
                 method="GET",
             )
             ctx = _build_ssl_context()
-            with _open_url(req, 20.0, ctx) as resp:
+            with _open_url(req, 20.0, ctx, opener=self._opener) as resp:
                 raw_bytes = _read_bounded_bytes(
                     resp,
                     MAX_METADATA_BYTES,
@@ -1324,8 +1334,19 @@ rm -rf {q_new} {q_bak}
 /usr/bin/xattr -dr com.apple.quarantine {q_new} >/dev/null 2>&1 || true
 /usr/bin/hdiutil detach {q_mnt} -force >/dev/null 2>&1 || true
 rmdir {q_mnt} >/dev/null 2>&1 || true
+DST_PARENT=$(/usr/bin/dirname {q_dst})
+NEW_DEV=$(/usr/bin/stat -f %d {q_new} 2>/dev/null || echo "")
+DST_DEV=$(/usr/bin/stat -f %d "$DST_PARENT" 2>/dev/null || echo "")
+if [ -z "$NEW_DEV" ] || [ "$NEW_DEV" != "$DST_DEV" ]; then
+  rm -rf {q_new} {q_wrk}
+  exit 1
+fi
 if [ -d {q_dst} ]; then
   mv {q_dst} {q_bak}
+  if [ ! -d {q_bak} ]; then
+    rm -rf {q_new} {q_wrk}
+    exit 1
+  fi
 fi
 if ! mv {q_new} {q_dst}; then
   if [ -d {q_bak} ]; then mv {q_bak} {q_dst}; fi
@@ -1449,10 +1470,25 @@ systemctl --user restart antigravity-hub.service >/dev/null 2>&1 || true
             cur_state = self._apply_state.get("state", "idle")
             if cur_state in ("checking", "downloading", "verifying", "installing", "restarting"):
                 return True, "Update already in progress", self.get_cached_status()
+            is_auto_run = bool(self._auto_pending_ver)
+            auto_ver_snapshot = self._auto_pending_ver
+            self._auto_pending_ver = ""
             self._set_apply_state("checking", progress_pct=5, message="Checking latest release...")
+
+        def _refund_auto_attempt_if_needed() -> None:
+            if not is_auto_run or not auto_ver_snapshot:
+                return
+            refunded = False
+            with self._lock:
+                if self._auto_attempt_ver == auto_ver_snapshot and self._auto_attempt_count > 0:
+                    self._auto_attempt_count -= 1
+                    refunded = True
+            if refunded:
+                self._save_disk_cache()
 
         def _worker() -> None:
             work_dir = ""
+            subprocess_spawned = False
             try:
                 with self._lock:
                     prior_raw = dict(self._raw_release) if isinstance(self._raw_release, dict) else None
@@ -1484,6 +1520,7 @@ systemctl --user restart antigravity-hub.service >/dev/null 2>&1 || true
                         raise RuntimeError(info.get("error") or "Failed to check for updates")
                 if not info.get("update_available"):
                     self._set_apply_state("idle", progress_pct=100, message="Already up to date")
+                    _refund_auto_attempt_if_needed()
                     return
                 if not info.get("can_self_update") or not info.get("asset_url"):
                     raise RuntimeError("Automatic local install is unavailable on this setup; please download from GitHub Releases.")
@@ -1508,13 +1545,17 @@ systemctl --user restart antigravity-hub.service >/dev/null 2>&1 || true
                 sys_name, _ = _detect_host_platform()
                 if sys_name == "darwin":
                     self._apply_macos_dmg(dest_path, target_ver)
+                    subprocess_spawned = True
                 elif sys_name == "linux":
                     self._apply_linux_installer(dest_path, target_ver)
+                    subprocess_spawned = True
                 else:
                     raise RuntimeError(f"Unsupported platform for seamless self-update: {sys_name}")
             except Exception as exc:
                 logger.error(f"Seamless self-update failed: {exc}")
                 self._set_apply_state("error", progress_pct=0, error=str(exc), message=f"Update failed: {exc}")
+                if not subprocess_spawned:
+                    _refund_auto_attempt_if_needed()
                 if work_dir and os.path.isdir(work_dir):
                     shutil.rmtree(work_dir, ignore_errors=True)
 
@@ -1542,18 +1583,26 @@ systemctl --user restart antigravity-hub.service >/dev/null 2>&1 || true
                         self._auto_attempt_count = 0
                         self._auto_attempt_next_ts = 0.0
                     if self._auto_attempt_count < AUTO_UPDATE_MAX_ATTEMPTS and now >= self._auto_attempt_next_ts:
-                        self._auto_attempt_count += 1
-                        backoff_idx = min(self._auto_attempt_count - 1, len(AUTO_UPDATE_RETRY_DELAYS_SEC) - 1)
-                        self._auto_attempt_next_ts = now + float(AUTO_UPDATE_RETRY_DELAYS_SEC[backoff_idx])
-                        self._auto_attempted_version = target_ver
+                        self._auto_pending_ver = target_ver
                         should_trigger = True
                 if should_trigger:
-                    self._save_disk_cache()
-                    logger.info(
-                        f"🚀 [自动升级] 发现新版本 v{target_ver}（第 {self._auto_attempt_count}/{AUTO_UPDATE_MAX_ATTEMPTS} 次尝试），"
-                        "已开启自动升级，开始无缝本地更新..."
-                    )
-                    self.apply_update_async(force_check=False)
+                    started, msg, _ = self.apply_update_async(force_check=False)
+                    if started and msg != "Update already in progress":
+                        with self._lock:
+                            self._auto_attempt_count += 1
+                            backoff_idx = min(self._auto_attempt_count - 1, len(AUTO_UPDATE_RETRY_DELAYS_SEC) - 1)
+                            self._auto_attempt_next_ts = now + float(AUTO_UPDATE_RETRY_DELAYS_SEC[backoff_idx])
+                            self._auto_attempted_version = target_ver
+                            attempt_num = self._auto_attempt_count
+                        self._save_disk_cache()
+                        logger.info(
+                            f"🚀 [自动升级] 发现新版本 v{target_ver}（第 {attempt_num}/{AUTO_UPDATE_MAX_ATTEMPTS} 次尝试），"
+                            "已开启自动升级，开始无缝本地更新..."
+                        )
+                    else:
+                        with self._lock:
+                            if self._auto_pending_ver == target_ver:
+                                self._auto_pending_ver = ""
         except Exception as exc:
             logger.debug(f"Background update check skipped: {exc}")
 

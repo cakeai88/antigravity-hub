@@ -4,6 +4,18 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.0.0] - 2026-12-26
+
+### Added
+- **Wave 1 基础层 SSOT (`core/fs_atomic.py`, `core/time_utils.py`, `core/http_utils.py`, `core/antiban.py`)**：新增 `core/fs_atomic.py`（可重入 `HubAccountsFileLock`、`0600` `atomic_write_json`、严格区分缺失与损坏的 `read_json_strict` 与缓存隔离 `read_json_quarantine`、一次性 `0600` 备份）、`core/time_utils.py` 与 `core/http_utils.py`，并将 `core/antiban.py` 固化为唯一 403 分类真源（`AICODE_SCOPE_MISSING -> VALIDATION_REQUIRED -> UNSUPPORTED_LOCATION -> TOS_VIOLATION`）。
+- **Wave 3 服务端安全与 I/O 边界拆分 (`hub/security.py`, `hub/http_io.py`)**：新增 `hub/security.py`（转义原始不可信字段、严格 `https://` 白名单、`MutableMapping` `OAuthStateStore` 防重放与安全响应头）与 `hub/http_io.py`（统一 JSON/HTML/OOB 响应与 `StorageCorruptError -> HTTP 503` 映射）。
+- **Wave 5 全量回归 (`tests/test_v600_stability_and_deglue.py`)**：新增 `tests/test_v600_stability_and_deglue.py` 全量稳定性与解耦回归测试套件。
+
+### Fixed
+- **Wave 2 核心引擎加固 (`core/`, `hub/importer.py`, `cli/unblock_wizard.py`)**：`core/switcher.py`/`core/switch_hardening.py`/`core/credential_contract.py` 修复锁外清槽、2PC `switch_journal.json` 与 `sqlite3.backup()` 安全回滚、`secret-tool` 超时清理及失败不烧冷却；`core/rotator.py` 修复切后清锁误删与按桶冷却双写兼容（`bucket_cooldowns.json` + 扁平 `rotator_cooldowns.json`）；`core/recovery.py` 实现 fail-closed 根会话校验与投递后删快照；`core/ls_discovery.py` 优化为单次 `ps` 与端口校验；`core/warmup_guard.py` 委托 403 SSOT；`core/fleet_sync.py` 按 `node_id` 持久化单调 epoch 并实现混合版本 v1/v2 安全兼容；`core/updater.py` 支持可注入 opener、缓存加锁与 `tar filter="data"`；`hub/importer.py` 修复静默清库风险；`cli/unblock_wizard.py` 加锁写 `validation_updated_ts` 并加固 `authuser` 安全解析。
+- **Wave 3 服务端并发与生命周期修复 (`hub/server.py`)**：修复 `hub/server.py` 双锁分裂、深拷贝缓存、token 摘要键剪枝与后台线程 `stop_event` 退出。
+- **Wave 4 双端与 CI 门禁加固 (`hub/dashboard.js`, `hub/dashboard.css`, `deploy/macos/AntigravityHub.swift`, `src/backend.cpp`, `src/main.cpp`, `.github/workflows/`)**：`hub/dashboard.js` 新增 `apiRequest` 超时、`PollRegistry`（`pagehide`/`pageshow`）、`tableSeq`/`AbortController`，并修复 `focus` 误传与重排锁碰撞；`hub/dashboard.css` 补齐 7 个未定义变量、浅色 `.fleet-badge` 与分层 `z-index`；`AntigravityHub.swift` 引入串行生命周期队列、主线程 `WKWebView` 崩溃有界重载与管道排空；`src/backend.cpp`/`src/main.cpp` 收敛写盘至 HTTP、单飞轮询与 `QPointer`；将 `check_static_gates.py` 与 CSS 变量静态校验接入 CI 与 Release 流程，并拆出独立 `ci-macos-swift.yml`。
+
 ## [5.9.7] - 2026-12-26
 
 ### Added

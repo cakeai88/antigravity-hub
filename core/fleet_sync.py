@@ -44,6 +44,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from core.antiban import is_stale_same_window_regression
 from core.credential_contract import direct_urlopen, get_hub_base_dir
+from core.fs_atomic import atomic_write_json, read_json_quarantine
 
 logger = logging.getLogger("HubImport")
 
@@ -51,6 +52,7 @@ FLEET_PORT = int(os.environ.get("ANTIGRAVITY_FLEET_PORT", "18089"))
 UDP_MAGIC = b"AGHUB_FLEET_V1:"
 LEASE_TTL_SEC = 90.0
 CLAIM_TTL_SEC = 45.0
+MAX_PEER_HTTP_BODY_BYTES = 2 * 1024 * 1024
 VALID_SLOTS = ("auto", "1", "2", "3", "4")
 
 _ALLOWED_VLAN_NETS = (
@@ -572,6 +574,10 @@ def _default_state_file_path(base_dir: Optional[str] = None) -> str:
     return os.path.join(_hub_base_dir(base_dir), "data", "fleet_sync_state.json")
 
 
+def _default_epoch_file_path(base_dir: Optional[str] = None) -> str:
+    return os.path.join(_hub_base_dir(base_dir), "data", "fleet_epoch.json")
+
+
 def _load_or_create_node_uid(base_dir: Optional[str] = None, ephemeral: bool = False) -> str:
     if ephemeral:
         return secrets.token_hex(6)
@@ -692,6 +698,8 @@ class FleetSyncGuard:
         state_file_path: Optional[str] = None,
         base_dir: Optional[str] = None,
         enable_udp_broadcast: bool = True,
+        require_v2: bool = False,
+        legacy_v1_allowlist: Optional[Iterable[str]] = None,
     ):
         cfg_slot, cfg_peers, cfg_port = load_static_peers_config(config_path=config_path, base_dir=base_dir)
         ephemeral = (port == 0)
@@ -701,6 +709,16 @@ class FleetSyncGuard:
         self.static_peers: Dict[str, str] = dict(static_peers if static_peers is not None else cfg_peers)
         self.port: int = int(port if port is not None else cfg_port)
         self.enable_udp_broadcast: bool = bool(enable_udp_broadcast)
+        self.require_v2: bool = bool(require_v2)
+        if legacy_v1_allowlist is not None:
+            self._legacy_v1_allowlist: Set[str] = {
+                str(x).strip() for x in legacy_v1_allowlist if str(x).strip()
+            }
+        else:
+            env_allow = str(os.environ.get("ANTIGRAVITY_FLEET_LEGACY_V1_ALLOWLIST") or "").strip()
+            self._legacy_v1_allowlist = {
+                x.strip() for x in env_allow.split(",") if x.strip()
+            }
 
         self._lock = threading.RLock()
         self._enabled: bool = False
@@ -710,11 +728,16 @@ class FleetSyncGuard:
         self._peers_cache: Dict[str, Dict[str, Any]] = {}
         self._discovered_addrs: Dict[str, Tuple[str, int]] = {}
         self._pool_emails: Set[str] = set()
-        self._state_epoch: int = 0
+        self._epoch_file_path: str = "" if ephemeral else _default_epoch_file_path(base_dir=base_dir)
+        self._state_epoch: int = self._load_initial_state_epoch()
         self._peer_state_epochs: Dict[str, Tuple[int, float]] = {}
+        self._verified_v2_peers: Set[str] = set()
 
         self._http_server: Optional[ThreadingHTTPServer] = None
         self._udp_sock: Optional[socket.socket] = None
+        self._http_thread: Optional[threading.Thread] = None
+        self._udp_thread: Optional[threading.Thread] = None
+        self._hb_thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
         self._started: bool = False
 
@@ -732,6 +755,44 @@ class FleetSyncGuard:
         else:
             self._state_file_path = _default_state_file_path(base_dir=base_dir)
         self._last_persisted_sig: Optional[str] = None
+
+    def _load_initial_state_epoch(self) -> int:
+        """Load persisted monotonic epoch for self.node_uid from sidecar fleet_epoch.json."""
+        if not self._epoch_file_path:
+            return 0
+        persisted_for_self = 0
+        try:
+            if os.path.isfile(self._epoch_file_path):
+                data = read_json_quarantine(self._epoch_file_path, default={}, expect_type=dict)
+                if isinstance(data, dict):
+                    raw_val = data.get(self.node_uid, 0)
+                    persisted_for_self = max(0, int(raw_val or 0))
+        except Exception:
+            persisted_for_self = 0
+        init_epoch = max(persisted_for_self, 0) + 1
+        self._persist_state_epoch(init_epoch)
+        return init_epoch
+
+    def _persist_state_epoch(self, epoch: int) -> None:
+        """Persist monotonic epoch per node_uid into sidecar fleet_epoch.json."""
+        if not self._epoch_file_path:
+            return
+        try:
+            data: Dict[str, Any] = {}
+            if os.path.isfile(self._epoch_file_path):
+                loaded = read_json_quarantine(self._epoch_file_path, default={}, expect_type=dict)
+                if isinstance(loaded, dict):
+                    data = dict(loaded)
+            prev = 0
+            try:
+                prev = max(0, int(data.get(self.node_uid) or 0))
+            except Exception:
+                prev = 0
+            val = max(prev, int(epoch))
+            data[self.node_uid] = val
+            atomic_write_json(self._epoch_file_path, data, mode=0o600, fsync=True)
+        except Exception as e:
+            logger.debug(f"Persist fleet epoch skipped ({self._epoch_file_path}): {e}")
 
     @property
     def is_running(self) -> bool:
@@ -997,7 +1058,7 @@ class FleetSyncGuard:
                 )
                 with direct_urlopen(req, timeout=timeout_sec) as resp:
                     if resp.status == 200:
-                        raw = resp.read().decode("utf-8", errors="ignore")
+                        raw = resp.read(MAX_PEER_HTTP_BODY_BYTES).decode("utf-8", errors="ignore")
                         if raw.strip().startswith("{"):
                             self.ingest_peer_record(json.loads(raw), sender_ip=ip)
                         return True
@@ -1025,7 +1086,7 @@ class FleetSyncGuard:
                 req = urllib.request.Request(self._peer_url(ip, port, "/peer-lease"), method="GET")
                 with direct_urlopen(req, timeout=timeout_sec) as resp:
                     if resp.status == 200:
-                        raw = resp.read().decode("utf-8", errors="ignore")
+                        raw = resp.read(MAX_PEER_HTTP_BODY_BYTES).decode("utf-8", errors="ignore")
                         if raw.strip().startswith("{"):
                             self.ingest_peer_record(json.loads(raw), sender_ip=ip)
             except Exception:
@@ -1254,7 +1315,6 @@ class FleetSyncGuard:
         if state_path is None and sig == self._last_persisted_sig and os.path.isfile(target_path):
             return False
         try:
-            os.makedirs(os.path.dirname(target_path), exist_ok=True)
             out = {
                 "enabled": bool(self._enabled),
                 "self_node": self_badge,
@@ -1262,20 +1322,7 @@ class FleetSyncGuard:
                 "email_nodes": email_nodes,
                 "updated_at": int(time.time() if now_ts is None else now_ts),
             }
-            tmp_path = f"{target_path}.tmp.{os.getpid()}.{threading.get_ident()}"
-            try:
-                with open(tmp_path, "w", encoding="utf-8") as f:
-                    json.dump(out, f, ensure_ascii=False, indent=2)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(tmp_path, target_path)
-            except Exception:
-                try:
-                    if os.path.exists(tmp_path):
-                        os.remove(tmp_path)
-                except OSError:
-                    pass
-                raise
+            atomic_write_json(target_path, out, mode=0o600, fsync=True)
             if state_path is None:
                 self._last_persisted_sig = sig
             return True
@@ -1357,55 +1404,56 @@ class FleetSyncGuard:
             uid = self.node_uid
             self._state_epoch += 1
             epoch = self._state_epoch
-        bundle_v = 2 if shared_secret is not None else 1
-        now_ts = int(time.time())
-        if not state_enabled or exp_fn is None:
+            self._persist_state_epoch(epoch)
+            bundle_v = 2 if shared_secret is not None else 1
+            now_ts = int(time.time())
+            if not state_enabled or exp_fn is None:
+                return {
+                    "v": bundle_v,
+                    "node_uid": uid,
+                    "state_epoch": epoch,
+                    "digest": "",
+                    "items": [],
+                    "ts": now_ts,
+                }
+            try:
+                raw_states = exp_fn() or {}
+            except Exception:
+                raw_states = {}
+            items: List[Dict[str, str]] = []
+            digest_rows: List[str] = []
+            for em, raw_acc in raw_states.items():
+                em_l = str(em or "").strip().lower()
+                if not em_l or not isinstance(raw_acc, dict):
+                    continue
+                fp = email_fingerprint(em_l)
+                sync_st = extract_syncable_account_state(raw_acc)
+                if shared_secret is not None:
+                    blob = encrypt_account_sync_record_v2(em_l, sync_st, shared_secret, uid, epoch)
+                    wire_st = sync_st
+                else:
+                    wire_st = strip_credential_fields_for_v1(sync_st)
+                    raw_blob = encrypt_account_sync_record(em_l, wire_st)
+                    blob = f"v1:{raw_blob}" if raw_blob else ""
+                if blob:
+                    items.append({"fp": fp, "blob": blob})
+                    digest_rows.append(
+                        f"{fp}:{int(wire_st.get('validation_updated_ts') or 0)}:"
+                        f"{int(wire_st.get('credentials_updated_ts') or 0)}:"
+                        f"{int(wire_st.get('last_refreshed_ts') or 0)}:"
+                        f"{1 if wire_st.get('validation_blocked') else 0}:"
+                        f"{int(wire_st.get('last_warmup_ts') or 0)}"
+                    )
+            digest_rows.sort()
+            digest = hashlib.sha256("|".join(digest_rows).encode("utf-8")).hexdigest()[:16] if digest_rows else ""
             return {
                 "v": bundle_v,
                 "node_uid": uid,
                 "state_epoch": epoch,
-                "digest": "",
-                "items": [],
+                "digest": digest,
+                "items": items,
                 "ts": now_ts,
             }
-        try:
-            raw_states = exp_fn() or {}
-        except Exception:
-            raw_states = {}
-        items: List[Dict[str, str]] = []
-        digest_rows: List[str] = []
-        for em, raw_acc in raw_states.items():
-            em_l = str(em or "").strip().lower()
-            if not em_l or not isinstance(raw_acc, dict):
-                continue
-            fp = email_fingerprint(em_l)
-            sync_st = extract_syncable_account_state(raw_acc)
-            if shared_secret is not None:
-                blob = encrypt_account_sync_record_v2(em_l, sync_st, shared_secret, uid, epoch)
-                wire_st = sync_st
-            else:
-                wire_st = strip_credential_fields_for_v1(sync_st)
-                raw_blob = encrypt_account_sync_record(em_l, wire_st)
-                blob = f"v1:{raw_blob}" if raw_blob else ""
-            if blob:
-                items.append({"fp": fp, "blob": blob})
-                digest_rows.append(
-                    f"{fp}:{int(wire_st.get('validation_updated_ts') or 0)}:"
-                    f"{int(wire_st.get('credentials_updated_ts') or 0)}:"
-                    f"{int(wire_st.get('last_refreshed_ts') or 0)}:"
-                    f"{1 if wire_st.get('validation_blocked') else 0}:"
-                    f"{int(wire_st.get('last_warmup_ts') or 0)}"
-                )
-        digest_rows.sort()
-        digest = hashlib.sha256("|".join(digest_rows).encode("utf-8")).hexdigest()[:16] if digest_rows else ""
-        return {
-            "v": bundle_v,
-            "node_uid": uid,
-            "state_epoch": epoch,
-            "digest": digest,
-            "items": items,
-            "ts": now_ts,
-        }
 
     def ingest_account_sync_bundle(
         self,
@@ -1417,12 +1465,15 @@ class FleetSyncGuard:
             return 0
         if sender_ip and not is_allowed_lan_or_vlan_ip(sender_ip):
             return 0
+        puid = str(bundle.get("node_uid") or "").strip()
         with self._lock:
             if not (self._enabled and self._state_sync_enabled):
                 return 0
             apply_fn = self._apply_account_states_fn
             self_uid = self.node_uid
-        puid = str(bundle.get("node_uid") or "").strip()
+            require_v2 = self.require_v2
+            legacy_allowlist = set(self._legacy_v1_allowlist)
+            is_latched_v2_peer = bool(puid and puid in self._verified_v2_peers)
         if puid and puid == self_uid:
             return 0
         raw_items = bundle.get("items")
@@ -1446,11 +1497,13 @@ class FleetSyncGuard:
                 prev_epoch, prev_ts = self._peer_state_epochs.get(puid, (0, 0.0))
             clock_ok = (
                 bundle_ts > 0.0
-                and (now_ts - bundle_ts) <= FLEET_CLOCK_ROLLBACK_MAX_SEC
+                and abs(now_ts - bundle_ts) <= FLEET_CLOCK_ROLLBACK_MAX_SEC
                 and (prev_ts <= 0.0 or (prev_ts - bundle_ts) <= FLEET_CLOCK_ROLLBACK_MAX_SEC)
             )
             if bundle_epoch > prev_epoch and clock_ok:
                 v2_allowed = True
+
+        v1_allowed = (not require_v2 or puid in legacy_allowlist) and (not is_latched_v2_peer or puid in legacy_allowlist)
 
         fp_map = self._get_fp_to_email_map()
         decrypted: Dict[str, Dict[str, Any]] = {}
@@ -1471,12 +1524,15 @@ class FleetSyncGuard:
                     decrypted[em_l] = st
                     v2_verified = True
             else:
+                if not v1_allowed:
+                    continue
                 st = decrypt_account_sync_record(em_l, blob)
                 if isinstance(st, dict):
                     decrypted[em_l] = sanitize_v1_inbound_state(st)
 
         if v2_verified and puid:
             with self._lock:
+                self._verified_v2_peers.add(puid)
                 prev_epoch, _ = self._peer_state_epochs.get(puid, (0, 0.0))
                 if bundle_epoch > prev_epoch:
                     self._peer_state_epochs[puid] = (bundle_epoch, bundle_ts)
@@ -1535,7 +1591,7 @@ class FleetSyncGuard:
                 )
                 with direct_urlopen(req, timeout=timeout_sec) as resp:
                     if resp.status == 200:
-                        raw = resp.read().decode("utf-8", errors="ignore")
+                        raw = resp.read(MAX_PEER_HTTP_BODY_BYTES).decode("utf-8", errors="ignore")
                         if raw.strip().startswith("{"):
                             peer_bundle = json.loads(raw)
                             cnt = self.ingest_account_sync_bundle(peer_bundle, sender_ip=ip)
@@ -1688,9 +1744,18 @@ class FleetSyncGuard:
         try:
             self._http_server = _ReusableHTTPServer((bind_host, self.port), _FleetHandler)
             self.port = int(self._http_server.server_address[1])
-            threading.Thread(target=self._http_server.serve_forever, daemon=True, name="FleetHttpBeacon").start()
+            self._http_thread = threading.Thread(
+                target=self._http_server.serve_forever, daemon=True, name="FleetHttpBeacon"
+            )
+            self._http_thread.start()
         except Exception as e:
-            logger.warning(f"Fleet HTTP beacon bind skipped on port {self.port}: {e}")
+            logger.warning(f"Fleet HTTP beacon bind failed on port {self.port}: {e}")
+            with self._lock:
+                self._http_server = None
+                self._http_thread = None
+                self._started = False
+                self._enabled = False
+            return False
 
         # Start LAN UDP discovery listener
         if self.enable_udp_broadcast and self.port > 0:
@@ -1729,7 +1794,10 @@ class FleetSyncGuard:
                         except Exception:
                             continue
 
-                threading.Thread(target=_udp_listen, daemon=True, name="FleetUdpDiscovery").start()
+                self._udp_thread = threading.Thread(
+                    target=_udp_listen, daemon=True, name="FleetUdpDiscovery"
+                )
+                self._udp_thread.start()
             except Exception as e:
                 logger.debug(f"Fleet UDP listener bind skipped on port {self.port}: {e}")
 
@@ -1759,7 +1827,8 @@ class FleetSyncGuard:
                 except Exception:
                     pass
 
-        threading.Thread(target=_hb_loop, daemon=True, name="FleetHeartbeat").start()
+        self._hb_thread = threading.Thread(target=_hb_loop, daemon=True, name="FleetHeartbeat")
+        self._hb_thread.start()
         return True
 
     def stop(self) -> None:
@@ -1773,6 +1842,10 @@ class FleetSyncGuard:
             self._http_server = None
             usock = self._udp_sock
             self._udp_sock = None
+            threads = [self._http_thread, self._udp_thread, self._hb_thread]
+            self._http_thread = None
+            self._udp_thread = None
+            self._hb_thread = None
         if srv is not None:
             try:
                 srv.shutdown()
@@ -1784,6 +1857,13 @@ class FleetSyncGuard:
                 usock.close()
             except Exception:
                 pass
+        cur_thread = threading.current_thread()
+        for t in threads:
+            if t is not None and t is not cur_thread and t.is_alive():
+                try:
+                    t.join(timeout=2.0)
+                except Exception:
+                    pass
         self.persist_fleet_state()
 
 

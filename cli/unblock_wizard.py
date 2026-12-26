@@ -30,9 +30,9 @@ try:
         ACCOUNTS_HUB_FILE,
         ANTIGRAVITY_TOOLS_ACCOUNTS_DIR,
         NATIVE_OAUTH_USER_AGENT,
-        atomic_write_json,
         _safe_decode_resp
     )
+    from core.fs_atomic import HubAccountsFileLock, atomic_write_json
 except ImportError:
     # 兼容脚本直接独立执行
     sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -42,9 +42,9 @@ except ImportError:
         ACCOUNTS_HUB_FILE,
         ANTIGRAVITY_TOOLS_ACCOUNTS_DIR,
         NATIVE_OAUTH_USER_AGENT,
-        atomic_write_json,
         _safe_decode_resp
     )
+    from core.fs_atomic import HubAccountsFileLock, atomic_write_json
 
 QUOTA_SUMMARY_ENDPOINT = "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"
 PROFILES_BASE_DIR = os.path.join(BASE_DATA_DIR, "browser_profiles")
@@ -106,14 +106,13 @@ def get_blocked_accounts() -> List[Dict[str, Any]]:
     return blocked
 
 
-def fetch_fresh_validation_url(access_token: str) -> Tuple[bool, str]:
+def probe_validation_status(access_token: str) -> Tuple[bool, str, str]:
     """
-    轻量嗅探 Google 配额接口：
-    若已解封 -> 返回 (True, "")
-    若仍拦截 -> 实时提取最新、未过期的 validation_url (含动态 plt 令牌)
+    轻量嗅探 Google 配额接口，区分 401/429/403/网络错误：
+    返回 (is_unblocked, validation_url, reason_code)。
     """
     if not access_token:
-        return False, ""
+        return False, "", "missing_token"
 
     req = urllib.request.Request(
         QUOTA_SUMMARY_ENDPOINT,
@@ -127,9 +126,13 @@ def fetch_fresh_validation_url(access_token: str) -> Tuple[bool, str]:
     )
     ctx = ssl.create_default_context()
     try:
-        with urllib.request.urlopen(req, timeout=8, context=ctx) as resp:
-            return True, ""
+        with urllib.request.urlopen(req, timeout=8, context=ctx):
+            return True, "", "ok"
     except urllib.error.HTTPError as e:
+        if e.code == 401:
+            return False, "", "http_401"
+        if e.code == 429:
+            return False, "", "http_429"
         if e.code == 403:
             body = _safe_decode_resp(e.read())
             try:
@@ -138,26 +141,56 @@ def fetch_fresh_validation_url(access_token: str) -> Tuple[bool, str]:
                     if det.get("reason") == "VALIDATION_REQUIRED":
                         url = det.get("metadata", {}).get("validation_url", "")
                         if url:
-                            return False, url
+                            return False, url, "validation_required"
             except Exception:
                 pass
-        return False, ""
+            return False, "", "http_403"
+        return False, "", f"http_{e.code}"
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return False, "", "network_error"
     except Exception:
-        return False, ""
+        return False, "", "network_error"
+
+
+def fetch_fresh_validation_url(access_token: str) -> Tuple[bool, str]:
+    """
+    轻量嗅探 Google 配额接口：
+    若已解封 -> 返回 (True, "")
+    若仍拦截 -> 实时提取最新、未过期的 validation_url (含动态 plt 令牌)
+    """
+    is_ok, url, reason = probe_validation_status(access_token)
+    if not is_ok and reason in ("http_401", "http_429", "network_error"):
+        reason_hints = {
+            "http_401": "HTTP 401 (凭据已失效或需重新授权)",
+            "http_429": "HTTP 429 (请求触发限流，请稍后重试)",
+            "network_error": "网络超时或连接异常",
+        }
+        print(f"⚠️ 探测解封状态失败: {reason_hints[reason]}")
+    return is_ok, url
 
 
 def make_smart_chooser_url(email: str, raw_url: str) -> str:
     """
     封装为 Google AccountChooser 定向路由链接：
-    1. 自动携带 Email 与 authuser 参数，强制浏览器切换到目标账号上下文；
+    1. 使用 urllib.parse 安全写入 authuser 参数，强制浏览器切换到目标账号上下文；
     2. 彻底杜绝多账号登录 Cookie 错位导致的 500 报错。
     """
-    if "&authuser" in raw_url:
-        fixed_raw = raw_url.replace("&authuser", f"&authuser={urllib.parse.quote(email)}")
-    else:
-        fixed_raw = f"{raw_url}&authuser={urllib.parse.quote(email)}"
-
-    return f"https://accounts.google.com/AccountChooser?Email={urllib.parse.quote(email)}&continue={urllib.parse.quote(fixed_raw)}"
+    parsed = urllib.parse.urlsplit(str(raw_url or "").strip())
+    qsl = [
+        (k, v)
+        for (k, v) in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+        if k.lower() != "authuser"
+    ]
+    qsl.append(("authuser", email))
+    fixed_raw = urllib.parse.urlunsplit((
+        parsed.scheme,
+        parsed.netloc,
+        parsed.path,
+        urllib.parse.urlencode(qsl),
+        parsed.fragment,
+    ))
+    chooser_qs = urllib.parse.urlencode({"Email": email, "continue": fixed_raw})
+    return f"https://accounts.google.com/AccountChooser?{chooser_qs}"
 
 
 def launch_isolated_browser(email: str, target_url: str, browser: str = "Google Chrome") -> bool:
@@ -192,19 +225,24 @@ def launch_isolated_browser(email: str, target_url: str, browser: str = "Google 
 
 
 def clear_account_block_state(acc_dict: Dict[str, Any]):
-    """解封成功：原子清除本地 json 与 Hub 状态"""
+    """解封成功：加锁原子清除本地 json 与 Hub 状态，并写入 validation_updated_ts 防 LWW 回弹"""
     email = acc_dict["email"]
     mgr = AntigravityPhysicalManager()
+    now_ts = int(time.time())
 
-    # 1. 清除 Hub 数据库状态
+    # 1. 加锁清除 Hub 数据库状态
     try:
-        hub_data = mgr.load_hub_accounts()
-        if email in hub_data.get("accounts", {}):
-            hub_data["accounts"][email]["validation_blocked"] = False
-            hub_data["accounts"][email]["validation_url"] = None
-            hub_data["accounts"][email]["validation_blocked_reason"] = None
-            mgr.save_hub_accounts(hub_data)
-            print(f"🎉 账号 {email} Hub 风控标记已成功清除！")
+        with HubAccountsFileLock(base_dir=BASE_DATA_DIR, timeout_sec=15.0):
+            hub_data = mgr.load_hub_accounts()
+            if email in hub_data.get("accounts", {}):
+                acc = hub_data["accounts"][email]
+                acc["validation_blocked"] = False
+                acc["validation_url"] = None
+                acc["validation_blocked_reason"] = None
+                acc["validation_cooldown_until"] = 0
+                acc["validation_updated_ts"] = now_ts
+                mgr.save_hub_accounts(hub_data)
+                print(f"🎉 账号 {email} Hub 风控标记已成功清除！")
     except Exception as e:
         print(f"❌ 清除 Hub 状态异常: {e}")
 
@@ -217,6 +255,7 @@ def clear_account_block_state(acc_dict: Dict[str, Any]):
             d["validation_blocked"] = False
             d["validation_url"] = None
             d["validation_blocked_reason"] = None
+            d["validation_updated_ts"] = now_ts
             atomic_write_json(fp, d)
             print(f"🎉 账号 {email} 本地配置文件风控标记已成功物理清除！")
         except Exception as e:

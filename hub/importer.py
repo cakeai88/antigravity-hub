@@ -39,12 +39,13 @@ from core.credential_contract import (
     normalize_oauth_channel,
     read_active_system_credential,
 )
-from core.switch_hardening import HubAccountsFileLock
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] [HubImport] %(message)s"
+from core.fs_atomic import (
+    HubAccountsFileLock,
+    StorageCorruptError,
+    atomic_write_json as _fs_atomic_write_json,
+    read_json_strict,
 )
+
 logger = logging.getLogger("HubImport")
 
 BASE_DATA_DIR = os.environ.get("ANTIGRAVITY_HUB_DIR", os.path.expanduser("~/.antigravity_hub"))
@@ -86,15 +87,20 @@ except Exception:
     NATIVE_OAUTH_USER_AGENT = "antigravity/2.36.0 linux/amd64"
 
 
+def _resolve_lock_base_dir(accounts_file: str) -> str:
+    """根据目标账本路径与当前环境变量动态推导 HubAccountsFileLock 所在根目录。"""
+    if accounts_file:
+        abs_path = os.path.abspath(os.path.expanduser(accounts_file))
+        parent = os.path.dirname(abs_path)
+        if os.path.basename(parent) == "data":
+            return os.path.dirname(parent)
+        return parent
+    return os.environ.get("ANTIGRAVITY_HUB_DIR") or BASE_DATA_DIR
+
+
 def _atomic_write_json(file_path: str, data: Any, indent: int = 2) -> bool:
     try:
-        os.makedirs(os.path.dirname(os.path.abspath(file_path)), exist_ok=True)
-        tmp_path = f"{file_path}.tmp.{os.getpid()}.{time.time()}"
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=indent, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, file_path)
+        _fs_atomic_write_json(file_path, data, mode=0o600, fsync=True, indent=indent, ensure_ascii=False)
         return True
     except Exception as e:
         logger.error(f"原子写入 {file_path} 失败: {e}")
@@ -957,17 +963,34 @@ def import_accounts_payload_detailed(
     added_count = 0
     updated_count = 0
 
-    with HubAccountsFileLock(timeout=15.0):
-        # 读取现有数据
-        hub_data = {"active_email": "", "accounts": {}, "last_updated": int(time.time())}
-        if os.path.exists(accounts_file):
-            try:
-                with open(accounts_file, "r", encoding="utf-8") as f:
-                    hub_data = json.load(f)
-            except Exception:
-                pass
+    lock_base_dir = _resolve_lock_base_dir(accounts_file)
+    with HubAccountsFileLock(base_dir=lock_base_dir, timeout_sec=15.0):
+        # 严格读取现有账本：文件不存在允许初始化，但损坏/不可读时禁止静默重置清库
+        default_hub = {"active_email": "", "accounts": {}, "last_updated": int(time.time())}
+        try:
+            hub_data = read_json_strict(
+                accounts_file,
+                missing_ok=True,
+                default=default_hub,
+                expect_type=dict,
+            )
+        except (StorageCorruptError, OSError) as exc:
+            logger.error(f"拒绝覆盖损坏或不可读的账本 {accounts_file}: {exc}")
+            return {
+                "ok": False,
+                "added": 0,
+                "updated": 0,
+                "skipped": res["skipped_count"],
+                "duplicate": res["duplicate_count"],
+                "detected_format": res["detected_format"],
+                "emails": [],
+                "warnings": res["warnings"],
+                "message": f"账号底表损坏或不可读，已中止导入以防止数据覆盖: {exc}",
+            }
 
-        existing_accounts = hub_data.get("accounts", {})
+        existing_accounts = hub_data.get("accounts")
+        if not isinstance(existing_accounts, dict):
+            existing_accounts = {}
 
         for email, new_rec in parsed.items():
             if email in existing_accounts:
@@ -1222,7 +1245,8 @@ def exchange_oauth_code_and_ingest(
 
     if not email:
         try:
-            t_url = f"https://oauth2.googleapis.com/tokeninfo?access_token={access_token}"
+            t_qs = urllib.parse.urlencode({"access_token": access_token})
+            t_url = f"https://oauth2.googleapis.com/tokeninfo?{t_qs}"
             t_req = urllib.request.Request(t_url, headers={"User-Agent": NATIVE_OAUTH_USER_AGENT})
             with urllib.request.urlopen(t_req, timeout=8, context=ctx) as t_resp:
                 t_info = json.loads(t_resp.read().decode("utf-8"))
@@ -1318,7 +1342,8 @@ def ingest_system_keychain_or_creds(accounts_file: str = HUB_ACCOUNTS_FILE) -> T
     # 2. 探测 Token 所属邮箱
     if at and not detected_email:
         try:
-            t_url = f"https://oauth2.googleapis.com/tokeninfo?access_token={at}"
+            t_qs = urllib.parse.urlencode({"access_token": at})
+            t_url = f"https://oauth2.googleapis.com/tokeninfo?{t_qs}"
             req = urllib.request.Request(t_url, headers={"User-Agent": "AntigravityHub/2.28"})
             ctx = ssl.create_default_context()
             with urllib.request.urlopen(req, timeout=3, context=ctx) as r:
@@ -1397,9 +1422,8 @@ def legacy_import_antigravity_tools(accounts_file: str = HUB_ACCOUNTS_FILE) -> b
         ok, added, updated, _ = import_accounts_payload(records, accounts_file=accounts_file)
         if ok and ext_idx.get("active_email"):
             try:
-                with HubAccountsFileLock(timeout=15.0):
-                    with open(accounts_file, "r", encoding="utf-8") as f:
-                        cur = json.load(f)
+                with HubAccountsFileLock(base_dir=_resolve_lock_base_dir(accounts_file), timeout_sec=15.0):
+                    cur = read_json_strict(accounts_file, missing_ok=False, expect_type=dict)
                     if ext_idx["active_email"] in cur.get("accounts", {}):
                         cur["active_email"] = ext_idx["active_email"]
                         _atomic_write_json(accounts_file, cur)
