@@ -324,66 +324,76 @@ def _is_pid_alive(pid: int) -> bool:
 
 def replay_incomplete_switch_journal(hub_dir: str = BASE_DATA_DIR) -> Dict[str, Any]:
     """进程启动辅助：无未完成切号日志则秒返；否则清理残留备份并回滚未提交事务态"""
-    journal_path = get_switch_journal_path(hub_dir)
-    if not os.path.isfile(journal_path):
-        return {"replayed": False, "status": "clean"}
-    try:
-        with open(journal_path, "r", encoding="utf-8") as f:
-            journal = json.load(f)
-    except Exception:
-        try:
-            os.remove(journal_path)
-        except OSError:
-            pass
-        return {"replayed": False, "status": "corrupt_cleaned"}
-
-    if not isinstance(journal, dict):
-        try:
-            os.remove(journal_path)
-        except OSError:
-            pass
-        return {"replayed": False, "status": "corrupt_cleaned"}
-
-    try:
-        owner_pid = int(journal.get("pid") or 0)
-    except (TypeError, ValueError):
-        owner_pid = 0
-    if owner_pid > 0 and owner_pid != os.getpid() and _is_pid_alive(owner_pid):
-        return {"replayed": False, "status": "active_other_pid", "pid": owner_pid}
-
-    backup_path = str(journal.get("state_vscdb_backup_path") or "").strip()
-    target_db = str(journal.get("state_vscdb_path") or "").strip()
-    db_restored = False
-    if backup_path and os.path.isfile(backup_path):
-        if target_db:
-            db_restored = restore_sqlite_db_safe(backup_path, target_db)
-        try:
-            os.remove(backup_path)
-        except OSError:
-            pass
-
     resolved = os.path.abspath(os.path.expanduser(hub_dir or BASE_DATA_DIR))
     base_dir = os.path.dirname(resolved) if os.path.basename(os.path.normpath(resolved)) == "data" else resolved
-    try:
-        store = SwitchStateStore(base_dir=base_dir)
-        if store.is_switching():
-            epoch = int(journal.get("switch_epoch") or 0)
-            switch_id = str(journal.get("switch_id") or "")
-            store.rollback_switch(epoch, error="recovered_from_incomplete_journal", switch_id=switch_id)
-    except Exception as ex:
-        logger.warning(f"⚠️ 启动恢复 SwitchStateStore 异常: {ex}")
+    lock_path = os.path.join(base_dir, "locks", "keychain.lock")
+    with KeychainFileLock(lock_file=lock_path, timeout=5.0):
+        journal_path = get_switch_journal_path(hub_dir)
+        if not os.path.isfile(journal_path):
+            return {"replayed": False, "status": "clean"}
+        try:
+            with open(journal_path, "r", encoding="utf-8") as f:
+                journal = json.load(f)
+        except Exception:
+            try:
+                os.remove(journal_path)
+            except OSError:
+                pass
+            return {"replayed": False, "status": "corrupt_cleaned"}
 
-    try:
-        os.remove(journal_path)
-    except OSError:
-        pass
-    return {
-        "replayed": True,
-        "status": "rolled_back",
-        "target_email": str(journal.get("target_email") or ""),
-        "switch_id": str(journal.get("switch_id") or ""),
-        "db_restored": db_restored,
-    }
+        if not isinstance(journal, dict):
+            try:
+                os.remove(journal_path)
+            except OSError:
+                pass
+            return {"replayed": False, "status": "corrupt_cleaned"}
+
+        try:
+            owner_pid = int(journal.get("pid") or 0)
+        except (TypeError, ValueError):
+            owner_pid = 0
+        if owner_pid > 0 and owner_pid != os.getpid() and _is_pid_alive(owner_pid):
+            return {"replayed": False, "status": "active_other_pid", "pid": owner_pid}
+
+        backup_path = str(journal.get("state_vscdb_backup_path") or "").strip()
+        target_db = str(journal.get("state_vscdb_path") or "").strip()
+        db_restored = False
+        if backup_path and os.path.isfile(backup_path):
+            if target_db:
+                db_restored = restore_sqlite_db_safe(backup_path, target_db)
+                if not db_restored:
+                    return {
+                        "replayed": False,
+                        "status": "deferred_ide_running",
+                        "target_email": str(journal.get("target_email") or ""),
+                        "switch_id": str(journal.get("switch_id") or ""),
+                        "db_restored": False,
+                    }
+            try:
+                os.remove(backup_path)
+            except OSError:
+                pass
+
+        try:
+            store = SwitchStateStore(base_dir=base_dir)
+            if store.is_switching():
+                epoch = int(journal.get("switch_epoch") or 0)
+                switch_id = str(journal.get("switch_id") or "")
+                store.rollback_switch(epoch, error="recovered_from_incomplete_journal", switch_id=switch_id)
+        except Exception as ex:
+            logger.warning(f"⚠️ 启动恢复 SwitchStateStore 异常: {ex}")
+
+        try:
+            os.remove(journal_path)
+        except OSError:
+            pass
+        return {
+            "replayed": True,
+            "status": "rolled_back",
+            "target_email": str(journal.get("target_email") or ""),
+            "switch_id": str(journal.get("switch_id") or ""),
+            "db_restored": db_restored,
+        }
 
 
 def clear_unified_session_slot(
@@ -806,6 +816,23 @@ class AntigravityPhysicalManager:
                     except Exception as e:
                         logger.error(f"❌ 执行 secret-tool [{col_name}] 异常: {e}")
                         time.sleep(0.05 * attempt)
+                    finally:
+                        if p is not None:
+                            if p.poll() is None:
+                                try:
+                                    p.kill()
+                                except OSError:
+                                    pass
+                                try:
+                                    p.wait(timeout=2)
+                                except Exception:
+                                    pass
+                            for stream in (p.stdin, p.stdout, p.stderr):
+                                if stream is not None:
+                                    try:
+                                        stream.close()
+                                    except OSError:
+                                        pass
 
         if success_count > 0:
             logger.info(f"🔑 [Linux secret-tool] 凭据已成功同步写入密钥环集合 ({success_count}/2): {email} (expiry={clean_expiry})")

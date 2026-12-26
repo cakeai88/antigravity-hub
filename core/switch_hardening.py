@@ -220,7 +220,7 @@ def restore_sqlite_db_safe(
     try:
         ide_active = bool(is_ide_running()) if is_ide_running is not None else bool(probe_language_server_pids())
     except Exception:
-        ide_active = False
+        ide_active = True
     if ide_active:
         logger.warning(f"⚠️ 检测到存活 IDE/language_server 正在运行，跳过回滚 {target_path} 以防损坏 SQLite")
         return False
@@ -271,6 +271,13 @@ def restore_sqlite_db_safe(
             with open(tmp_restore, "rb") as f_sync:
                 os.fsync(f_sync.fileno())
             os.replace(tmp_restore, target_path)
+            for suffix in ("-wal", "-shm"):
+                wal_path = f"{target_path}{suffix}"
+                if os.path.exists(wal_path):
+                    try:
+                        os.remove(wal_path)
+                    except OSError:
+                        pass
             return True
         except Exception as copy_exc:
             logger.warning(f"回退文件恢复 {target_path} 失败: {copy_exc}")
@@ -868,7 +875,7 @@ class SwitchStateStore:
         target_email: str,
         old_ls_pids: Iterable[Any] = (),
         ttl_sec: float = 30.0,
-        allow_override: bool = True,
+        allow_override: bool = False,
     ) -> Dict[str, Any]:
         """开启新一轮切号事务，检查活跃切换防并发重入，单调递增 switch_epoch 并记录当前 PID 与截止时间。"""
         with self._lock():
@@ -876,7 +883,7 @@ class SwitchStateStore:
             now = time.time()
             if self._is_switching_unlocked(cur, now_ts=now):
                 cur_pid = int(cur.get("pid") or 0)
-                if cur_pid != os.getpid() or not allow_override:
+                if cur_pid != os.getpid() and not allow_override:
                     raise RuntimeError(
                         f"Switch already in progress (epoch={cur.get('switch_epoch')}, pid={cur_pid})"
                     )

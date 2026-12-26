@@ -203,12 +203,13 @@ def read_json_quarantine(
             expect_type=expect_type,
         )
     except StorageCorruptError as exc:
-        quarantine_path = f"{path}.corrupt.{int(time.time())}"
+        real = os.path.realpath(path)
+        quarantine_path = f"{real}.corrupt.{int(time.time())}"
         try:
-            os.rename(path, quarantine_path)
-            logger.warning("Quarantined corrupt cache %s to %s: %s", path, quarantine_path, exc)
+            os.replace(real, quarantine_path)
+            logger.warning("Quarantined corrupt cache %s to %s: %s", real, quarantine_path, exc)
         except OSError as rename_err:
-            logger.warning("Failed to quarantine corrupt cache %s: %s (orig: %s)", path, rename_err, exc)
+            logger.warning("Failed to quarantine corrupt cache %s: %s (orig: %s)", real, rename_err, exc)
         return _default_for_missing(default, expect_type)
 
 
@@ -230,12 +231,13 @@ def ensure_one_time_backup(
 
 
 class _LockSlot:
-    __slots__ = ("rlock", "fd", "count")
+    __slots__ = ("rlock", "fd", "count", "owner")
 
     def __init__(self) -> None:
         self.rlock = threading.RLock()
         self.fd: Optional[int] = None
         self.count: int = 0
+        self.owner: Optional[int] = None
 
 
 _SLOTS_GUARD = threading.Lock()
@@ -280,6 +282,7 @@ class ReentrantFileLock:
 
             if fcntl is None:
                 self._slot.count = 1
+                self._slot.owner = threading.get_ident()
                 return True
 
             parent = os.path.dirname(self.lock_path)
@@ -316,27 +319,30 @@ class ReentrantFileLock:
 
             self._slot.fd = fd
             self._slot.count = 1
+            self._slot.owner = threading.get_ident()
             return True
         except BaseException:
             self._slot.rlock.release()
             raise
 
     def release(self) -> None:
-        if self._slot.count <= 0:
+        if self._slot.owner != threading.get_ident() or self._slot.count <= 0:
             return
         try:
             self._slot.count -= 1
-            if self._slot.count == 0 and self._slot.fd is not None:
-                fd = self._slot.fd
-                self._slot.fd = None
-                try:
-                    if fcntl is not None:
-                        fcntl.flock(fd, fcntl.LOCK_UN)
-                finally:
+            if self._slot.count == 0:
+                self._slot.owner = None
+                if self._slot.fd is not None:
+                    fd = self._slot.fd
+                    self._slot.fd = None
                     try:
-                        os.close(fd)
-                    except OSError:
-                        pass
+                        if fcntl is not None:
+                            fcntl.flock(fd, fcntl.LOCK_UN)
+                    finally:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
         finally:
             self._slot.rlock.release()
 

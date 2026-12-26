@@ -325,7 +325,7 @@ def find_live_daemon_entries(daemon_dir: Optional[str] = None) -> List[Dict[str,
             if _is_in_real_daemon_dir(jf):
                 if not cmdline and ps_meta is None:
                     cmdline = _read_pid_cmdline(pid_int)
-                if cmdline and "language_server" not in cmdline.lower():
+                if not cmdline or "language_server" not in cmdline.lower():
                     continue
 
             # 5. 可选启动时间核验, 避免 PID 复用误命中

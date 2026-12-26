@@ -353,7 +353,7 @@ def classify_http_403(
 ) -> Dict[str, Any]:
     """
     全局唯一 HTTP 403/429 分类函数，严格优先级：
-    AICODE_SCOPE_MISSING -> VALIDATION_REQUIRED -> UNSUPPORTED_LOCATION -> TOS_VIOLATION -> RATE_LIMITED -> UNKNOWN
+    AICODE_SCOPE_MISSING -> UNSUPPORTED_LOCATION -> 结构化 hard_tos_reasons -> VALIDATION_REQUIRED -> TOS_VIOLATION -> RATE_LIMITED -> UNKNOWN
     """
     raw = str(body or "")
     low = raw.lower()
@@ -390,24 +390,7 @@ def classify_http_403(
             "cooldown_sec": 0,
         }
 
-    # 2. VALIDATION_REQUIRED（严格优先于 TOS_VIOLATION，防止文末条款链接导致误封）
-    val_markers = (
-        "validation_required",
-        "validation_url",
-        "verify your account",
-        "verification required",
-    )
-    if any(mk in combined for mk in val_markers):
-        val_url = _extract_validation_url(raw, parsed)
-        return {
-            "kind": "validation_required",
-            "reason": "VALIDATION_REQUIRED",
-            "validation_url": val_url or "",
-            "permanent_ban": False,
-            "cooldown_sec": VALIDATION_COOLDOWN_SECONDS,
-        }
-
-    # 3. UNSUPPORTED_LOCATION（地区受限，不标永久封禁）
+    # 2. UNSUPPORTED_LOCATION（地区受限，不标永久封禁）
     loc_markers = (
         "unsupported_location",
         "location_unsupported",
@@ -426,7 +409,41 @@ def classify_http_403(
             "cooldown_sec": 0,
         }
 
-    # 4. TOS_VIOLATION（高置信封禁）
+    # 3. 结构化 hard_tos_reasons（reason_blob 命中硬封禁原因，优先于泛化验证文案）
+    hard_tos_reasons = (
+        "tos_violation",
+        "terms_of_service_violation",
+        "account_suspended",
+        "account_disabled",
+        "user_suspended",
+        "abuse_detected",
+    )
+    if any(rk in reason_blob for rk in hard_tos_reasons):
+        return {
+            "kind": "tos_banned",
+            "reason": "TOS_VIOLATION",
+            "validation_url": None,
+            "permanent_ban": True,
+            "cooldown_sec": 0,
+        }
+
+    # 4. VALIDATION_REQUIRED（裸 "validation_url" 必须要求提取到非空 URL）
+    val_url = _extract_validation_url(raw, parsed)
+    strong_val_markers = (
+        "validation_required",
+        "verify your account",
+        "verification required",
+    )
+    if any(mk in combined for mk in strong_val_markers) or ("validation_url" in combined and bool(val_url)):
+        return {
+            "kind": "validation_required",
+            "reason": "VALIDATION_REQUIRED",
+            "validation_url": val_url or "",
+            "permanent_ban": False,
+            "cooldown_sec": VALIDATION_COOLDOWN_SECONDS,
+        }
+
+    # 5. TOS_VIOLATION（高置信封禁）
     tos_markers = (
         "tos_violation",
         "terms_of_service_violation",
@@ -449,7 +466,7 @@ def classify_http_403(
             "cooldown_sec": 0,
         }
 
-    # 5. RATE_LIMITED
+    # 6. RATE_LIMITED
     rate_markers = (
         "rate_limit",
         "rate limit",
@@ -458,7 +475,7 @@ def classify_http_403(
         "quota_exceeded",
     )
     retry_after = 0
-    if isinstance(headers, dict):
+    if headers and hasattr(headers, "items"):
         for hk, hv in headers.items():
             if str(hk).lower() == "retry-after":
                 retry_after = int(max(0.0, safe_float(hv, 0.0)))

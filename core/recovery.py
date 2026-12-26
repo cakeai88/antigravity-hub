@@ -26,6 +26,11 @@ import urllib.request
 import urllib.error
 from typing import Dict, Any, List, Optional
 
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
+
 from core.fs_atomic import atomic_write_json
 from core.time_utils import parse_iso_ts
 
@@ -732,17 +737,24 @@ class AntigravitySessionRecoveryManager:
             return False
         out = str(getattr(res, "stdout", "") or "").strip()
         err = str(getattr(res, "stderr", "") or "").strip()
+        if not out:
+            return False
         out_low = out.lower()
         err_low = err.lower()
-        error_markers = ("error", "failed", "exception", "timeout", "refused", "denied", "unauthorized", "invalid")
+        if out.startswith("{"):
+            try:
+                parsed = json.loads(out)
+                if isinstance(parsed, dict) and (parsed.get("success") is False or parsed.get("ok") is False):
+                    return False
+            except Exception:
+                pass
         if '"success": false' in out_low or '"success":false' in out_low or '"ok": false' in out_low or '"ok":false' in out_low:
+            return False
+        error_markers = ("error", "failed", "exception", "timeout", "refused", "denied", "unauthorized", "invalid")
+        if any(mk in out_low for mk in error_markers) or any(mk in err_low for mk in error_markers):
             return False
         if "sendmessage" in out_low or "success" in out_low or '"ok": true' in out_low or '"ok":true' in out_low:
             return True
-        if not out:
-            return False
-        if any(mk in out_low for mk in error_markers) or any(mk in err_low for mk in error_markers):
-            return False
         return True
 
     def deliver_resume_message_to_session(
@@ -759,57 +771,64 @@ class AntigravitySessionRecoveryManager:
             logger.error("❌ 未找到 language_server 二进制文件，无法投递接力消息")
             return False
 
-        # 防抖锁：同一 Session 15s 内不重复投递，使用 O_CREAT | O_EXCL 原子建锁
+        # 防抖锁：同一 Session 15s 内不重复投递，使用 fcntl.flock 在锁内校验时间戳
         lock_dir = self._get_recovery_locks_dir()
         os.makedirs(lock_dir, mode=0o700, exist_ok=True)
         safe_sid = re.sub(r"[^A-Za-z0-9_.-]", "_", str(session_id or ""))
         lock_file = os.path.join(lock_dir, f"{safe_sid}.lock")
-        now_ts = time.time()
-        if os.path.exists(lock_file):
-            try:
-                if now_ts - os.path.getmtime(lock_file) < 15.0:
-                    logger.info(f"🛡️ [防抖拦截] 会话 {session_id} 15s 内已投递过接力消息，跳过")
-                    return True
-                os.unlink(lock_file)
-            except FileNotFoundError:
-                pass
-            except OSError as exc:
-                logger.debug("清理过期接力锁失败 %s: %s", lock_file, exc)
-
-        lock_acquired = False
+        lock_fd: Optional[int] = None
         try:
-            fd = os.open(lock_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            lock_fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
+            if fcntl is not None:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            now_ts = time.time()
+            last_ts = 0.0
             try:
-                os.write(fd, f"{now_ts:.6f}\n".encode("ascii"))
-            finally:
-                os.close(fd)
-            lock_acquired = True
-        except FileExistsError:
-            logger.info(f"🛡️ [防抖拦截] 会话 {session_id} 正在由其他进程投递接力消息，跳过")
-            return True
+                os.lseek(lock_fd, 0, os.SEEK_SET)
+                raw_ts = os.read(lock_fd, 64).decode("ascii", errors="ignore").strip()
+                if raw_ts:
+                    last_ts = float(raw_ts)
+            except (OSError, ValueError):
+                last_ts = 0.0
+            if last_ts > 0.0 and (now_ts - last_ts) < 15.0:
+                logger.info(f"🛡️ [防抖拦截] 会话 {session_id} 15s 内已投递过接力消息，跳过")
+                return True
+
+            cmd = [LANGUAGE_SERVER_BIN, "agentapi", "send-message", f"--title={title}", session_id, prompt]
+            for attempt in range(1, 4):
+                try:
+                    exec_env = self.get_execution_env()
+                    res = subprocess.run(cmd, capture_output=True, text=True, env=exec_env, timeout=10)
+                    if self._is_send_message_success(res):
+                        try:
+                            os.ftruncate(lock_fd, 0)
+                            os.lseek(lock_fd, 0, os.SEEK_SET)
+                            os.write(lock_fd, f"{time.time():.6f}\n".encode("ascii"))
+                            os.fsync(lock_fd)
+                        except OSError as exc:
+                            logger.debug("更新接力防抖时间戳失败 %s: %s", lock_file, exc)
+                        logger.info(f"🎉 [原生IPC接力成功] 成功向会话 {session_id[:12]} 投递断点续传指令！")
+                        return True
+                    logger.warning(f"⚠️ 投递接力消息失败 (尝试 {attempt}/3): code={res.returncode}, out={res.stdout}, err={res.stderr}")
+                    time.sleep(1.0)
+                except Exception as e:
+                    logger.warning(f"⚠️ 投递接力消息异常 (尝试 {attempt}/3): {e}")
+                    time.sleep(1.0)
+            return False
         except OSError as exc:
-            logger.debug("创建原子接力锁失败 %s: %s", lock_file, exc)
-
-        cmd = [LANGUAGE_SERVER_BIN, "agentapi", "send-message", f"--title={title}", session_id, prompt]
-        for attempt in range(1, 4):
-            try:
-                exec_env = self.get_execution_env()
-                res = subprocess.run(cmd, capture_output=True, text=True, env=exec_env, timeout=10)
-                if self._is_send_message_success(res):
-                    logger.info(f"🎉 [原生IPC接力成功] 成功向会话 {session_id[:12]} 投递断点续传指令！")
-                    return True
-                logger.warning(f"⚠️ 投递接力消息失败 (尝试 {attempt}/3): code={res.returncode}, out={res.stdout}, err={res.stderr}")
-                time.sleep(1.0)
-            except Exception as e:
-                logger.warning(f"⚠️ 投递接力消息异常 (尝试 {attempt}/3): {e}")
-                time.sleep(1.0)
-
-        if lock_acquired:
-            try:
-                os.unlink(lock_file)
-            except OSError:
-                pass
-        return False
+            logger.debug("打开或锁定接力防抖锁失败 %s: %s", lock_file, exc)
+            return False
+        finally:
+            if lock_fd is not None:
+                try:
+                    if fcntl is not None:
+                        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                try:
+                    os.close(lock_fd)
+                except OSError:
+                    pass
 
     def _wait_until_ls_models_ready(self, timeout_sec: float = 6.0) -> bool:
         """投递接力提示词前确认 language_server 已稳定登录并加载模型目录。"""
@@ -850,9 +869,13 @@ class AntigravitySessionRecoveryManager:
         logger.warning(f"⚠️ 等待 language_server ({addr}) 模型目录就绪超时 ({timeout_sec:.1f}s)，继续尝试投递接力")
         return False
 
-    def _remove_snapshot_file(self) -> None:
+    def _remove_snapshot_file(self, expected_stat: Optional[tuple] = None) -> None:
         if os.path.isfile(self.snapshot_path):
             try:
+                if expected_stat is not None:
+                    st = os.stat(self.snapshot_path)
+                    if (st.st_ino, st.st_mtime) != expected_stat:
+                        return
                 os.remove(self.snapshot_path)
             except OSError as exc:
                 logger.debug("删除快照文件失败 %s: %s", self.snapshot_path, exc)
@@ -866,19 +889,28 @@ class AntigravitySessionRecoveryManager:
         【换号后批量唤醒】
         - 优先使用传入的 preloaded_sessions 或切号前捕获的快照（严格尊重 0 会话空快照，绝不触发重扫描误唤醒）；
         - 快照超过 120s 视为过期失效；仅当完全无有效快照时才实时扫描；
-        - 仅在投递完成后删除快照文件，避免进程崩溃丢失快照。
+        - 仅在全部会话投递成功且快照 inode/mtime 未变化时删除快照文件，避免进程崩溃或部分失败丢失快照。
         """
         snapshot_loaded = False
         snapshot_pending_cleanup = False
+        snap_stat: Optional[tuple] = None
         sessions_to_recover: List[Dict[str, Any]] = []
 
         if preloaded_sessions is not None:
             sessions_to_recover = list(preloaded_sessions)
             snapshot_loaded = True
-            snapshot_pending_cleanup = os.path.isfile(self.snapshot_path)
+            if os.path.isfile(self.snapshot_path):
+                try:
+                    st = os.stat(self.snapshot_path)
+                    snap_stat = (st.st_ino, st.st_mtime)
+                    snapshot_pending_cleanup = True
+                except OSError:
+                    snapshot_pending_cleanup = False
         elif os.path.isfile(self.snapshot_path):
             try:
-                snap_mtime = os.path.getmtime(self.snapshot_path)
+                st = os.stat(self.snapshot_path)
+                snap_stat = (st.st_ino, st.st_mtime)
+                snap_mtime = st.st_mtime
                 with open(self.snapshot_path, "r", encoding="utf-8") as f:
                     raw_snap = json.load(f)
                 now_t = time.time()
@@ -890,7 +922,7 @@ class AntigravitySessionRecoveryManager:
                         snapshot_pending_cleanup = True
                     else:
                         logger.info("ℹ️ 切号快照已超过 120s 时效窗口，已丢弃")
-                        self._remove_snapshot_file()
+                        self._remove_snapshot_file(expected_stat=snap_stat)
                 elif isinstance(raw_snap, list):
                     if (now_t - snap_mtime) <= 120.0:
                         sessions_to_recover = raw_snap
@@ -898,19 +930,19 @@ class AntigravitySessionRecoveryManager:
                         snapshot_pending_cleanup = True
                     else:
                         logger.info("ℹ️ 切号快照已超过 120s 时效窗口，已丢弃")
-                        self._remove_snapshot_file()
+                        self._remove_snapshot_file(expected_stat=snap_stat)
                 else:
-                    self._remove_snapshot_file()
+                    self._remove_snapshot_file(expected_stat=snap_stat)
             except Exception as ex:
                 logger.warning(f"⚠️ 读取切号前快照失败: {ex}")
-                self._remove_snapshot_file()
+                self._remove_snapshot_file(expected_stat=snap_stat)
 
         if not snapshot_loaded:
             sessions_to_recover = self.scan_active_sessions()
 
         if not sessions_to_recover:
             if snapshot_pending_cleanup:
-                self._remove_snapshot_file()
+                self._remove_snapshot_file(expected_stat=snap_stat)
             logger.info("ℹ️ 当前无在途中断会话需要唤醒 (0 个，已尊重精准快照)")
             return 0
 
@@ -925,8 +957,8 @@ class AntigravitySessionRecoveryManager:
             if self.deliver_resume_message_to_session(sid, resume_prompt):
                 success_count += 1
 
-        if snapshot_pending_cleanup:
-            self._remove_snapshot_file()
+        if snapshot_pending_cleanup and success_count == len(sessions_to_recover):
+            self._remove_snapshot_file(expected_stat=snap_stat)
 
         logger.info(f"🎉 批量断点接力投递完成：成功接力 {success_count}/{len(sessions_to_recover)} 个会话")
         return success_count

@@ -2100,17 +2100,22 @@
                 } else {
                     onExtAbort = () => ctrl.abort();
                     extSignal.addEventListener('abort', onExtAbort, { once: true });
+                    ctrl.signal.addEventListener('abort', () => {
+                        try { extSignal.removeEventListener('abort', onExtAbort); } catch (e) { console.debug('[apiRequest] removeEventListener:', e); }
+                    }, { once: true });
                 }
             }
             const timer = setTimeout(() => ctrl.abort(), effTimeout);
             reqOpts.signal = ctrl.signal;
             try {
                 return await fetch(url, reqOpts);
-            } finally {
-                clearTimeout(timer);
+            } catch (err) {
                 if (extSignal && onExtAbort) {
                     try { extSignal.removeEventListener('abort', onExtAbort); } catch (e) { console.debug('[apiRequest] removeEventListener:', e); }
                 }
+                throw err;
+            } finally {
+                clearTimeout(timer);
             }
         }
         return await fetch(url, reqOpts);
@@ -3304,6 +3309,7 @@
     /* ------------------------------------------------------------
      * 9. Reorder (Boundary-Safe) & Grip-Only Drag Sort
      * ------------------------------------------------------------ */
+    let _reorderUnlockTimer = null;
     function setReorderLock(ms) {
         if (_reorderUnlockTimer) {
             clearTimeout(_reorderUnlockTimer);
@@ -3386,7 +3392,6 @@
     }
 
     let _activePointerDrag = null;
-    let _reorderUnlockTimer = null;
 
     function clearDragIndicators() {
         getRows().forEach(r => {
