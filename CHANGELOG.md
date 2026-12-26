@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - **十万人级并发零限流三级更新架构 (`core/updater.py`)**：重构为三级防限流更新链路。`Tier 1` 采用静态 `latest.json` CDN 清单主源，支持通过 `ANTIGRAVITY_HUB_MANIFEST_URL` 零改码迁移至 R2/Worker/S3，并内置 `ETag`/`If-None-Match` `304` 协商缓存与读时灰度 `rollout_pct` 隔离；`Tier 2` 采用零 API 额度的 Web 重定向与 `SHA256SUMS.txt` 兜底，仅在 `404` 或 `schema > 1` 时降级，严禁在 `429`/`5xx`/DNS 异常时级联冲击下层；`Tier 3` 保留 `api.github.com` 末级兼容并严格遵循 `X-RateLimit-Reset`/`Retry-After` 退避（`[300, 7200]` 秒加随机抖动）。
 - **分域持久化磁盘缓存与抗惊群调度 (`core/updater.py`)**：新增分域磁盘缓存 `update_cache.json`，将主机级 `cohort_id`/`api_rate_limit_until` 与键级状态分离并在损坏时自动 fail-open；引入 `15s` 至 `120s` 防雷鸣羊群启动抖动、稳态 `6h` 加 `0` 至 `30m` 抖动轮询、瞬态指数退避及单版本最多 3 次的有界自动升级重试。
-- **CI 清单生成与草稿原子发版 (`scripts/generate_update_manifest.py`, `.github/workflows/release.yml`)**：新增纯标准库 `scripts/generate_update_manifest.py` 清单生成器，并升级 `.github/workflows/release.yml` 为草稿原子发版流程（全量上传 6 份资产含 `latest.json` 后取消草稿正式发布）；默认仓库路径更新为 `cakeai88/antigravity-hub`（注：未来迁出 GitHub HTTPS 至第三方 CDN 前需配套 Ed25519/minisign 清单签名）。
+- **CI 清单生成与草稿原子发版 (`scripts/generate_update_manifest.py`, `.github/workflows/release.yml`)**：新增纯标准库 `scripts/generate_update_manifest.py` 清单生成器，并升级 `.github/workflows/release.yml` 为草稿原子发版流程（全量上传 6 份资产含 `latest.json` 后取消草稿正式发布）；默认沿用 `dunova/antigravity-hub` 并支持通过 `ANTIGRAVITY_HUB_REPO` 覆盖（注：未来迁出 GitHub HTTPS 至第三方 CDN 前需配套 Ed25519/minisign 清单签名）。
 - **零限流更新器全量回归单测 (`tests/test_v597_updater_zero_ratelimit.py`)**：新增覆盖三级降级、读时灰度隔离、限流退避、磁盘缓存持久化、安全重定向与单飞预热的完整回归单测套件。
 
 ### Fixed

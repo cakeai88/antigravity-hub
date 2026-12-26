@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Antigravity Hub tag-pinned Linux installer with strict SHA-256 verification.
 # Usage:
-#   curl -fsSL https://github.com/dunova/antigravity-hub/releases/download/v5.9.6/install.sh | bash
+#   curl -fsSL https://github.com/dunova/antigravity-hub/releases/download/v5.9.7/install.sh | bash
 set -euo pipefail
 
 REPO="dunova/antigravity-hub"

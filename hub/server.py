@@ -92,7 +92,7 @@ def _load_repo_version(default: str = "5.9.6") -> str:
     return default
 
 
-__version__ = "5.9.6"
+__version__ = "5.9.7"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"

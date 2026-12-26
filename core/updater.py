@@ -42,7 +42,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 logger = logging.getLogger("HubUpdater")
 
-GITHUB_REPO = os.environ.get("ANTIGRAVITY_HUB_REPO", "cakeai88/antigravity-hub").strip()
+GITHUB_REPO = os.environ.get("ANTIGRAVITY_HUB_REPO", "dunova/antigravity-hub").strip()
 DEFAULT_MANIFEST_URL = f"https://github.com/{GITHUB_REPO}/releases/latest/download/latest.json"
 DEFAULT_WEB_LATEST_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
 DEFAULT_LATEST_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"

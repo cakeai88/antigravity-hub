@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 
-DEFAULT_REPO = "cakeai88/antigravity-hub"
+DEFAULT_REPO = "dunova/antigravity-hub"
 MAX_NOTES_LEN = 1200
 
 
