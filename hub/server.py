@@ -22,6 +22,7 @@ import urllib.parse
 import urllib.error
 import ssl
 import socket
+import copy
 import fcntl
 import subprocess
 import threading
@@ -38,6 +39,25 @@ from typing import Dict, Any, List, Optional, Set, Tuple
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from core import credential_contract
+from core.fs_atomic import (
+    HubAccountsFileLock,
+    StorageCorruptError,
+    atomic_write_json as _fs_atomic_write_json,
+)
+from hub.security import (
+    OAuthStateStore,
+    build_security_headers,
+    escape_attr,
+    escape_html,
+    is_safe_local_request,
+    sanitize_https_url,
+)
+from hub.http_io import (
+    parse_request_payload,
+    send_html,
+    send_json,
+    send_storage_corrupt_503,
+)
 from core.credential_contract import (
     OAUTH_CHANNEL_LEGACY_10710,
     OAUTH_CHANNEL_UNIFIED_884,
@@ -80,7 +100,7 @@ def get_shared_rotator() -> Any:
         return _SHARED_ROTATOR
 
 
-def _load_repo_version(default: str = "5.9.6") -> str:
+def _load_repo_version(default: str = "6.0.0") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -92,7 +112,7 @@ def _load_repo_version(default: str = "5.9.6") -> str:
     return default
 
 
-__version__ = "5.9.7"
+__version__ = "6.0.0"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -401,39 +421,27 @@ _HUB_WRITE_LOCK = threading.RLock()
 def atomic_write_json(file_path: str, data: Any, indent: int = 2, fsync: bool = True, skip_if_unchanged: bool = False) -> bool:
     with _HUB_WRITE_LOCK:
         try:
-            serialized = json.dumps(data, indent=indent, ensure_ascii=False)
-            if skip_if_unchanged and os.path.isfile(file_path):
-                try:
-                    with open(file_path, "r", encoding="utf-8") as rf:
-                        if rf.read() == serialized:
-                            return True
-                except Exception:
-                    pass
-            os.makedirs(os.path.dirname(file_path), exist_ok=True)
-            tmp_path = f"{file_path}.tmp.{os.getpid()}.{time.time()}"
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                f.write(serialized)
-                if fsync:
-                    f.flush()
-                    os.fsync(f.fileno())
-            try:
-                os.replace(tmp_path, file_path)
-            except OSError as ex:
-                logger.error(f"原子替换 {file_path} 失败: {ex}")
-                try:
-                    if os.path.exists(tmp_path):
-                        os.remove(tmp_path)
-                except Exception:
-                    pass
-                return False
+            is_hub_file = os.path.abspath(str(file_path)) == os.path.abspath(str(ACCOUNTS_HUB_FILE))
+            if is_hub_file:
+                with HubAccountsFileLock(BASE_DATA_DIR):
+                    _fs_atomic_write_json(
+                        file_path,
+                        data,
+                        indent=indent,
+                        fsync=fsync,
+                        skip_if_unchanged=skip_if_unchanged,
+                    )
+            else:
+                _fs_atomic_write_json(
+                    file_path,
+                    data,
+                    indent=indent,
+                    fsync=fsync,
+                    skip_if_unchanged=skip_if_unchanged,
+                )
             return True
         except Exception as e:
             logger.error(f"原子写入 {file_path} 失败: {e}")
-            try:
-                if "tmp_path" in locals() and tmp_path and os.path.exists(tmp_path):
-                    os.remove(tmp_path)
-            except Exception:
-                pass
             return False
 
 
@@ -1454,7 +1462,7 @@ class HubEngine:
             if not data or len(data.get("accounts", {})) == 0:
                 if self._cached_accounts_data and len(self._cached_accounts_data.get("accounts", {})) > 0:
                     logger.info(f"🛡️ 复用内存缓存账号池 ({len(self._cached_accounts_data['accounts'])} 个账号)，避免断网置空")
-                    data = self._cached_accounts_data
+                    data = copy.deepcopy(self._cached_accounts_data)
                 else:
                     data = self._try_fallback_recovery()
 
@@ -1494,8 +1502,24 @@ class HubEngine:
                             pass
 
             if len(data.get("accounts", {})) > 0:
-                self._cached_accounts_data = data
-            return data
+                self._cached_accounts_data = copy.deepcopy(data)
+            return copy.deepcopy(data)
+
+    @staticmethod
+    def _token_scope_key(token: str) -> str:
+        return hashlib.sha256(str(token or "").encode("utf-8", errors="ignore")).hexdigest()[:16]
+
+    def _set_aicode_scope_missing(self, token: str, missing: bool) -> None:
+        key = self._token_scope_key(token)
+        if len(self._last_aicode_scope_missing) >= 256 and key not in self._last_aicode_scope_missing:
+            oldest_key = next(iter(self._last_aicode_scope_missing), None)
+            if oldest_key is not None:
+                self._last_aicode_scope_missing.pop(oldest_key, None)
+        self._last_aicode_scope_missing[key] = bool(missing)
+
+    def _pop_aicode_scope_missing(self, token: str) -> Optional[bool]:
+        key = self._token_scope_key(token)
+        return self._last_aicode_scope_missing.pop(key, None)
 
     def mark_accounts_deleted(self, emails: List[str]) -> None:
         with self.lock:
@@ -2992,7 +3016,7 @@ class HubEngine:
                         ai_cm = urllib.request.urlopen(ai_req, timeout=8, context=ctx)
                     with ai_cm as ai_resp:
                         ai_data = json.loads(_safe_decode_resp(ai_resp.read()))
-                    self._last_aicode_scope_missing[access_token] = False
+                    self._set_aicode_scope_missing(access_token, False)
                     if isinstance(ai_data, dict):
                         ai_groups = (
                             ai_data.get("summary", {}).get("response", {}).get("groups")
@@ -3006,7 +3030,7 @@ class HubEngine:
                 except urllib.error.HTTPError as ahe:
                     abody = _safe_decode_resp(ahe.read())
                     if ahe.code == 403 and ("insufficient authentication scopes" in abody.lower() or "access_token_scope_insufficient" in abody.lower()):
-                        self._last_aicode_scope_missing[access_token] = True
+                        self._set_aicode_scope_missing(access_token, True)
                 except Exception:
                     pass
 
@@ -3272,25 +3296,21 @@ class HubEngine:
                 d["validation_blocked_reason"] = "VALIDATION_REQUIRED" if validation_blocked else None
                 changed = True
             if changed:
-                tmp_f = f"{detail_path}.tmp.{os.getpid()}"
-                with open(tmp_f, "w", encoding="utf-8") as f:
-                    json.dump(d, f, indent=2, ensure_ascii=False)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(tmp_f, detail_path)
+                _fs_atomic_write_json(detail_path, d, indent=2, fsync=True)
 
                 # 同步持久化到 accounts_hub.json，杜绝 Hub 状态脱节与死锁
                 if validation_blocked is not None and os.path.exists(ACCOUNTS_HUB_FILE):
                     try:
                         email = d.get("email")
                         if email:
-                            with open(ACCOUNTS_HUB_FILE, "r", encoding="utf-8") as hf:
-                                hd = json.load(hf)
-                            if email in hd.get("accounts", {}):
-                                hd["accounts"][email]["validation_blocked"] = validation_blocked
-                                hd["accounts"][email]["validation_url"] = val_url if validation_blocked else None
-                                hd["accounts"][email]["validation_blocked_reason"] = "VALIDATION_REQUIRED" if validation_blocked else None
-                                atomic_write_json(ACCOUNTS_HUB_FILE, hd)
+                            with self.lock, HubAccountsFileLock(BASE_DATA_DIR):
+                                with open(ACCOUNTS_HUB_FILE, "r", encoding="utf-8") as hf:
+                                    hd = json.load(hf)
+                                if email in hd.get("accounts", {}):
+                                    hd["accounts"][email]["validation_blocked"] = validation_blocked
+                                    hd["accounts"][email]["validation_url"] = val_url if validation_blocked else None
+                                    hd["accounts"][email]["validation_blocked_reason"] = "VALIDATION_REQUIRED" if validation_blocked else None
+                                    atomic_write_json(ACCOUNTS_HUB_FILE, hd)
                     except Exception as he:
                         logger.warning(f"同步 accounts_hub.json 状态异常: {he}")
         except Exception as e:
@@ -4165,7 +4185,7 @@ class HubEngine:
                 model_meta = self.fetch_model_matrix_and_quotas(at, proxy_url=proxy_url)
 
         if quotas or model_meta.get("ok"):
-            scope_missing_flag = self._last_aicode_scope_missing.pop(at, None)
+            scope_missing_flag = self._pop_aicode_scope_missing(at)
             if scope_missing_flag is True:
                 acc["aicode_scope_missing"] = True
             elif scope_missing_flag is False or ("gemini-weekly" in quotas):
@@ -5258,31 +5278,33 @@ class HubEngine:
             f"⚡ [429 事件驱动切号] 账号 {cur_email} ({bkt}) 触及 429 "
             f"(5h={round(pre_bkt_5h * 100, 1)}%, 周={round(pre_bkt_wk * 100, 1)}%, reset_sec={effective_rst_s}{snip})，0 额外探测直切 -> {next_email}"
         )
-        self._last_429_rotate_ts = time.time()
-        ok, msg = rotator.switcher.switch_account(next_email, force_hot_switch=True, inject_recovery=True)
-        if fleet_guard is not None:
-            try:
-                fleet_guard.finish_claim(next_email if ok else cur_email)
-            except Exception:
-                pass
-        if not ok:
-            return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": msg}
+        with self._switch_state_lock:
+            self._last_429_rotate_ts = time.time()
+            ok, msg = rotator.switcher.switch_account(next_email, force_hot_switch=True, inject_recovery=True)
+            if fleet_guard is not None:
+                try:
+                    fleet_guard.finish_claim(next_email if ok else cur_email)
+                except Exception:
+                    pass
+            if not ok:
+                return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": msg}
 
-        latest = self.load_accounts()
-        latest_accs = latest.get("accounts", {})
-        now_ep = int(time.time())
-        if next_email in latest_accs and isinstance(latest_accs[next_email], dict):
-            latest_accs[next_email]["last_used_time"] = now_ep
-        latest["active_email"] = next_email
-        latest["last_updated"] = now_ep
-        latest["last_switch_ts"] = now_ep
-        latest["last_switch_from"] = cur_email
-        latest["last_switch_to"] = next_email
-        self.save_accounts(latest)
-        lock_info = get_manual_override_lock()
-        if lock_info and (lock_info.get("manual_account") or "").lower() != next_email.lower():
-            clear_manual_override_lock()
-        return {"ok": True, "rotated": True, "from": cur_email, "to": next_email}
+            with self.lock:
+                latest = self.load_accounts()
+                latest_accs = latest.get("accounts", {})
+                now_ep = int(time.time())
+                if next_email in latest_accs and isinstance(latest_accs[next_email], dict):
+                    latest_accs[next_email]["last_used_time"] = now_ep
+                latest["active_email"] = next_email
+                latest["last_updated"] = now_ep
+                latest["last_switch_ts"] = now_ep
+                latest["last_switch_from"] = cur_email
+                latest["last_switch_to"] = next_email
+                self.save_accounts(latest)
+            lock_info = get_manual_override_lock()
+            if lock_info and (lock_info.get("manual_account") or "").lower() != next_email.lower():
+                clear_manual_override_lock()
+            return {"ok": True, "rotated": True, "from": cur_email, "to": next_email}
 
     def _is_switch_superseded(self, gen: int) -> bool:
         with self._switch_state_lock:
@@ -5719,14 +5741,14 @@ def render_quota_cell(
     full_5h_attr = ' data-full="1"' if val_5h >= 100 else ""
 
     if is_weekly_exhausted:
-        tip = f"周配额已用尽 (0%)，5H 配额归零，等待周重置: {reset_weekly_info}"
+        tip = escape_attr(f"周配额已用尽 (0%)，5H 配额归零，等待周重置: {reset_weekly_info}")
         reset_5h_html = (
             f'<span class="q-reset q-reset-empty{stale_cls}" data-reset-ts="0" '
             f'data-quota-pct="0" data-window="5h" data-unwarmed="0" title="{tip}">Capped</span>'
         )
     elif is_optimistic_5h:
         if auth_error_hint:
-            err_tip = f"令牌刷新失败 ({auth_error_hint} / 通道不匹配)，请重新登录或核查 OAuth 通道"
+            err_tip = escape_attr(f"令牌刷新失败 ({auth_error_hint} / 通道不匹配)，请重新登录或核查 OAuth 通道")
             reset_5h_html = (
                 f'<span class="q-reset q-reset-optimistic{stale_cls}" data-reset-ts="0" '
                 f'data-quota-pct="{val_5h}" data-window="5h" data-unwarmed="0" '
@@ -5764,23 +5786,6 @@ def render_quota_cell(
         f'</div>'
     )
     return f'<div class="q-cell"{cell_title}><div class="q-stack">{h5_line}{w_line}</div></div>'
-
-
-def render_top_bar_stats_html(total_count: int, pro_count: int, avg_g: float, avg_c: float, cur_time: str, oob: bool = False) -> str:
-    oob_attr = ' hx-swap-oob="true"' if oob else ""
-    return f'<div id="top-bar-stats" class="stats-strip"{oob_attr} hidden></div>'
-
-
-def render_active_pill_html(
-    active_email: str,
-    oob: bool = False,
-    active_tier: str = "",
-    active_tier_display: str = "",
-    active_has_neon: bool = False,
-    active_is_ultra: bool = False,
-) -> str:
-    """v5.1.0 已移除顶栏 ACTIVE 账号胶囊，保留函数签名兼容外部调用"""
-    return ""
 
 
 def render_manual_lock_pill_html(active_email: str, oob: bool = False) -> str:
@@ -6027,7 +6032,8 @@ def render_table_rows(include_oob: bool = False, lang: Optional[str] = None) -> 
         is_ultra = detect_account_is_ultra(acc) and (acc_tier == "PRO")
         is_blocked = bool(acc.get("validation_blocked"))
         is_region_restricted = bool(acc.get("region_restricted"))
-        region_change_url = acc.get("region_change_url") or build_region_change_url(email)
+        raw_region_url = acc.get("region_change_url") or build_region_change_url(email)
+        safe_region_url = escape_attr(sanitize_https_url(raw_region_url) or sanitize_https_url(build_region_change_url(email)))
         acc_has_neon = detect_account_has_neon(acc) or is_ultra
 
         classes = ["acc-row"]
@@ -6043,7 +6049,7 @@ def render_table_rows(include_oob: bool = False, lang: Optional[str] = None) -> 
         tier_badge_html = render_tier_badge_html(acc_tier, acc_tier_display, has_neon=acc_has_neon, email=email, is_ultra=is_ultra)
 
         region_flag_html = (
-            f'<a class="region-flag-cn" href="{region_change_url}" target="_blank" rel="noopener" '
+            f'<a class="region-flag-cn" href="{safe_region_url}" target="_blank" rel="noopener" '
             f'onclick="event.stopPropagation();" title="关联地区受限 (中国)，点击前往 Google 地区修改申请页">CN</a>'
             if is_region_restricted
             else ""
@@ -6053,7 +6059,7 @@ def render_table_rows(include_oob: bool = False, lang: Optional[str] = None) -> 
             main_btn_html = '<span class="btn-act btn-in-use" title="当前主程序正在使用此账号">在用</span>'
         elif is_region_restricted:
             main_btn_html = (
-                f'<a class="btn-act btn-region-unlock" href="{region_change_url}" target="_blank" rel="noopener" '
+                f'<a class="btn-act btn-region-unlock" href="{safe_region_url}" target="_blank" rel="noopener" '
                 f'onclick="event.stopPropagation();" title="关联地区受限，点击前往修改">解锁</a>'
             )
         elif is_blocked:
@@ -6137,8 +6143,14 @@ def render_table_rows(include_oob: bool = False, lang: Optional[str] = None) -> 
         is_usable = (not is_blocked and not is_region_restricted and g_w >= 0.01)
         row_status = "blocked" if is_blocked else ("exhausted" if g_w < 0.01 else ("warning" if (g_w < 0.15 or (g_5h is not None and g_5h < 0.15)) else "usable"))
 
+        safe_email = escape_attr(email)
+        safe_short_attr = escape_attr(short_name)
+        safe_short_html = escape_html(short_name)
+        safe_source = escape_attr(last_source)
+        safe_auth_err = escape_attr(auth_error_hint)
+        safe_sync_tip = escape_attr(sync_tip)
         row = (
-            f'<tr class="{row_cls}" data-email="{email}" data-orig-idx="{idx}" data-index="{idx}" '
+            f'<tr class="{row_cls}" data-email="{safe_email}" data-orig-idx="{idx}" data-index="{idx}" '
             f'data-tier="{acc_tier}" data-ultra="{"1" if is_ultra else "0"}" data-tier-rank="{tier_rank}" '
             f'data-status="{row_status}" data-usable="{"1" if is_usable else "0"}" '
             f'data-blocked="{"1" if is_blocked else "0"}" data-region-cn="{"1" if is_region_restricted else "0"}" '
@@ -6148,15 +6160,15 @@ def render_table_rows(include_oob: bool = False, lang: Optional[str] = None) -> 
             f'data-has-5h="{"1" if acc_has_5h else "0"}" data-claude-disabled="{"1" if is_c_disabled else "0"}" '
             f'data-refreshed-ts="{refreshed_ts}" data-stale="{"1" if is_stale else "0"}" '
             f'data-optimistic="{"1" if is_optimistic else "0"}" data-estimated="{"1" if is_estimated else "0"}" '
-            f'data-source="{last_source}" data-scope-missing="{"1" if scope_missing else "0"}" '
-            f'data-token-error="{auth_error_hint}" '
-            f'data-display-name="{short_name}">'
-            f'<td class="col-check"><input type="checkbox" class="row-cb" value="{email}" aria-label="选择账号"></td>'
+            f'data-source="{safe_source}" data-scope-missing="{"1" if scope_missing else "0"}" '
+            f'data-token-error="{safe_auth_err}" '
+            f'data-display-name="{safe_short_attr}">'
+            f'<td class="col-check"><input type="checkbox" class="row-cb" value="{safe_email}" aria-label="选择账号"></td>'
             f'<td class="col-num"><span class="row-num">{idx}</span></td>'
             f'<td class="col-tier">{tier_badge_html}</td>'
             f'<td class="col-email"><div class="acct-cell">'
             f'<span class="drag-grip" title="拖拽排序">⠿</span>'
-            f'<span class="acct-name" data-short-name="{short_name}" title="{sync_tip}">{short_name}</span>{fleet_badges_html}{region_flag_html}'
+            f'<span class="acct-name" data-short-name="{safe_short_attr}" title="{safe_sync_tip}">{safe_short_html}</span>{fleet_badges_html}{region_flag_html}'
             f'<span class="row-quick-actions">'
             f'<button type="button" class="qact-btn qact-refresh" data-act="refresh" title="刷新此账号">↻</button>'
             f'</span></div></td>'
@@ -6207,24 +6219,36 @@ def render_rotation_button_html(oob: bool = False) -> str:
 
 
 _DASHBOARD_DIR = os.path.dirname(os.path.abspath(__file__))
+_DASHBOARD_ASSET_CACHE: Dict[str, Tuple[float, str]] = {}
+_DASHBOARD_ASSET_LOCK = threading.RLock()
+
+
+def _load_dashboard_asset(filename: str, fallback: str) -> str:
+    asset_path = os.path.join(_DASHBOARD_DIR, filename)
+    try:
+        mtime = os.path.getmtime(asset_path)
+    except OSError:
+        return fallback
+    with _DASHBOARD_ASSET_LOCK:
+        cached = _DASHBOARD_ASSET_CACHE.get(asset_path)
+        if cached is not None and cached[0] == mtime:
+            return cached[1]
+    try:
+        with open(asset_path, "r", encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return fallback
+    with _DASHBOARD_ASSET_LOCK:
+        _DASHBOARD_ASSET_CACHE[asset_path] = (mtime, text)
+    return text
 
 
 def _load_dashboard_css() -> str:
-    css_path = os.path.join(_DASHBOARD_DIR, "dashboard.css")
-    try:
-        with open(css_path, "r", encoding="utf-8") as f:
-            return f.read()
-    except OSError:
-        return "/* dashboard.css not ready */"
+    return _load_dashboard_asset("dashboard.css", "/* dashboard.css not ready */")
 
 
 def _load_dashboard_js() -> str:
-    js_path = os.path.join(_DASHBOARD_DIR, "dashboard.js")
-    try:
-        with open(js_path, "r", encoding="utf-8") as f:
-            return f.read()
-    except OSError:
-        return "/* dashboard.js not ready */"
+    return _load_dashboard_asset("dashboard.js", "/* dashboard.js not ready */")
 
 
 def render_dashboard_html(accept_language: str = "") -> str:
@@ -6803,8 +6827,8 @@ def render_dashboard_html(accept_language: str = "") -> str:
 """
 
 
-OAUTH_STATES: Dict[str, Dict[str, Any]] = {}
 OAUTH_STATE_TTL_SECONDS = 600
+OAUTH_STATES = OAuthStateStore(ttl_seconds=OAUTH_STATE_TTL_SECONDS, max_entries=128)
 MAX_POST_BODY_BYTES = 2 * 1024 * 1024
 ALLOWED_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 SENSITIVE_CREDENTIAL_KEYS = frozenset({
@@ -6861,13 +6885,7 @@ def _is_allowed_region_unlock_url(url: str) -> bool:
 
 
 def _prune_expired_oauth_states(now_ts: Optional[float] = None) -> None:
-    now_val = time.time() if now_ts is None else float(now_ts)
-    expired = [
-        st for st, info in list(OAUTH_STATES.items())
-        if not isinstance(info, dict) or (now_val - float(info.get("created_at") or 0.0)) > OAUTH_STATE_TTL_SECONDS
-    ]
-    for st in expired:
-        OAUTH_STATES.pop(st, None)
+    OAUTH_STATES.prune(now=now_ts, ttl_override=OAUTH_STATE_TTL_SECONDS)
 
 
 class HubHTTPRequestHandler(BaseHTTPRequestHandler):
@@ -6893,73 +6911,19 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Pragma", "no-cache")
 
     def _send_json_error(self, status_code: int, message: str, extra_headers: Optional[Dict[str, str]] = None):
-        payload = json.dumps({"ok": False, "error": message}, ensure_ascii=False).encode("utf-8")
-        self.send_response(status_code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self._send_no_cache_headers()
-        if extra_headers:
-            for k, v in extra_headers.items():
-                self.send_header(k, v)
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
+        send_json(self, {"ok": False, "error": message}, status=status_code, extra_headers=extra_headers)
 
     def _is_allowed_local_request(self, require_same_origin: bool = False) -> bool:
         expected_port = int(getattr(self.server, "server_port", SERVER_PORT))
-
-        host_header = (self.headers.get("Host") or "").strip()
-        if not host_header or any(ch in host_header for ch in (" ", "\t", "/", "@", "?", "#")):
-            return False
-        try:
-            parsed_host = urllib.parse.urlsplit(f"//{host_header}")
-            host_name = (parsed_host.hostname or "").lower()
-            host_port = parsed_host.port
-        except ValueError:
-            return False
-        if (
-            parsed_host.username is not None
-            or parsed_host.password is not None
-            or parsed_host.path
-            or parsed_host.query
-            or parsed_host.fragment
-        ):
-            return False
-        if host_name not in ALLOWED_LOCAL_HOSTS:
-            return False
-        effective_host_port = host_port if host_port is not None else 80
-        if effective_host_port != expected_port:
-            return False
-
-        if require_same_origin:
-            sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
-            if sec_fetch_site and sec_fetch_site not in ("same-origin", "none"):
-                return False
-
-            origin_header = (self.headers.get("Origin") or "").strip()
-            if origin_header:
-                if origin_header.lower() == "null":
-                    return False
-                try:
-                    parsed_origin = urllib.parse.urlsplit(origin_header)
-                    origin_scheme = (parsed_origin.scheme or "").lower()
-                    origin_host = (parsed_origin.hostname or "").lower()
-                    origin_port = parsed_origin.port
-                except ValueError:
-                    return False
-                if (
-                    parsed_origin.username is not None
-                    or parsed_origin.password is not None
-                    or parsed_origin.path not in ("", "/")
-                    or parsed_origin.query
-                    or parsed_origin.fragment
-                ):
-                    return False
-                effective_origin_port = origin_port if origin_port is not None else (443 if origin_scheme == "https" else 80)
-                if origin_scheme != "http" or origin_host not in ALLOWED_LOCAL_HOSTS or effective_origin_port != expected_port:
-                    return False
-
-        return True
+        client_addr = getattr(self, "client_address", None)
+        client_ip = str(client_addr[0]) if isinstance(client_addr, (tuple, list)) and client_addr else ""
+        return is_safe_local_request(
+            self.headers,
+            client_ip=client_ip,
+            expected_port=expected_port,
+            require_same_origin=require_same_origin,
+            allowed_hosts=ALLOWED_LOCAL_HOSTS,
+        )
 
     def do_HEAD(self):
         if not self._is_allowed_local_request(require_same_origin=False):
@@ -6971,6 +6935,13 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        try:
+            return self._do_get_impl()
+        except StorageCorruptError as exc:
+            send_storage_corrupt_503(self, exc)
+            return
+
+    def _do_get_impl(self):
         if not self._is_allowed_local_request(require_same_origin=False):
             self._send_json_error(403, "Forbidden host")
             return
@@ -7201,20 +7172,18 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
             return
         elif parsed.path == "/oauth-callback":
             from hub.importer import exchange_oauth_code_and_ingest
-            _prune_expired_oauth_states()
             qs = urllib.parse.parse_qs(parsed.query)
             code = qs.get("code", [""])[0]
             state = qs.get("state", [""])[0]
             err = qs.get("error", [""])[0]
 
-            state_entry = OAUTH_STATES.get(state) if state else None
             now_ts = time.time()
-            state_valid = (
-                isinstance(state_entry, dict)
-                and state_entry.get("status") == "pending"
-                and (now_ts - float(state_entry.get("created_at") or 0.0)) <= OAUTH_STATE_TTL_SECONDS
+            state_entry = OAUTH_STATES.claim_for_processing(
+                state,
+                now=now_ts,
+                ttl_seconds=OAUTH_STATE_TTL_SECONDS,
             )
-            if not state_valid:
+            if state_entry is None:
                 invalid_html = (
                     '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
                     '<meta name="viewport" content="width=device-width, initial-scale=1.0">'
@@ -7227,17 +7196,14 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
                     '<div>This authorization link is invalid, expired, or has already been used. '
                     'Please restart sign-in from Antigravity Hub.</div></div></body></html>'
                 )
-                self.send_response(400)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self._send_no_cache_headers()
-                self.end_headers()
-                self.wfile.write(invalid_html.encode("utf-8"))
+                send_html(
+                    self,
+                    invalid_html,
+                    status=400,
+                    extra_headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"},
+                )
                 return
 
-            # Consume pending state immediately so replays cannot re-enter
-            state_entry["status"] = "processing"
             server_port = int(getattr(self.server, "server_port", SERVER_PORT))
             redirect_uri = str(state_entry.get("redirect_uri") or f"http://127.0.0.1:{server_port}/oauth-callback")
 
@@ -7265,8 +7231,8 @@ class HubHTTPRequestHandler(BaseHTTPRequestHandler):
 
             bg_color = "#10B981" if ok else "#EF4444"
             title_text = "Google OAuth Authorization Succeeded" if ok else "Google OAuth Authorization Failed"
-            safe_title = html_escape(title_text, quote=True)
-            safe_msg = html_escape(str(msg), quote=True)
+            safe_title = escape_html(title_text)
+            safe_msg = escape_html(str(msg))
             cb_html = f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>{safe_title}</title>
 <style>
@@ -7280,19 +7246,25 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
   <div class="bdy">{safe_msg}<br><br><span style="color:#4B5563;font-size:11.5px;">You may close this tab and return to Antigravity Hub.</span></div>
 </div>
 </body></html>"""
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self._send_no_cache_headers()
-            self.end_headers()
-            self.wfile.write(cb_html.encode("utf-8"))
+            send_html(
+                self,
+                cb_html,
+                status=200,
+                extra_headers={"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"},
+            )
             return
         else:
             self.send_response(404)
             self.end_headers()
 
     def do_POST(self):
+        try:
+            return self._do_post_impl()
+        except StorageCorruptError as exc:
+            send_storage_corrupt_503(self, exc)
+            return
+
+    def _do_post_impl(self):
         if not self._is_allowed_local_request(require_same_origin=True):
             self._send_json_error(403, "Forbidden origin or host")
             return
@@ -7641,20 +7613,21 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                 # 前端发送 order[]=email1&order[]=email2...
                 new_order = params.get("order[]", params.get("order", []))
                 if new_order:
-                    data = ENGINE.load_accounts()
-                    accounts = data.get("accounts", {})
-                    # 按新顺序重建有序 dict
-                    reordered = {}
-                    for email in new_order:
-                        if email in accounts:
-                            reordered[email] = accounts[email]
-                    # 保留未在新顺序中出现的账号（兜底）
-                    for email, info in accounts.items():
-                        if email not in reordered:
-                            reordered[email] = info
-                    data["accounts"] = reordered
-                    data["accounts_order"] = list(reordered.keys())
-                    ENGINE.save_accounts(data)
+                    with ENGINE.lock:
+                        data = ENGINE.load_accounts()
+                        accounts = data.get("accounts", {})
+                        # 按新顺序重建有序 dict
+                        reordered = {}
+                        for email in new_order:
+                            if email in accounts:
+                                reordered[email] = accounts[email]
+                        # 保留未在新顺序中出现的账号（兜底）
+                        for email, info in accounts.items():
+                            if email not in reordered:
+                                reordered[email] = info
+                        data["accounts"] = reordered
+                        data["accounts_order"] = list(reordered.keys())
+                        ENGINE.save_accounts(data)
                     save_hub_settings({"default_sort": "default"})
                     logger.info(f"✅ 账号顺序已持久化保存: {list(reordered.keys())}")
                 html = render_table_rows(include_oob=True, lang=req_lang)
@@ -7795,22 +7768,23 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             ok = False
             msg = "invalid parameters"
             if target_email and tier_override in allowed:
-                data = ENGINE.load_accounts()
-                acc = data.get("accounts", {}).get(target_email)
-                if isinstance(acc, dict):
-                    if tier_override in ("", "AUTO"):
-                        acc.pop("tier_override", None)
-                    else:
-                        acc["tier_override"] = tier_override
-                    t_code, t_disp, is_pro, has_5h = classify_account_tier(acc)
-                    acc["tier"] = t_code
-                    acc["tier_display"] = t_disp
-                    acc["pro"] = is_pro
-                    acc["has_5h"] = has_5h
-                    acc["has_neon"] = detect_account_has_neon(acc)
-                    ENGINE.save_accounts(data)
-                    ok = True
-                    msg = f"已切换 {target_email} 类别为 {t_disp}"
+                with ENGINE.lock:
+                    data = ENGINE.load_accounts()
+                    acc = data.get("accounts", {}).get(target_email)
+                    if isinstance(acc, dict):
+                        if tier_override in ("", "AUTO"):
+                            acc.pop("tier_override", None)
+                        else:
+                            acc["tier_override"] = tier_override
+                        t_code, t_disp, is_pro, has_5h = classify_account_tier(acc)
+                        acc["tier"] = t_code
+                        acc["tier_display"] = t_disp
+                        acc["pro"] = is_pro
+                        acc["has_5h"] = has_5h
+                        acc["has_neon"] = detect_account_has_neon(acc)
+                        ENGINE.save_accounts(data)
+                        ok = True
+                        msg = f"已切换 {target_email} 类别为 {t_disp}"
             self.send_response(200 if ok else 400)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.end_headers()
@@ -7833,13 +7807,14 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             ok = False
             msg = "invalid email"
             if target_email:
-                data = ENGINE.load_accounts()
-                acc = data.get("accounts", {}).get(target_email)
-                if isinstance(acc, dict):
-                    acc["proxy_url"] = proxy_url
-                    ENGINE.save_accounts(data)
-                    ok = True
-                    msg = f"已更新 {target_email} 独立代理配置"
+                with ENGINE.lock:
+                    data = ENGINE.load_accounts()
+                    acc = data.get("accounts", {}).get(target_email)
+                    if isinstance(acc, dict):
+                        acc["proxy_url"] = proxy_url
+                        ENGINE.save_accounts(data)
+                        ok = True
+                        msg = f"已更新 {target_email} 独立代理配置"
             self.send_response(200 if ok else 400)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.end_headers()
@@ -7900,7 +7875,8 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             except Exception:
                 code_or_url = post_data
 
-            redirect_uri = f"http://127.0.0.1:{SERVER_PORT}/oauth-callback"
+            actual_port = int(getattr(self.server, "server_port", SERVER_PORT))
+            redirect_uri = f"http://127.0.0.1:{actual_port}/oauth-callback"
             ok, email, msg = exchange_oauth_code_and_ingest(code_or_url, redirect_uri, accounts_file=ACCOUNTS_HUB_FILE)
             if ok:
                 if email:
@@ -8209,8 +8185,9 @@ def wait_for_upstream_network_ready(
         sleep_fn(min(max(0.05, float(poll_interval)), remaining))
 
 
-def start_background_workers():
+def start_background_workers(stop_event: Optional[threading.Event] = None) -> threading.Event:
     """启动后台自动并发刷新与平滑预热常驻守护线程"""
+    stop_ev = stop_event if stop_event is not None else threading.Event()
     try:
         recovered_sw = SwitchStateStore(base_dir=BASE_DATA_DIR).recover_stale_switching_on_startup()
         if isinstance(recovered_sw, dict):
@@ -8226,9 +8203,10 @@ def start_background_workers():
 
     def auto_ingest_worker():
         logger.info("后台新账号自动热维护线程已启动 (周期: 15 秒)")
-        while True:
+        while not stop_ev.is_set():
             try:
-                time.sleep(15)
+                if stop_ev.wait(15.0):
+                    break
                 ENGINE.auto_ingest_system_account()
             except Exception as e:
                 logger.error(f"后台新账号热维护异常: {e}")
@@ -8238,6 +8216,8 @@ def start_background_workers():
         initial_sync_completed = False
         try:
             net_ready = wait_for_upstream_network_ready(timeout_sec=30.0, poll_interval=1.0)
+            if stop_ev.is_set():
+                return
             if net_ready and get_hub_settings().get("background_usage_polling", False):
                 ok_cnt = ENGINE.refresh_all_quotas()
                 total_cnt = len(ENGINE.load_accounts().get("accounts", {}))
@@ -8251,9 +8231,10 @@ def start_background_workers():
             ENGINE._initial_quota_sync_done.set()
         last_full_refresh = time.time() if initial_sync_completed else 0.0
         last_stale_sweep = 0.0
-        while True:
+        while not stop_ev.is_set():
             try:
-                time.sleep(15)
+                if stop_ev.wait(15.0):
+                    break
                 ENGINE.sync_from_local_language_server()
                 cfg = get_hub_settings()
                 now_t = time.time()
@@ -8331,10 +8312,12 @@ def start_background_workers():
         logger.info("后台每小时智能随机错峰预热守卫已启动 (5h 真实 1-token 激活与到期续热)")
         # 等待首次全池官方配额探测与四档分类完成（含开机网络等待，最多 45s）后再启动排班
         ENGINE._initial_quota_sync_done.wait(timeout=45)
+        if stop_ev.is_set():
+            return
         last_global_round = 0
         from core.switcher import AntigravityPhysicalManager
         mgr = AntigravityPhysicalManager(data_dir=BASE_DATA_DIR)
-        while True:
+        while not stop_ev.is_set():
             try:
                 cfg = get_hub_settings()
                 if cfg.get("hourly_warmup", False):
@@ -8353,10 +8336,12 @@ def start_background_workers():
                             stagger_sec=stagger_sec, warmup_mode=warmup_mode
                         )
 
-                time.sleep(30)
+                if stop_ev.wait(30.0):
+                    break
             except Exception as e:
                 logger.error(f"后台预热调度异常: {e}")
-                time.sleep(30)
+                if stop_ev.wait(30.0):
+                    break
 
     def update_worker():
         startup_delay = 1.5
@@ -8368,8 +8353,9 @@ def start_background_workers():
                 startup_delay = float(delay_fn())
         except Exception:
             startup_delay = 1.5
-        time.sleep(max(0.0, startup_delay))
-        while True:
+        if stop_ev.wait(max(0.0, startup_delay)):
+            return
+        while not stop_ev.is_set():
             next_sleep = 1800
             try:
                 from core.updater import get_update_manager
@@ -8385,7 +8371,8 @@ def start_background_workers():
             except Exception as e:
                 logger.debug(f"后台版本检查异常: {e}")
                 next_sleep = 120
-            time.sleep(next_sleep)
+            if stop_ev.wait(max(0.0, float(next_sleep))):
+                break
 
     t_ingest = threading.Thread(target=auto_ingest_worker, daemon=True)
     t_quota = threading.Thread(target=quota_worker, daemon=True)
@@ -8395,6 +8382,18 @@ def start_background_workers():
     t_quota.start()
     t_warmup.start()
     t_update.start()
+    return stop_ev
+
+
+def _raise_nofile_soft_limit(target: int = 8192) -> None:
+    try:
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        desired = target if hard == resource.RLIM_INFINITY else min(target, hard)
+        if soft < desired:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (desired, hard))
+    except Exception:
+        pass
 
 
 class ThreadingHTTPServer(_StdlibThreadingHTTPServer):
@@ -8404,14 +8403,16 @@ class ThreadingHTTPServer(_StdlibThreadingHTTPServer):
 
 
 def run_server(port: int = SERVER_PORT):
+    _raise_nofile_soft_limit(8192)
     server_address = ("127.0.0.1", port)
     httpd = ThreadingHTTPServer(server_address, HubHTTPRequestHandler)
-    start_background_workers()
+    stop_ev = start_background_workers()
     logger.info(f"🚀 Antigravity Hub 控制台已成功启动！访问地址: http://127.0.0.1:{port}")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         logger.info("正在停止控制台服务...")
+        stop_ev.set()
         httpd.server_close()
 
 
