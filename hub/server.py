@@ -100,7 +100,7 @@ def get_shared_rotator() -> Any:
         return _SHARED_ROTATOR
 
 
-def _load_repo_version(default: str = "6.0.0") -> str:
+def _load_repo_version(default: str = "6.0.1") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -112,7 +112,7 @@ def _load_repo_version(default: str = "6.0.0") -> str:
     return default
 
 
-__version__ = "6.0.0"
+__version__ = "6.0.1"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"

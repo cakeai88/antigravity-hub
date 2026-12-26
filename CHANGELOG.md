@@ -4,6 +4,12 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.0.1] - 2026-12-26
+
+### Fixed
+- **Linux 无头环境 Secret Service 2PC 快照兼容 (`core/credential_contract.py`, `core/switcher.py`, `tests/test_v600_stability_and_deglue.py`)**：`read_keychain_slot_raw` 在 Linux 下细分为 `UNAVAILABLE`（缺少 `secret-tool` 或无头 D-Bus/Secret Service 不可用）与 `LOCKED`（集合已锁定）；`_capture_in_memory_2pc_snapshot` 在 Linux 仅遇 `LOCKED` 时中止切号，遇 `UNAVAILABLE` 或无头异常时记录告警并跳过该槽位继续切号，同时完整保留 macOS Keychain fail-closed 保护。
+- **Linux Qt6 账户重排单测对齐 Python SSOT 写盘契约 (`tests/antigravity-hub_tests.cpp`)**：将 `v250AccountReorderPersistenceInvariants` 对齐 v6.0.0 架构，验证 C++ `BackendController::reorderAccounts` 不再直接改写 `accounts_hub.json`，并在模拟 Python `POST /api/reorder` 原子落盘后继续验证冷启动重排恢复不变量。
+
 ## [6.0.0] - 2026-12-26
 
 ### Added

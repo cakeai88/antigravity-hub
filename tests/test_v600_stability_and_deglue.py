@@ -782,3 +782,94 @@ def test_build_account_opener_empty_proxy_forces_direct(monkeypatch: pytest.Monk
         http_utils.build_account_opener(proxy_bad)
     with pytest.raises(ValueError):
         http_utils.build_account_opener("socks5://127.0.0.1:1080")
+
+
+# ============================================================================
+# Group 8: v6.0.1 Linux Headless Secret Service & macOS Keychain Fail-Closed
+# ============================================================================
+
+
+def test_linux_headless_secret_service_unavailable_does_not_abort_2pc_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core import credential_contract
+
+    hub_dir = tmp_path / "linux_headless_hub"
+    (hub_dir / "data").mkdir(parents=True, exist_ok=True)
+    mgr = switcher_mod.AntigravityPhysicalManager(data_dir=str(hub_dir))
+
+    monkeypatch.setattr(credential_contract.sys, "platform", "linux")
+    monkeypatch.setattr(switcher_mod.sys, "platform", "linux")
+
+    # Case 1: secret-tool binary missing (FileNotFoundError) -> UNAVAILABLE, snapshot proceeds
+    def _raise_fnf(*args: Any, **kwargs: Any) -> Any:
+        raise FileNotFoundError("secret-tool")
+
+    monkeypatch.setattr(credential_contract.subprocess, "run", _raise_fnf)
+    raw, status = credential_contract.read_keychain_slot_raw(credential_contract.LEGACY_ACCOUNT)
+    assert raw is None
+    assert status == "UNAVAILABLE"
+
+    snap, err = mgr._capture_in_memory_2pc_snapshot(unified_sync_enabled=True)
+    assert isinstance(snap, dict)
+    assert err == ""
+    assert snap["legacy_kc_raw"] is None
+    assert snap["legacy_kc_status"] == "UNAVAILABLE"
+    assert snap["unified_kc_raw"] is None
+    assert snap["unified_kc_status"] == "UNAVAILABLE"
+
+    # Case 2: headless D-Bus error stderr -> UNAVAILABLE, snapshot proceeds
+    monkeypatch.setattr(
+        credential_contract.subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(
+            args=[],
+            returncode=1,
+            stdout="",
+            stderr="Cannot autolaunch D-Bus without X11 $DISPLAY",
+        ),
+    )
+    raw_dbus, status_dbus = credential_contract.read_keychain_slot_raw(credential_contract.LEGACY_ACCOUNT)
+    assert raw_dbus is None
+    assert status_dbus == "UNAVAILABLE"
+
+    snap_dbus, err_dbus = mgr._capture_in_memory_2pc_snapshot(unified_sync_enabled=True)
+    assert isinstance(snap_dbus, dict)
+    assert err_dbus == ""
+    assert snap_dbus["legacy_kc_raw"] is None
+    assert snap_dbus["legacy_kc_status"] == "UNAVAILABLE"
+
+    # Case 3: locked Secret Service collection -> LOCKED, snapshot still aborts fail-closed
+    monkeypatch.setattr(
+        credential_contract.subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(
+            args=[],
+            returncode=1,
+            stdout="",
+            stderr="secret-tool: Collection is locked",
+        ),
+    )
+    raw_locked, status_locked = credential_contract.read_keychain_slot_raw(credential_contract.LEGACY_ACCOUNT)
+    assert raw_locked is None
+    assert status_locked == "LOCKED"
+
+    snap_locked, err_locked = mgr._capture_in_memory_2pc_snapshot(unified_sync_enabled=True)
+    assert snap_locked is None
+    assert "已锁定" in err_locked
+
+
+def test_darwin_locked_keychain_still_fails_closed_in_2pc_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub_dir = tmp_path / "darwin_locked_hub"
+    (hub_dir / "data").mkdir(parents=True, exist_ok=True)
+    mgr = switcher_mod.AntigravityPhysicalManager(data_dir=str(hub_dir))
+
+    monkeypatch.setattr(switcher_mod.sys, "platform", "darwin")
+    monkeypatch.setattr(switcher_mod, "read_keychain_slot_raw", lambda *a, **kw: (None, "LOCKED"))
+
+    snap, err = mgr._capture_in_memory_2pc_snapshot(unified_sync_enabled=True)
+    assert snap is None
+    assert "已锁定" in err
+

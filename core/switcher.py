@@ -1546,7 +1546,7 @@ class AntigravityPhysicalManager:
         unified_kc_raw: Optional[str] = None
         unified_kc_status = "NOT_FOUND"
 
-        if sys.platform == "darwin" or sys.platform.startswith("linux"):
+        if sys.platform == "darwin":
             legacy_kc_raw, legacy_kc_status = read_keychain_slot_raw(LEGACY_ACCOUNT, service=KEYCHAIN_SERVICE, timeout=5.0)
             if legacy_kc_status not in ("OK", "NOT_FOUND"):
                 if legacy_kc_status == "LOCKED":
@@ -1557,6 +1557,19 @@ class AntigravityPhysicalManager:
                 if unified_kc_status == "LOCKED":
                     return None, "系统 Keychain unified 槽位已锁定 (-25308 / exit 36)，已中止切号"
                 return None, f"系统 Keychain unified 槽位读取异常 ({unified_kc_status})，已中止切号"
+        elif sys.platform.startswith("linux"):
+            legacy_kc_raw, legacy_kc_status = read_keychain_slot_raw(LEGACY_ACCOUNT, service=KEYCHAIN_SERVICE, timeout=5.0)
+            if legacy_kc_status == "LOCKED":
+                return None, "系统 Secret Service legacy 槽位已锁定，已中止切号"
+            if legacy_kc_status not in ("OK", "NOT_FOUND"):
+                logger.warning(f"⚠️ Linux Secret Service legacy 槽位不可用 ({legacy_kc_status})，2PC 快照跳过该槽位并继续切号")
+                legacy_kc_raw = None
+            unified_kc_raw, unified_kc_status = read_keychain_slot_raw(UNIFIED_ACCOUNT, service=KEYCHAIN_SERVICE, timeout=5.0)
+            if unified_kc_status == "LOCKED":
+                return None, "系统 Secret Service unified 槽位已锁定，已中止切号"
+            if unified_kc_status not in ("OK", "NOT_FOUND"):
+                logger.warning(f"⚠️ Linux Secret Service unified 槽位不可用 ({unified_kc_status})，2PC 快照跳过该槽位并继续切号")
+                unified_kc_raw = None
 
         flag_path = get_unified_session_flag_path()
         user_scope_path = get_credential_user_scope_path()

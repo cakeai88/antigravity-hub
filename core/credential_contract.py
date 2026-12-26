@@ -305,16 +305,42 @@ def read_keychain_slot_raw(
             return (None, "ERROR")
 
         if sys.platform.startswith("linux"):
-            res = subprocess.run(
-                ["secret-tool", "lookup", "service", service, "username", account],
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-            )
+            try:
+                res = subprocess.run(
+                    ["secret-tool", "lookup", "service", service, "username", account],
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                )
+            except FileNotFoundError:
+                return (None, "UNAVAILABLE")
             if res.returncode == 0:
                 return (res.stdout.strip(), "OK")
-            if res.returncode == 1 and not (res.stderr or "").strip():
+            stderr_s = (res.stderr or "").strip()
+            if res.returncode == 1 and not stderr_s:
                 return (None, "NOT_FOUND")
+            stderr_l = stderr_s.lower()
+            if (
+                "collection is locked" in stderr_l
+                or "keyring is locked" in stderr_l
+                or ("locked" in stderr_l and "unlock" not in stderr_l)
+            ):
+                return (None, "LOCKED")
+            if any(
+                sig in stderr_l
+                for sig in (
+                    "cannot autolaunch",
+                    "d-bus",
+                    "dbus",
+                    "org.freedesktop.secrets",
+                    "no such interface",
+                    "cannot open display",
+                    "failed to unlock",
+                    "secret service",
+                    "no such file",
+                )
+            ):
+                return (None, "UNAVAILABLE")
             return (None, "ERROR")
 
         return (None, "ERROR")

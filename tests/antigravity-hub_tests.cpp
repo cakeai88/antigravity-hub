@@ -2022,17 +2022,26 @@ void AntigravityHubTests::v250AccountReorderPersistenceInvariants() {
     QCOMPARE(spyReorder.count(), 1);
     QCOMPARE(model.accountsOrder(), persistedOrder);
 
-    // Verify accounts_order written to accounts_hub.json
+    // v6.0.0 Python SSOT contract: C++ BackendController::reorderAccounts() delegates persistence
+    // to POST /api/reorder and must NOT directly mutate accounts_hub.json on disk.
     QFile readF(accountsFile);
     QVERIFY(readF.open(QIODevice::ReadOnly));
     const QJsonDocument savedDoc = QJsonDocument::fromJson(readF.readAll());
     readF.close();
     QVERIFY(savedDoc.isObject());
-    const QJsonArray orderArr = savedDoc.object().value(QStringLiteral("accounts_order")).toArray();
-    QCOMPARE(orderArr.size(), 3);
-    QCOMPARE(orderArr.at(0).toString(), QStringLiteral("accB@test.com"));
-    QCOMPARE(orderArr.at(1).toString(), QStringLiteral("accA@test.com"));
-    QCOMPARE(orderArr.at(2).toString(), QStringLiteral("accC@test.com"));
+    QVERIFY(!savedDoc.object().contains(QStringLiteral("accounts_order")));
+
+    // Simulate Python POST /api/reorder atomic write before verifying cold-reload survival
+    QJsonObject persistedDoc = savedDoc.object();
+    persistedDoc[QStringLiteral("accounts_order")] = QJsonArray{
+        QStringLiteral("accB@test.com"),
+        QStringLiteral("accA@test.com"),
+        QStringLiteral("accC@test.com")
+    };
+    QFile writeF(accountsFile);
+    QVERIFY(writeF.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    writeF.write(QJsonDocument(persistedDoc).toJson());
+    writeF.close();
 
     // 4. Test Cold Reload Survival from accounts_order array (Strategy 1)
     AccountModel coldModel;

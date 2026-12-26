@@ -673,7 +673,7 @@ Dialog {
 
                         Text {
                             id: settingsVerText
-                            text: qsTr("v%1").arg(Qt.application.version || "6.0.0")
+                            text: qsTr("v%1").arg(Qt.application.version || "6.0.1")
                             font.family: root.monoFontFamily
                             font.pixelSize: 10
                             renderType: Text.NativeRendering
