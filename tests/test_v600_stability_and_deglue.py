@@ -777,7 +777,8 @@ def test_build_account_opener_empty_proxy_forces_direct(monkeypatch: pytest.Monk
         "https": proxy_explicit,
     }
 
-    # Disallowed scheme falls back to direct connection.
-    bad_opener = http_utils.build_account_opener(proxy_bad)
-    bad_handlers = [h for h in bad_opener.handlers if isinstance(h, urllib.request.ProxyHandler)]
-    assert bad_handlers == []
+    # Disallowed schemes fail closed with ValueError to prevent IP leaks.
+    with pytest.raises(ValueError):
+        http_utils.build_account_opener(proxy_bad)
+    with pytest.raises(ValueError):
+        http_utils.build_account_opener("socks5://127.0.0.1:1080")

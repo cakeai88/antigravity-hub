@@ -883,7 +883,7 @@ class SwitchStateStore:
             now = time.time()
             if self._is_switching_unlocked(cur, now_ts=now):
                 cur_pid = int(cur.get("pid") or 0)
-                if cur_pid != os.getpid() and not allow_override:
+                if (cur_pid != os.getpid()) or (not allow_override):
                     raise RuntimeError(
                         f"Switch already in progress (epoch={cur.get('switch_epoch')}, pid={cur_pid})"
                     )
