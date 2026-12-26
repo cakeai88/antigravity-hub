@@ -499,7 +499,6 @@
   "%1/page": "%1/page",
   "Accounts / Page": "Accounts / Page",
   "10 / page": "10 / page",
-  "15 / page": "15 / page",
   "20 / page (Default)": "20 / page (Default)",
   "Drain-First (Lowest W + Full 5H)": "Drain-First (Lowest W + Full 5H)",
   "Software Update": "Software Update",
@@ -537,5 +536,7 @@
   "Show LAN Device Badges": "Show LAN Device Badges",
   "Display device number badges across LAN/VLAN (allows sharing accounts)": "Display device number badges across LAN/VLAN (allows sharing accounts)",
   "LAN Anti-Collision": "LAN Anti-Collision",
-  "Avoid rotating onto accounts used by peer devices on LAN/VLAN": "Avoid rotating onto accounts used by peer devices on LAN/VLAN"
+  "Avoid rotating onto accounts used by peer devices on LAN/VLAN": "Avoid rotating onto accounts used by peer devices on LAN/VLAN",
+  "Re-auth": "Re-auth",
+  "Missing aicode scope, re-auth required": "Missing aicode scope, re-auth required"
 }

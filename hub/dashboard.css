@@ -1924,6 +1924,86 @@ tbody tr.acc-row.is-refreshing .q-cell {
     font-weight: 700;
 }
 
+/* Missing aicode scope warning badge and Re-auth action button (warm amber, zero blue) */
+.scope-warn-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 5px;
+    height: 16px;
+    line-height: 14px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    margin-left: 6px;
+    vertical-align: middle;
+    white-space: nowrap;
+    flex-shrink: 0;
+    border-radius: 0;
+    background: rgba(217, 119, 6, 0.22);
+    color: #FCD34D;
+    border: 1px solid #D97706;
+}
+
+.btn-reauth {
+    background: rgba(217, 119, 6, 0.22);
+    color: #FCD34D;
+    border-color: #D97706;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.btn-reauth:hover {
+    background: rgba(217, 119, 6, 0.34);
+    color: #FEF3C7;
+    border-color: #F59E0B;
+}
+
+.btn-reauth:focus-visible {
+    outline: 2px solid #D97706;
+    outline-offset: 1px;
+    box-shadow: none;
+}
+
+@media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) .scope-warn-badge,
+    :root:not([data-theme="dark"]) .btn-reauth {
+        background: #FEF3C7;
+        color: #92400E;
+        border-color: #D97706;
+    }
+
+    :root:not([data-theme="dark"]) .btn-reauth:hover {
+        background: #FDE68A;
+        color: #78350F;
+        border-color: #B45309;
+    }
+
+    :root:not([data-theme="dark"]) .btn-reauth:focus-visible {
+        outline: 2px solid #B45309;
+        outline-offset: 1px;
+        box-shadow: none;
+    }
+}
+
+:root[data-theme="light"] .scope-warn-badge,
+:root[data-theme="light"] .btn-reauth {
+    background: #FEF3C7;
+    color: #92400E;
+    border-color: #D97706;
+}
+
+:root[data-theme="light"] .btn-reauth:hover {
+    background: #FDE68A;
+    color: #78350F;
+    border-color: #B45309;
+}
+
+:root[data-theme="light"] .btn-reauth:focus-visible {
+    outline: 2px solid #B45309;
+    outline-offset: 1px;
+    box-shadow: none;
+}
+
 .btn-act.htmx-request {
     opacity: 0.65;
     pointer-events: none;

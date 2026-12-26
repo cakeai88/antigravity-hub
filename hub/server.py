@@ -100,7 +100,7 @@ def get_shared_rotator() -> Any:
         return _SHARED_ROTATOR
 
 
-def _load_repo_version(default: str = "6.1.0") -> str:
+def _load_repo_version(default: str = "6.2.0") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -112,7 +112,7 @@ def _load_repo_version(default: str = "6.1.0") -> str:
     return default
 
 
-__version__ = "6.1.0"
+__version__ = "6.2.0"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -1119,6 +1119,9 @@ class HubEngine:
         self._expired_probe_backoff: Dict[str, float] = {}
         self._scope_missing_lock = threading.Lock()
         self._last_aicode_scope_missing: Dict[str, bool] = {}
+        self._unified_warn_ts: Dict[Tuple[str, str], float] = {}
+        self._reassert_warn_ts: Dict[Tuple[str, str], float] = {}
+        self._scope_warn_lock = threading.Lock()
         self._cached_accounts_data: Dict[str, Any] = {}
         self._deleted_tombstones: set = set()
         self._5h_clock_obs: Dict[Tuple[str, str], Tuple[float, int]] = {}
@@ -1141,6 +1144,54 @@ class HubEngine:
         self._offline_circuit_until: float = 0.0
         self._token_invalid_grant_cooldown: Dict[str, float] = {}
         self._ensure_storage()
+
+    @staticmethod
+    def _is_scope_missing_acc(acc: Any) -> bool:
+        return isinstance(acc, dict) and (
+            acc.get("aicode_scope_missing") is True
+            or (isinstance(acc.get("token"), dict) and acc["token"].get("aicode_scope_missing") is True)
+        )
+
+    def _should_emit_rate_limited_warn(
+        self,
+        bucket: Dict[Tuple[str, str], float],
+        email: str,
+        guard_tag: str,
+        now_ts: Optional[float] = None,
+        interval_sec: float = 300.0,
+    ) -> bool:
+        ts = float(now_ts if now_ts is not None else time.time())
+        key = (str(email or "").strip().lower(), str(guard_tag or ""))
+        with self._scope_warn_lock:
+            last_ts = bucket.get(key, 0.0)
+            if (ts - last_ts) < interval_sec:
+                return False
+            bucket[key] = ts
+            return True
+
+    def _resolve_unified_session_flag_path(self) -> str:
+        flag_path = credential_contract.get_unified_session_flag_path()
+        env_home = str(os.environ.get("HOME") or "").strip()
+        if os.environ.get("ANTIGRAVITY_FAST_TEST") and env_home and flag_path:
+            norm_home = os.path.abspath(os.path.expanduser(env_home))
+            norm_flag = os.path.abspath(os.path.expanduser(flag_path))
+            if not (norm_flag == norm_home or norm_flag.startswith(norm_home + os.sep)):
+                if not norm_flag.startswith(("/tmp/", "/private/tmp/", "/var/folders/")):
+                    flag_path = os.path.join(norm_home, ".gemini", "antigravity-unified-session")
+        return flag_path
+
+    def _get_switch_status_snapshot(self) -> Dict[str, Any]:
+        with self._switch_state_lock:
+            return dict(self._switch_status)
+
+    def _is_keychain_write_blocked_by_switch(self, email: str) -> Tuple[bool, str]:
+        st = self._get_switch_status_snapshot()
+        state = str(st.get("state") or "")
+        if state == "switching":
+            return True, "switching"
+        if state == "error" and str(st.get("email") or "").strip().lower() == str(email or "").strip().lower():
+            return True, "switch_error"
+        return False, ""
 
     @staticmethod
     def _is_dns_errno8(exc: BaseException) -> bool:
@@ -2491,8 +2542,25 @@ class HubEngine:
 
     def _reassert_account_to_system(self, data: Dict[str, Any], target_email: str) -> None:
         """在拦截凭据回弹后，把底层钥匙串与本地凭据重新锚定回权威活跃账号"""
+        blocked_sw, sw_reason = self._is_keychain_write_blocked_by_switch(target_email)
+        if blocked_sw:
+            if self._should_emit_rate_limited_warn(self._reassert_warn_ts, target_email, f"reassert_{sw_reason}"):
+                logger.warning(f"切号状态 ({sw_reason}) 阻断后台回锚钥匙串: {target_email}")
+            return
         acc = (data.get("accounts") or {}).get(target_email)
         if not isinstance(acc, dict):
+            return
+        if self._is_scope_missing_acc(acc):
+            if self._should_emit_rate_limited_warn(self._reassert_warn_ts, target_email, "reassert_scope_missing"):
+                logger.warning(f"回锚账号 {target_email} 缺少 aicode scope，跳过刷新与写回钥匙串")
+            return
+        acc_ch = _normalize_oauth_channel_safe(acc.get("oauth_channel"))
+        if acc_ch == OAUTH_CHANNEL_UNKNOWN:
+            acc_ch = _normalize_oauth_channel_safe(credential_contract.detect_oauth_channel(acc))
+        flag_path = self._resolve_unified_session_flag_path()
+        if credential_contract.is_unified_channel(acc_ch) or (flag_path and os.path.isfile(flag_path)):
+            if self._should_emit_rate_limited_warn(self._reassert_warn_ts, target_email, "reassert_unified_884"):
+                logger.warning(f"检测到 unified_884 会话或账号通道，禁止回锚覆盖钥匙串: {target_email}")
             return
         tok = acc.get("token") if isinstance(acc.get("token"), dict) else {}
         at = str(acc.get("access_token") or tok.get("access_token") or "").strip()
@@ -2533,6 +2601,9 @@ class HubEngine:
             return 0
 
         try:
+            if self._get_switch_status_snapshot().get("state") == "switching":
+                logger.debug("检测到内存切号状态 switching 进行中，跳过本轮热维护自动纳管")
+                return None
             if SwitchStateStore(base_dir=BASE_DATA_DIR).is_switching():
                 logger.debug("检测到切号事务 SWITCHING 进行中，跳过本轮热维护自动纳管")
                 return None
@@ -2617,9 +2688,10 @@ class HubEngine:
 
             if is_new:
                 if unified_client_missing:
-                    logger.warning(
-                        f"检测到 unified_884 通道新登录账号 {detected_email}，但未配置 unified OAuth client，拒绝纳管为可轮换活跃账号"
-                    )
+                    if self._should_emit_rate_limited_warn(self._unified_warn_ts, detected_email, "ingest_new_unified_884", now_ts=now_ts):
+                        logger.warning(
+                            f"检测到 unified_884 通道新登录账号 {detected_email}，但未配置 unified OAuth client，拒绝纳管为可轮换活跃账号"
+                        )
                     return None
                 logger.info(f"✨ [热维护自动纳管] 发现新登录账号: {detected_email}，正在自动纳管...")
                 valid_channels = _get_valid_oauth_channels()
@@ -2671,23 +2743,45 @@ class HubEngine:
                 existing_ch = _normalize_oauth_channel_safe(existing.get("oauth_channel"))
                 if existing_ch == OAUTH_CHANNEL_UNKNOWN:
                     existing_ch = _normalize_oauth_channel_safe(credential_contract.detect_oauth_channel(existing))
+                skip_cred_sync = False
                 if unified_client_missing and not credential_contract.is_unified_channel(existing_ch):
-                    logger.warning(
-                        f"检测到系统凭据为 unified_884 且未配置 unified OAuth client，拒绝覆盖已有 legacy_10710 账号 {detected_email}"
-                    )
+                    skip_cred_sync = True
+                    if self._should_emit_rate_limited_warn(self._unified_warn_ts, detected_email, "unified_overwrite_legacy", now_ts=now_ts):
+                        logger.warning(
+                            f"检测到系统凭据为 unified_884 且未配置 unified OAuth client，拒绝覆盖已有 legacy_10710 账号 {detected_email}"
+                        )
+                    if data.get("active_email") != detected_email:
+                        lock_info_u = get_manual_override_lock()
+                        has_healthy_other_lock = False
+                        if lock_info_u and lock_info_u.get("manual_account") and lock_info_u.get("locked_until", 0) > time.time():
+                            locked_u = str(lock_info_u.get("manual_account") or "").strip()
+                            if locked_u and locked_u != detected_email:
+                                if locked_u not in accounts or self._is_scope_missing_acc(accounts.get(locked_u)):
+                                    clear_manual_override_lock()
+                                else:
+                                    has_healthy_other_lock = True
+                        if not has_healthy_other_lock:
+                            ls_em_u = self._probe_active_language_server_email()
+                            if ls_em_u == detected_email:
+                                with self.lock:
+                                    latest_u = self.load_accounts()
+                                    if detected_email in (latest_u.get("accounts") or {}) and latest_u.get("active_email") != detected_email:
+                                        latest_u["active_email"] = detected_email
+                                        self.save_accounts(latest_u)
                     return None
                 updated = False
-                if active_ch in valid_channels and existing.get("oauth_channel") != active_ch:
-                    existing["oauth_channel"] = active_ch
-                    updated = True
-                elif "oauth_channel" in existing and existing.get("oauth_channel") not in valid_channels:
-                    existing.pop("oauth_channel", None)
+                if not skip_cred_sync:
+                    if active_ch in valid_channels and existing.get("oauth_channel") != active_ch:
+                        existing["oauth_channel"] = active_ch
+                        updated = True
+                    elif "oauth_channel" in existing and existing.get("oauth_channel") not in valid_channels:
+                        existing.pop("oauth_channel", None)
                 kd_exp = _extract_kd_exp(kd)
 
                 hub_exp = int(existing.get("expires_at", 0) or existing.get("expiry_timestamp", 0))
                 sync_local_needed = False
                 hub_pushed_to_system = False
-                if existing.get("refresh_token") != rt:
+                if (not skip_cred_sync) and existing.get("refresh_token") != rt:
                     kd_detected_ch = _normalize_oauth_channel_safe(credential_contract.detect_oauth_channel(kd))
                     if (
                         existing_ch == OAUTH_CHANNEL_LEGACY_10710
@@ -2703,9 +2797,10 @@ class HubEngine:
                         and credential_contract.is_unified_channel(kd_detected_ch)
                         and credential_contract.get_unified_oauth_client_config() is None
                     ):
-                        logger.warning(
-                            f"RT 覆盖双保险拦截: 系统凭据为 unified_884 且无 884 client，拒绝覆盖账号 {detected_email} 的 refresh_token"
-                        )
+                        if self._should_emit_rate_limited_warn(self._unified_warn_ts, detected_email, "rt_overwrite_unified_884", now_ts=now_ts):
+                            logger.warning(
+                                f"RT 覆盖双保险拦截: 系统凭据为 unified_884 且无 884 client，拒绝覆盖账号 {detected_email} 的 refresh_token"
+                            )
                         return None
                     old_rt = str(existing.get("refresh_token") or "").strip()
                     if (
@@ -2741,24 +2836,34 @@ class HubEngine:
                     if lock_info and lock_info.get("manual_account") and lock_info.get("locked_until", 0) > time.time():
                         locked_acc = lock_info.get("manual_account")
                         if locked_acc != detected_email:
-                            logger.warning(
-                                f"🛡️ [人工锁抗回弹防御] 系统凭据检测为 {detected_email}，但当前处于用户指定保护期 ({locked_acc})！"
-                                f"保持锁定状态并重锚系统凭据（严禁后台反向自激 kill 进程）。"
-                            )
-                            self._reassert_account_to_system(data, locked_acc)
-                            return locked_acc, False
+                            if locked_acc not in accounts or self._is_scope_missing_acc(accounts.get(locked_acc)):
+                                logger.warning(
+                                    f"人工锁指向不存在或缺少 aicode scope 的账号 ({locked_acc})，自动解除锁并跳过回锚"
+                                )
+                                clear_manual_override_lock()
+                            else:
+                                logger.warning(
+                                    f"🛡️ [人工锁抗回弹防御] 系统凭据检测为 {detected_email}，但当前处于用户指定保护期 ({locked_acc})！"
+                                    f"保持锁定状态并重锚系统凭据（严禁后台反向自激 kill 进程）。"
+                                )
+                                self._reassert_account_to_system(data, locked_acc)
+                                return locked_acc, False
 
                     # 2. 切号防回弹冷却窗门禁：阻止切号后旧会话/IDE 反写旧号 refresh_token 把活跃账号翻回旧号
+                    cur_active = str(data.get("active_email") or "")
+                    cur_active_scope_missing = self._is_scope_missing_acc(accounts.get(cur_active))
                     ls_email = self._probe_active_language_server_email()
-                    rejected, reject_reason = self.should_reject_system_account_bounce(
-                        data,
-                        detected_email,
-                        incoming_refresh_token=rt,
-                        now_ts=now_ts,
-                        active_ls_email=ls_email,
-                    )
+                    if cur_active_scope_missing:
+                        rejected, reject_reason = False, ""
+                    else:
+                        rejected, reject_reason = self.should_reject_system_account_bounce(
+                            data,
+                            detected_email,
+                            incoming_refresh_token=rt,
+                            now_ts=now_ts,
+                            active_ls_email=ls_email,
+                        )
                     if rejected:
-                        cur_active = str(data.get("active_email") or "")
                         logger.warning(
                             f"🛡️ [切号防回弹拦截:{reject_reason}] 拦截到外部凭据回漂为 {detected_email}，"
                             f"重新锚定权威活跃账号 -> {cur_active}"
@@ -3358,19 +3463,48 @@ class HubEngine:
         6. credential-user-scope (防账号作用域错配)
         """
         try:
+            blocked_sw, sw_reason = self._is_keychain_write_blocked_by_switch(email)
+            if blocked_sw:
+                if self._should_emit_rate_limited_warn(self._reassert_warn_ts, email, f"sync_{sw_reason}"):
+                    logger.warning(f"切号状态 ({sw_reason}) 阻断后台凭据写回钥匙串: {email}")
+                return False
+
+            acc: Optional[Dict[str, Any]] = None
+            try:
+                acc_obj = (self.load_accounts().get("accounts") or {}).get(email)
+                if isinstance(acc_obj, dict):
+                    acc = acc_obj
+            except Exception:
+                acc = None
+
+            scope_missing = self._is_scope_missing_acc(acc)
+            if scope_missing:
+                if self._should_emit_rate_limited_warn(self._reassert_warn_ts, email, "sync_scope_missing"):
+                    logger.warning(f"账号 {email} 缺少 aicode scope，拒绝写入底层钥匙串与本地凭据")
+                return False
+
             resolved_sub = str(google_sub or "").strip()
-            if not resolved_sub:
-                try:
-                    resolved_sub = str((self.load_accounts().get("accounts", {}).get(email) or {}).get("google_sub") or "").strip()
-                except Exception:
-                    resolved_sub = ""
+            if not resolved_sub and isinstance(acc, dict):
+                resolved_sub = str(acc.get("google_sub") or "").strip()
 
             _, _cur_ch, _cur_status = credential_contract.read_active_system_credential()
             _cur_ch = _normalize_oauth_channel_safe(_cur_ch)
-            if credential_contract.is_unified_channel(_cur_ch):
-                logger.warning(
-                    f"检测到系统当前运行 unified_884 会话 (channel={_cur_ch}, status={_cur_status})，停止覆盖写入底层钥匙串（禁止调用 removeUnified）"
-                )
+            acc_ch = OAUTH_CHANNEL_UNKNOWN
+            if isinstance(acc, dict):
+                acc_ch = _normalize_oauth_channel_safe(acc.get("oauth_channel"))
+                if acc_ch == OAUTH_CHANNEL_UNKNOWN:
+                    acc_ch = _normalize_oauth_channel_safe(credential_contract.detect_oauth_channel(acc))
+            flag_path = self._resolve_unified_session_flag_path()
+            unified_flag_exists = bool(flag_path and os.path.isfile(flag_path))
+            if (
+                credential_contract.is_unified_channel(_cur_ch)
+                or credential_contract.is_unified_channel(acc_ch)
+                or unified_flag_exists
+            ):
+                if self._should_emit_rate_limited_warn(self._unified_warn_ts, email, "sync_unified_884"):
+                    logger.warning(
+                        f"检测到系统当前运行 unified_884 会话 (channel={_cur_ch}, acc_ch={acc_ch}, flag={unified_flag_exists}, status={_cur_status})，停止覆盖写入底层钥匙串（禁止调用 removeUnified）"
+                    )
                 return False
 
             from core.switcher import AntigravityPhysicalManager, format_rfc3339
@@ -3381,9 +3515,22 @@ class HubEngine:
             elif sys.platform.startswith("linux"):
                 mgr.write_to_linux_secret(access_token, refresh_token, email=email, expiry_str=exp_rfc)
             if resolved_sub:
-                mgr.sync_local_credentials(email, access_token, refresh_token, expiry_ts, google_sub=resolved_sub)
+                mgr.sync_local_credentials(
+                    email,
+                    access_token,
+                    refresh_token,
+                    expiry_ts,
+                    google_sub=resolved_sub,
+                    aicode_scope_missing=bool(scope_missing),
+                )
             else:
-                mgr.sync_local_credentials(email, access_token, refresh_token, expiry_ts)
+                mgr.sync_local_credentials(
+                    email,
+                    access_token,
+                    refresh_token,
+                    expiry_ts,
+                    aicode_scope_missing=bool(scope_missing),
+                )
             logger.info(f"🔄 [活跃凭据自愈同步] 账号 {email} 最新 Token 已原子同步至系统钥匙串与 ~/.gemini/ 凭据池！")
             return True
         except Exception as e:
@@ -5369,6 +5516,63 @@ class HubEngine:
                 continue
             self._execute_physical_switch_job(gen, target_email, prev_active)
 
+    def _cleanup_unified_flag_for_healthy_legacy(self, target_email: str) -> None:
+        try:
+            d_ok = self.load_accounts()
+            t_acc = (d_ok.get("accounts") or {}).get(target_email)
+            if not isinstance(t_acc, dict) or self._is_scope_missing_acc(t_acc):
+                return
+            t_ch = _normalize_oauth_channel_safe(t_acc.get("oauth_channel"))
+            if t_ch == OAUTH_CHANNEL_UNKNOWN:
+                t_ch = _normalize_oauth_channel_safe(credential_contract.detect_oauth_channel(t_acc))
+            if not credential_contract.is_unified_channel(t_ch):
+                fp = self._resolve_unified_session_flag_path()
+                if fp and os.path.isfile(fp):
+                    try:
+                        os.remove(fp)
+                    except OSError:
+                        pass
+        except Exception:
+            pass
+
+    def _rollback_failed_switch(self, target_email: str, prev_active: str) -> None:
+        try:
+            lock_info = get_manual_override_lock()
+            if lock_info and lock_info.get("manual_account") == target_email:
+                clear_manual_override_lock()
+        except Exception:
+            pass
+        probed_ls_email = ""
+        try:
+            probed_ls_email = self._probe_active_language_server_email()
+        except Exception:
+            probed_ls_email = ""
+        try:
+            with self.lock:
+                d_rb = self.load_accounts()
+                accs_rb = d_rb.get("accounts") or {}
+                changed = False
+                if d_rb.get("active_email") == target_email:
+                    if prev_active and prev_active != target_email and prev_active in accs_rb:
+                        d_rb["active_email"] = prev_active
+                        changed = True
+                    elif (
+                        probed_ls_email
+                        and probed_ls_email != target_email
+                        and probed_ls_email in accs_rb
+                        and not self._is_scope_missing_acc(accs_rb.get(probed_ls_email))
+                    ):
+                        d_rb["active_email"] = probed_ls_email
+                        changed = True
+                if d_rb.get("last_switch_to") == target_email:
+                    d_rb["last_switch_ts"] = 0
+                    d_rb["last_switch_to"] = str(d_rb.get("active_email") or "")
+                    changed = True
+                if changed:
+                    self.save_accounts(d_rb)
+        except Exception:
+            pass
+
     def _execute_physical_switch_job(self, gen: int, target_email: str, prev_active: str) -> None:
         t0 = time.perf_counter()
         try:
@@ -5387,14 +5591,22 @@ class HubEngine:
                 logger.info(f"⏭️ [物理切号合并] 账号 {target_email} 已被更新切换覆盖，优雅让位 ({elapsed_ms:.0f}ms)")
                 return
             if success:
+                is_current = False
                 with self._switch_state_lock:
-                    self._switch_status = {
-                        "state": "ready",
-                        "email": target_email,
-                        "generation": gen,
-                        "updated_at": time.time(),
-                        "error": "",
-                    }
+                    if self._switch_generation == gen:
+                        is_current = True
+                        self._switch_status = {
+                            "state": "ready",
+                            "email": target_email,
+                            "generation": gen,
+                            "updated_at": time.time(),
+                            "error": "",
+                        }
+                if not is_current:
+                    logger.info(f"⏭️ [物理切号合并] 账号 {target_email} 已被更新切换覆盖，优雅让位 ({elapsed_ms:.0f}ms)")
+                    return
+                set_manual_override_lock(target_email, duration_sec=900, reason="用户手动切换")
+                self._cleanup_unified_flag_for_healthy_legacy(target_email)
                 if get_hub_settings().get("background_usage_polling", False):
                     def _async_post_refresh(old_em, new_em):
                         try:
@@ -5417,27 +5629,25 @@ class HubEngine:
                 logger.info(f"🚀 [物理切换生效] 目标账号 {target_email} 已完成凭据注入与热重载 ({elapsed_ms:.0f}ms)")
             else:
                 logger.error(f"❌ 后台物理切换执行失败: {target_email} ({elapsed_ms:.0f}ms)")
+                is_current = False
                 with self._switch_state_lock:
-                    self._switch_status = {
-                        "state": "error",
-                        "email": target_email,
-                        "generation": gen,
-                        "updated_at": time.time(),
-                        "error": "物理切换执行失败",
-                    }
-                # 仅在未被新切号覆盖且存在有效旧账号时平滑回滚 active_email
-                if prev_active and prev_active != target_email and not self._is_switch_superseded(gen):
-                    try:
-                        d_rb = self.load_accounts()
-                        if prev_active in (d_rb.get("accounts") or {}):
-                            d_rb["active_email"] = prev_active
-                            self.save_accounts(d_rb)
-                    except Exception:
-                        pass
+                    if self._switch_generation == gen:
+                        is_current = True
+                        self._switch_status = {
+                            "state": "error",
+                            "email": target_email,
+                            "generation": gen,
+                            "updated_at": time.time(),
+                            "error": "物理切换执行失败",
+                        }
+                if is_current:
+                    self._rollback_failed_switch(target_email, prev_active)
         except Exception as e:
             logger.error(f"后台物理切换异常 ({target_email}): {e}")
-            if not self._is_switch_superseded(gen):
-                with self._switch_state_lock:
+            is_current = False
+            with self._switch_state_lock:
+                if self._switch_generation == gen:
+                    is_current = True
                     self._switch_status = {
                         "state": "error",
                         "email": target_email,
@@ -5445,11 +5655,13 @@ class HubEngine:
                         "updated_at": time.time(),
                         "error": str(e),
                     }
+            if is_current:
+                self._rollback_failed_switch(target_email, prev_active)
 
     def switch_account(self, target_email: str, async_physical: bool = False) -> Tuple[bool, str]:
         # 物理中枢无缝接入：与额度用尽自动轮换共享一致的底层物理切换与脱壳接力唤醒
-        # async_physical=True (UI /api/switch 快路径): 先在 <15ms 内原子落盘状态+防回弹锚点+保护锁并立刻返回，
-        # 随后由单通道最新优先合并工作线程完成密钥环注入与 language_server 平滑热重载。
+        # async_physical=True (UI /api/switch 快路径): 先在 <15ms 内原子落盘状态+防回弹锚点并立刻返回，
+        # 随后由单通道最新优先合并工作线程完成密钥环注入与 language_server 平滑热重载，成功后延迟加人工锁。
         try:
             if async_physical:
                 data = self.load_accounts()
@@ -5457,6 +5669,8 @@ class HubEngine:
                 target_acc = accs_map.get(target_email)
                 if not isinstance(target_acc, dict):
                     return False, f"未在 Hub 账号池中找到目标账号: {target_email}"
+                if self._is_scope_missing_acc(target_acc):
+                    return False, "AICODE_SCOPE_MISSING: 该账号缺少 aicode 授权，切入会触发 Antigravity 反复登出，请先点击「重授」补齐权限"
                 tok_sub = target_acc.get("token") if isinstance(target_acc.get("token"), dict) else {}
                 rt = target_acc.get("refresh_token") or tok_sub.get("refresh_token") or ""
                 at = target_acc.get("access_token") or tok_sub.get("access_token") or ""
@@ -5476,16 +5690,31 @@ class HubEngine:
                 with self._switch_state_lock:
                     self._switch_generation += 1
                     my_gen = self._switch_generation
+                    self._switch_status = {
+                        "state": "switching",
+                        "email": target_email,
+                        "generation": my_gen,
+                        "updated_at": time.time(),
+                        "error": "",
+                    }
 
+                try:
+                    cur_lock = get_manual_override_lock()
+                    if cur_lock and cur_lock.get("manual_account") and cur_lock.get("manual_account") != target_email:
+                        clear_manual_override_lock()
+                except Exception:
+                    pass
                 self.save_accounts(data)
-                set_manual_override_lock(target_email, duration_sec=900, reason="用户手动切换")
                 self._enqueue_physical_switch(my_gen, target_email, prev_active)
                 logger.info(f"⚡ [瞬时切号受理] UI/账本已切换至 {target_email} (gen={my_gen})，后台正在平滑激活 Antigravity")
                 return True, f"已切换至 {target_email}，Antigravity 正在后台平滑生效！"
 
+            data_before = self.load_accounts()
+            target_acc_sync = (data_before.get("accounts") or {}).get(target_email)
+            if self._is_scope_missing_acc(target_acc_sync):
+                return False, "AICODE_SCOPE_MISSING: 该账号缺少 aicode 授权，切入会触发 Antigravity 反复登出，请先点击「重授」补齐权限"
             from core.switcher import AntigravityPhysicalManager, DEFAULT_RELAY_PROMPT
             mgr = AntigravityPhysicalManager()
-            data_before = self.load_accounts()
             old_active = data_before.get("active_email", "")
             success = mgr.perform_real_switch(target_email, restart_app=True, relay_prompt=DEFAULT_RELAY_PROMPT, force=True, inject_recovery=True)
             if success:
@@ -5511,13 +5740,26 @@ class HubEngine:
                     threading.Thread(target=_async_post_refresh, args=(old_active, target_email), daemon=True).start()
 
                 set_manual_override_lock(target_email, duration_sec=900, reason="用户手动切换")
+                self._cleanup_unified_flag_for_healthy_legacy(target_email)
                 logger.info(f"🛡️ [人工切换保护] 已建立 15 分钟临时保护锁，保持自动轮换监控 (账号 {target_email} 额度用尽时将自动瀑布切走)！")
                 logger.info(f"🚀 [物理切换成功] 目标账号 {target_email} 凭据已注入，Antigravity 正在平滑重载！")
                 return True, f"物理切换至 {target_email} 成功，Antigravity 正在平滑重载！"
             else:
+                try:
+                    lock_info = get_manual_override_lock()
+                    if lock_info and lock_info.get("manual_account") == target_email:
+                        clear_manual_override_lock()
+                except Exception:
+                    pass
                 logger.error(f"❌ 物理切换执行失败: {target_email}")
                 return False, "物理切换执行失败"
         except Exception as e:
+            try:
+                lock_info = get_manual_override_lock()
+                if lock_info and lock_info.get("manual_account") == target_email:
+                    clear_manual_override_lock()
+            except Exception:
+                pass
             logger.error(f"物理切换异常: {e}")
             return False, f"物理切换异常: {e}"
 
@@ -6078,8 +6320,24 @@ def render_table_rows(include_oob: bool = False, lang: Optional[str] = None) -> 
             else ""
         )
 
+        is_en = (eff_lang == "en")
+        scope_missing = ENGINE._is_scope_missing_acc(acc)
+        scope_badge_label = "Re-auth" if is_en else "需重授"
+        scope_badge_html = (
+            f'<span class="scope-warn-badge" title="缺少 aicode 授权，切入会触发 IDE 登出，请点击重授">{scope_badge_label}</span>'
+            if scope_missing
+            else ""
+        )
+
         if is_active:
             main_btn_html = '<span class="btn-act btn-in-use" title="当前主程序正在使用此账号">在用</span>'
+        elif scope_missing:
+            reauth_lbl = "Re-auth" if is_en else "重授"
+            main_btn_html = (
+                f'<button type="button" class="btn-act btn-reauth" data-act="reauth" '
+                f'onclick="event.stopPropagation();doReauthAccount(this)" '
+                f'title="一键重新授权补齐 aicode 权限">{reauth_lbl}</button>'
+            )
         elif is_region_restricted:
             main_btn_html = (
                 f'<a class="btn-act btn-region-unlock" href="{safe_region_url}" target="_blank" rel="noopener" '
@@ -6109,7 +6367,6 @@ def render_table_rows(include_oob: bool = False, lang: Optional[str] = None) -> 
         is_stale = (refreshed_ts <= 0) or ((now - refreshed_ts) >= 9000)
         is_estimated = bool(acc.get("weekly_estimated"))
         last_source = str(acc.get("last_quota_source") or ("cache" if refreshed_ts <= 0 else "live_api"))
-        scope_missing = bool(acc.get("aicode_scope_missing"))
         auth_error_hint = str(acc.get("token_refresh_error") or "").strip()
 
         g_bkt = acc.get("gemini") or {}
@@ -6151,7 +6408,7 @@ def render_table_rows(include_oob: bool = False, lang: Optional[str] = None) -> 
         short_name = email.split("@")[0] if "@" in email else email
         sync_tip = f"上次同步: {datetime.datetime.fromtimestamp(refreshed_ts).strftime('%m-%d %H:%M')}" if refreshed_ts > 0 else "尚未同步"
         if scope_missing:
-            sync_tip += " · 缺少 aicode scope"
+            sync_tip += " · 缺少 aicode scope，需重授"
         node_badges = fleet_email_nodes.get(email.strip().lower()) or []
         fleet_badges_html = ""
         if node_badges:
@@ -6191,7 +6448,7 @@ def render_table_rows(include_oob: bool = False, lang: Optional[str] = None) -> 
             f'<td class="col-tier">{tier_badge_html}</td>'
             f'<td class="col-email"><div class="acct-cell">'
             f'<span class="drag-grip" title="拖拽排序">⠿</span>'
-            f'<span class="acct-name" data-short-name="{safe_short_attr}" title="{safe_sync_tip}">{safe_short_html}</span>{fleet_badges_html}{region_flag_html}'
+            f'<span class="acct-name" data-short-name="{safe_short_attr}" title="{safe_sync_tip}">{safe_short_html}</span>{scope_badge_html}{fleet_badges_html}{region_flag_html}'
             f'<span class="row-quick-actions">'
             f'<button type="button" class="qact-btn qact-refresh" data-act="refresh" title="刷新此账号">↻</button>'
             f'</span></div></td>'
@@ -7318,8 +7575,21 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
         if parsed.path == "/api/switch":
             email = params.get("email", [""])[0]
             ok, msg = (True, "")
+            scope_missing_blocked = False
             if email:
-                ok, msg = ENGINE.switch_account(email, async_physical=True)
+                pre_acc = None
+                try:
+                    pre_acc = (ENGINE.load_accounts().get("accounts") or {}).get(email)
+                except Exception:
+                    pre_acc = None
+                if ENGINE._is_scope_missing_acc(pre_acc):
+                    ok = False
+                    scope_missing_blocked = True
+                    msg = "AICODE_SCOPE_MISSING: 该账号缺少 aicode 授权，切入会触发 Antigravity 反复登出，请先点击「重授」补齐权限"
+                else:
+                    ok, msg = ENGINE.switch_account(email, async_physical=True)
+                    if not ok and str(msg or "").startswith("AICODE_SCOPE_MISSING:"):
+                        scope_missing_blocked = True
                 logger.info(f"切换结果: {email} -> {ok}, {msg}")
                 if ok:
                     try:
@@ -7332,24 +7602,33 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             accept_hdr = (self.headers.get("Accept") or "").lower()
             qs_fmt = (params.get("format", [""])[0] or "").lower()
             if "application/json" in accept_hdr or qs_fmt == "json":
-                payload = json.dumps(
-                    {
+                if scope_missing_blocked:
+                    body_obj = {
+                        "ok": False,
+                        "error_code": "aicode_scope_missing",
+                        "email": email,
+                        "message": msg,
+                    }
+                    status_code = 409
+                else:
+                    body_obj = {
                         "ok": bool(ok),
                         "email": email,
                         "active_email": email if ok else "",
                         "async": True,
                         "message": msg,
-                    },
-                    ensure_ascii=False,
-                ).encode("utf-8")
-                self.send_response(200 if ok else 500)
+                    }
+                    status_code = 200 if ok else 500
+                payload = json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
+                self.send_response(status_code)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.end_headers()
                 self.wfile.write(payload)
             else:
                 # 兼容 HTMX / 旧浏览器调用：返回最新渲染的表格行与顶栏 OOB 状态
                 html = render_table_rows(include_oob=True, lang=req_lang)
-                self.send_response(200 if ok else 500)
+                status_code = 409 if scope_missing_blocked else (200 if ok else 500)
+                self.send_response(status_code)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.end_headers()
                 self.wfile.write(html.encode("utf-8"))
@@ -7859,11 +8138,13 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             # 方案 A 强隔离：OAuth 登录默认强制启用独立浏览器容器，避免日常浏览器 Cookie 串号
             isolated = True
             open_browser = True
+            login_hint = ""
             try:
                 if post_data.strip().startswith("{"):
                     req_j = json.loads(post_data)
                     isolated = bool(req_j.get("isolated", True))
                     open_browser = bool(req_j.get("open_browser", True))
+                    login_hint = str(req_j.get("login_hint") or "").strip()
             except Exception:
                 pass
 
@@ -7871,7 +8152,7 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
             state = secrets.token_urlsafe(32)
             server_port = int(getattr(self.server, "server_port", SERVER_PORT))
             redirect_uri = f"http://127.0.0.1:{server_port}/oauth-callback"
-            auth_url = build_google_oauth_url(redirect_uri=redirect_uri, state=state)
+            auth_url = build_google_oauth_url(redirect_uri=redirect_uri, state=state, login_hint=login_hint)
             OAUTH_STATES[state] = {
                 "status": "pending",
                 "created_at": time.time(),

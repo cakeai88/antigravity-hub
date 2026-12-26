@@ -1232,6 +1232,7 @@ Item {
                             dragMouse.containsMouse ||
                             nameMouse.containsMouse ||
                             regionFlagMouse.containsMouse ||
+                            aicodeScopeMouse.containsMouse ||
                             refreshQuickMouse.containsMouse ||
                             rowCheckBox.hovered ||
                             btnSwitchMouse.containsMouse ||
@@ -1632,7 +1633,7 @@ Item {
 
                                     Text {
                                         id: accountNameText
-                                        width: Math.min(implicitWidth, Math.max(24, parent.width - (regionFlagBadge.visible ? (regionFlagBadge.width + parent.spacing) : 0)))
+                                        width: Math.min(implicitWidth, Math.max(24, parent.width - (regionFlagBadge.visible ? (regionFlagBadge.width + parent.spacing) : 0) - (aicodeScopeBadge.visible ? (aicodeScopeBadge.width + parent.spacing) : 0)))
                                         anchors.verticalCenter: parent.verticalCenter
                                         text: accountListView.isPrivacyMasked ?
                                               (model.maskedDisplayName || model.displayUsername || "") :
@@ -1658,7 +1659,7 @@ Item {
                                             return (theme && theme.text1) ? theme.text1 : "#ECF2EE";
                                         }
 
-                                        ToolTip.visible: nameMouse.containsMouse && !refreshQuickMouse.containsMouse && !dragMouse.containsMouse && !regionFlagMouse.containsMouse
+                                        ToolTip.visible: nameMouse.containsMouse && !refreshQuickMouse.containsMouse && !dragMouse.containsMouse && !regionFlagMouse.containsMouse && !aicodeScopeMouse.containsMouse
                                         ToolTip.delay: 450
                                         ToolTip.text: {
                                             var baseName = accountListView.isPrivacyMasked ?
@@ -1672,8 +1673,11 @@ Item {
                                             if (fnodes.length > 0) {
                                                 tip += "\n" + qsTr("Host") + "\t#" + fnodes.join(" · #");
                                             }
-                                            if (model.aicodeScopeMissing && model.weeklyEstimated) {
-                                                tip += "\n!" + qsTr("Re-login via + Add for cloud W");
+                                            if (model.aicodeScopeMissing) {
+                                                tip += "\n!" + qsTr("Missing aicode scope, re-auth required");
+                                                if (model.weeklyEstimated) {
+                                                    tip += "\n!" + qsTr("Re-login via + Add for cloud W");
+                                                }
                                             }
                                             return tip;
                                         }
@@ -1710,6 +1714,47 @@ Item {
                                             onClicked: {
                                                 if (backend && typeof backend.openRegionChange === "function") {
                                                     backend.openRegionChange(model.email, model.regionChangeUrl || "");
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        id: aicodeScopeBadge
+                                        objectName: "aicodeScopeBadge"
+                                        readonly property bool isLightTheme: Boolean(theme && theme.mode === "light")
+                                        visible: Boolean(model.aicodeScopeMissing)
+                                        width: aicodeScopeLabel.implicitWidth + 8
+                                        height: 14
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        radius: 0
+                                        color: isLightTheme ? "#FEF3C7" : "#382106"
+                                        border.width: 1
+                                        border.color: "#D97706"
+
+                                        Text {
+                                            id: aicodeScopeLabel
+                                            anchors.centerIn: parent
+                                            text: qsTr("Re-auth")
+                                            font.family: theme.uiFont
+                                            font.pixelSize: 9
+                                            font.weight: Font.Bold
+                                            renderType: Text.NativeRendering
+                                            color: aicodeScopeBadge.isLightTheme ? "#92400E" : "#FCD34D"
+                                        }
+
+                                        MouseArea {
+                                            id: aicodeScopeMouse
+                                            anchors.fill: parent
+                                            z: 2
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            ToolTip.visible: containsMouse
+                                            ToolTip.delay: 350
+                                            ToolTip.text: qsTr("Missing aicode scope, re-auth required")
+                                            onClicked: {
+                                                if (backend && typeof backend.startOAuthLogin === "function") {
+                                                    backend.startOAuthLogin();
                                                 }
                                             }
                                         }

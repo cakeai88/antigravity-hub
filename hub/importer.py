@@ -71,9 +71,10 @@ OAUTH_CLIENT_SECRET = os.environ.get(
     "ANTIGRAVITY_OAUTH_CLIENT_SECRET",
     base64.b64decode("=YWQEFnN6RzQYNHOCxUbxoETkxkN4QjUXZEO1sULYB1UD90R"[::-1]).decode("utf-8")
 )
+AICODE_SCOPE = "https://www.googleapis.com/auth/aicode"
 OAUTH_SCOPES = [
     "openid",
-    "https://www.googleapis.com/auth/aicode",
+    AICODE_SCOPE,
     "https://www.googleapis.com/auth/cloud-platform",
     "https://www.googleapis.com/auth/userinfo.email",
     "https://www.googleapis.com/auth/userinfo.profile",
@@ -479,6 +480,8 @@ def normalize_account_record(raw: Dict[str, Any], default_email: str = "") -> Op
         rec["claude_disabled"] = bool(raw["claude_disabled"])
     if "hdy_only" in raw:
         rec["hdy_only"] = bool(raw["hdy_only"])
+    if "aicode_scope_missing" in raw and isinstance(raw.get("aicode_scope_missing"), bool):
+        rec["aicode_scope_missing"] = raw["aicode_scope_missing"]
     norm_ch = normalize_oauth_channel(raw.get("oauth_channel"), default="")
     if raw.get("unified") is True:
         rec["unified"] = True
@@ -1044,6 +1047,17 @@ def import_accounts_payload_detailed(
                         cur["expires_at"] = new_rec.get("expires_at") or cur.get("expires_at")
                         cur["expiry_timestamp"] = new_rec.get("expiry_timestamp") or cur.get("expiry_timestamp")
                         cur.setdefault("credentials_updated_ts", now_imp_ts)
+                    if "aicode_scope_missing" in new_rec and isinstance(new_rec.get("aicode_scope_missing"), bool):
+                        if new_rec["aicode_scope_missing"] is False:
+                            cur["aicode_scope_missing"] = False
+                            cur.pop("token_refresh_error", None)
+                            cur.pop("token_refresh_error_ts", None)
+                            if isinstance(cur.get("token"), dict):
+                                cur["token"]["aicode_scope_missing"] = False
+                        else:
+                            cur["aicode_scope_missing"] = True
+                            if isinstance(cur.get("token"), dict):
+                                cur["token"]["aicode_scope_missing"] = True
 
                 # 保留原账本已存在的 validation_blocked=True，除非显式传入 clear_blocked=True
                 if cur.get("validation_blocked") is True:
@@ -1150,7 +1164,7 @@ def export_accounts_backup(accounts_file: str = HUB_ACCOUNTS_FILE) -> Dict[str, 
         return {"error": str(e), "accounts": {}}
 
 
-def build_google_oauth_url(redirect_uri: str, state: str = "") -> str:
+def build_google_oauth_url(redirect_uri: str, state: str = "", login_hint: str = "") -> str:
     """
     构造与 Antigravity Tools (oauth.rs#L17-L48) 100% 同源的 Google OAuth 2.0 授权 URL。
     """
@@ -1165,6 +1179,9 @@ def build_google_oauth_url(redirect_uri: str, state: str = "") -> str:
     ]
     if state:
         params.append(("state", state))
+    hint = str(login_hint or "").strip()
+    if hint:
+        params.append(("login_hint", hint))
     return f"{OAUTH_AUTH_URL}?{urllib.parse.urlencode(params)}"
 
 
@@ -1242,6 +1259,7 @@ def exchange_oauth_code_and_ingest(
     # 2. 用 access_token 查询 userinfo 获取真实邮箱与昵称
     email = ""
     name = ""
+    t_info: Optional[Dict[str, Any]] = None
     try:
         u_req = urllib.request.Request(
             OAUTH_USERINFO_URL,
@@ -1260,21 +1278,58 @@ def exchange_oauth_code_and_ingest(
 
     if not email:
         try:
-            t_qs = urllib.parse.urlencode({"access_token": access_token})
-            t_url = f"https://oauth2.googleapis.com/tokeninfo?{t_qs}"
-            t_req = urllib.request.Request(t_url, headers={"User-Agent": NATIVE_OAUTH_USER_AGENT})
+            t_body = urllib.parse.urlencode({"access_token": access_token}).encode("utf-8")
+            t_req = urllib.request.Request(
+                "https://oauth2.googleapis.com/tokeninfo",
+                data=t_body,
+                headers={
+                    "User-Agent": NATIVE_OAUTH_USER_AGENT,
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
+                method="POST",
+            )
             with urllib.request.urlopen(t_req, timeout=8, context=ctx) as t_resp:
-                t_info = json.loads(t_resp.read().decode("utf-8"))
-                email = str(t_info.get("email") or "").strip().lower()
+                parsed_ti = json.loads(t_resp.read().decode("utf-8"))
+                if isinstance(parsed_ti, dict):
+                    t_info = parsed_ti
+                    email = str(t_info.get("email") or "").strip().lower()
         except Exception as e:
-            return False, "", f"无法获取授权账号邮箱信息: {e}"
+            return False, "", f"无法获取授权账号邮箱信息: {type(e).__name__}"
 
     if not email or "@" not in email:
         return False, "", "未能从 Google 授权凭据中解析出有效邮箱地址"
 
+    # 3. 精确核验 aicode scope（在获取文件锁前完成全部 HTTP I/O；严禁将含 access_token 的 URL 打入日志）
+    raw_scope = str(token_data.get("scope") or "").strip()
+    if not raw_scope and isinstance(t_info, dict):
+        raw_scope = str(t_info.get("scope") or "").strip()
+    if not raw_scope:
+        try:
+            ti_body = urllib.parse.urlencode({"access_token": access_token}).encode("utf-8")
+            ti_req = urllib.request.Request(
+                "https://oauth2.googleapis.com/tokeninfo",
+                data=ti_body,
+                headers={
+                    "User-Agent": NATIVE_OAUTH_USER_AGENT,
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(ti_req, timeout=6, context=ctx) as ti_resp:
+                parsed_ti2 = json.loads(ti_resp.read().decode("utf-8"))
+                if isinstance(parsed_ti2, dict):
+                    raw_scope = str(parsed_ti2.get("scope") or "").strip()
+        except Exception as e:
+            logger.warning(f"OAuth tokeninfo scope 核验跳过 ({email}): {type(e).__name__}")
+
+    scope_missing_verified: Optional[bool] = None
+    if raw_scope:
+        granted_scopes = set(raw_scope.split())
+        scope_missing_verified = (AICODE_SCOPE not in granted_scopes)
+
     now_ts = int(time.time())
     exp_ts = now_ts + expires_in
-    record = {
+    record: Dict[str, Any] = {
         "email": email,
         "name": name or email.split("@")[0],
         "tier": "PRO",
@@ -1283,6 +1338,8 @@ def exchange_oauth_code_and_ingest(
         "expiry_timestamp": exp_ts,
         "expires_at": exp_ts
     }
+    if scope_missing_verified is not None:
+        record["aicode_scope_missing"] = scope_missing_verified
     ok, added, updated, msg = import_accounts_payload([record], accounts_file=accounts_file)
     if ok:
         action_label = "新增入库" if added > 0 else "刷新凭据"

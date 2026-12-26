@@ -393,6 +393,17 @@ class AntigravityQuotaRotator:
         self._last_active_5h_ts: float = 0.0
         self._burn_rate_5h_per_sec: float = 0.0
         self._last_no_standby_log: Tuple[Tuple[str, str], float] = (("", ""), 0.0)
+        self._scope_diag_lock = threading.Lock()
+        self._scope_skip_log_ts: Dict[str, float] = {}
+        self._last_skipped_scope_missing: List[str] = []
+
+    def get_last_skipped_scope_missing(self) -> List[str]:
+        """线程安全返回最近一次选号扫描因缺少 aicode 权限跳过的账号列表副本"""
+        lock = getattr(self, "_scope_diag_lock", None)
+        if lock is not None:
+            with lock:
+                return list(getattr(self, "_last_skipped_scope_missing", []))
+        return list(getattr(self, "_last_skipped_scope_missing", []))
 
     def _load_runtime_settings(self) -> Tuple[str, float, str]:
         """读取轮换模式 (gemini | ultra_only | paid_pro | opus_55 | all_pro | free_only | off)、对应桶告急阈值与自动选号策略。
@@ -678,6 +689,7 @@ class AntigravityQuotaRotator:
         except Exception as e:
             logger.debug(f"多机协同友机占位拉取跳过: {e}")
 
+        skipped_scope_emails: List[str] = []
         candidates: List[Dict[str, Any]] = []
         for email, acc in accounts.items():
             if not isinstance(acc, dict) or email == current_email:
@@ -716,10 +728,30 @@ class AntigravityQuotaRotator:
                 continue
 
             if acc.get("aicode_scope_missing"):
-                logger.info(
-                    f"🛡️ [缺少 aicode 权限跳过] 账号 {email} 缺少 aicode scope，"
-                    f"切入将触发 IDE 强制登出，跳过自动选号（请重新 OAuth 授权）"
-                )
+                skipped_scope_emails.append(email)
+                now_mono = time.monotonic()
+                should_log = False
+                lock = getattr(self, "_scope_diag_lock", None)
+                if lock is not None:
+                    with lock:
+                        ts_map = getattr(self, "_scope_skip_log_ts", None)
+                        if ts_map is None:
+                            ts_map = {}
+                            self._scope_skip_log_ts = ts_map
+                        stale_keys = [k for k, v in ts_map.items() if (now_mono - v) >= 300.0]
+                        for k in stale_keys:
+                            ts_map.pop(k, None)
+                        last_ts = ts_map.get(em_low)
+                        if last_ts is None or (now_mono - last_ts) >= 300.0:
+                            ts_map[em_low] = now_mono
+                            should_log = True
+                else:
+                    should_log = True
+                if should_log:
+                    logger.info(
+                        f"🛡️ [缺少 aicode 权限跳过] 账号 {email} 缺少 aicode scope，"
+                        f"切入将触发 IDE 强制登出，跳过自动选号（请重新 OAuth 授权）"
+                    )
                 continue
 
             if not _has_usable_refresh_token(acc):
@@ -787,6 +819,13 @@ class AntigravityQuotaRotator:
                 "reset_wk_ts": reset_wk_ts,
                 "reset_wk_bucket": reset_wk_bucket,
             })
+
+        lock = getattr(self, "_scope_diag_lock", None)
+        if lock is not None:
+            with lock:
+                self._last_skipped_scope_missing = list(skipped_scope_emails)
+        else:
+            self._last_skipped_scope_missing = list(skipped_scope_emails)
 
         if not candidates:
             return None

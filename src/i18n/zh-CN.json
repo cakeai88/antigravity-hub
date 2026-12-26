@@ -493,7 +493,6 @@
   "%1/page": "%1/页",
   "Accounts / Page": "每页显示数量",
   "10 / page": "10 / 页",
-  "15 / page": "15 / 页",
   "20 / page (Default)": "20 / 页 (默认)",
   "Drain-First (Lowest W + Full 5H)": "用尽优先 (周最低+5H满)",
   "Software Update": "软件更新",
@@ -531,5 +530,7 @@
   "Show LAN Device Badges": "显示局域网编号",
   "Display device number badges across LAN/VLAN (allows sharing accounts)": "局域网/虚拟局域网内显示各机编号角标（可共用同一账号）",
   "LAN Anti-Collision": "局域网防止撞号",
-  "Avoid rotating onto accounts used by peer devices on LAN/VLAN": "自动轮换时跳过局域网友机正在使用的账号"
+  "Avoid rotating onto accounts used by peer devices on LAN/VLAN": "自动轮换时跳过局域网友机正在使用的账号",
+  "Re-auth": "需重授",
+  "Missing aicode scope, re-auth required": "缺少 aicode 授权，需重新授权"
 }

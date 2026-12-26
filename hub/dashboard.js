@@ -50,6 +50,8 @@
             batchCancel: '取消',
             inUse: '在用',
             switchBtn: '切换',
+            reauthBtn: '重授',
+            scopeMissingWarn: '缺少 aicode 授权，请点击「重授」补齐',
             unblockBtn: '解封',
             unlockBtn: '解锁',
             noClaude: '无 Claude',
@@ -171,6 +173,8 @@
             batchCancel: 'Cancel',
             inUse: 'In Use',
             switchBtn: 'Switch',
+            reauthBtn: 'Re-auth',
+            scopeMissingWarn: 'Missing aicode scope; click Re-auth',
             unblockBtn: 'Unblock',
             unlockBtn: 'Unlock',
             noClaude: 'No Claude',
@@ -562,6 +566,8 @@
             if (sw) {
                 sw.textContent = sw.classList.contains('is-disabled') ? (isEn ? 'No Token' : '无Token') : t('switchBtn');
             }
+            const ra = row.querySelector('.btn-reauth');
+            if (ra) ra.textContent = t('reauthBtn');
             const ul = row.querySelector('.btn-region-unlock');
             if (ul) ul.textContent = t('unlockBtn');
             const ub = row.querySelector('.btn-unblock');
@@ -2371,14 +2377,25 @@
             prevRow.setAttribute('data-is-active', '0');
             const prevActCell = prevRow.querySelector('.act-cell');
             if (prevActCell && prevActCell.querySelector('.btn-in-use')) {
+                const isScopeMissing = prevRow.getAttribute('data-scope-missing') === '1';
                 const btn = document.createElement('button');
                 btn.type = 'button';
-                btn.className = 'btn-act btn-switch';
-                btn.textContent = t('switchBtn');
-                btn.title = state.lang === 'en' ? 'Switch to this account' : '切换为此账号';
-                btn.setAttribute('onclick', 'doSwitch(this)');
+                if (isScopeMissing) {
+                    btn.className = 'btn-act btn-reauth';
+                    btn.textContent = t('reauthBtn');
+                    btn.title = t('scopeMissingWarn');
+                    btn.setAttribute('data-act', 'reauth');
+                } else {
+                    btn.className = 'btn-act btn-switch';
+                    btn.textContent = t('switchBtn');
+                    btn.title = state.lang === 'en' ? 'Switch to this account' : '切换为此账号';
+                    btn.setAttribute('onclick', 'doSwitch(this)');
+                }
                 prevActCell.innerHTML = '';
                 prevActCell.appendChild(btn);
+            } else {
+                const prevSw = prevRow.querySelector('.btn-switch');
+                if (prevSw) prevSw.textContent = t('switchBtn');
             }
         }
 
@@ -2438,7 +2455,31 @@
                 },
                 body: 'email=' + encodeURIComponent(email)
             }, 60000);
-            if (!resp.ok) throw new Error('HTTP ' + resp.status);
+            if (!resp.ok) {
+                const errData = await resp.json().catch(() => ({}));
+                if (resp.status === 409 && errData && errData.error_code === 'aicode_scope_missing') {
+                    if (seq === state.switchSeq) {
+                        if (prevEmail) {
+                            applyOptimisticActiveRow(prevEmail);
+                        } else {
+                            const normTarget = String(email || '').trim().toLowerCase();
+                            const targetRow = getRows().find(r => String(r.getAttribute('data-email') || '').trim().toLowerCase() === normTarget);
+                            if (targetRow) {
+                                targetRow.classList.remove('is-active');
+                                targetRow.setAttribute('data-is-active', '0');
+                            }
+                        }
+                        showToast(
+                            errData.message || (state.lang === 'en' ? t('scopeMissingWarn') : '该账号缺少 aicode 授权，请点击重授'),
+                            'warning',
+                            5000
+                        );
+                        reloadTableNow();
+                    }
+                    return;
+                }
+                throw new Error('HTTP ' + resp.status);
+            }
             if (seq === state.switchSeq) {
                 showToast(t('switchDone'), 'success');
             }
@@ -2446,6 +2487,85 @@
             if (seq === state.switchSeq) {
                 if (prevEmail) applyOptimisticActiveRow(prevEmail);
                 showToast('Switch failed: ' + err.message, 'error');
+            }
+        }
+    }
+
+    async function doReauthAccount(emailOrBtn) {
+        const row = typeof emailOrBtn === 'string'
+            ? getRows().find(r => String(r.getAttribute('data-email') || '').trim().toLowerCase() === emailOrBtn.trim().toLowerCase())
+            : (emailOrBtn && typeof emailOrBtn.closest === 'function' ? emailOrBtn.closest('tr') : null);
+        const email = row && row.getAttribute('data-email')
+            ? String(row.getAttribute('data-email')).trim()
+            : (typeof emailOrBtn === 'string' ? emailOrBtn.trim() : '');
+        if (!email) return;
+
+        const btn = (emailOrBtn && typeof emailOrBtn !== 'string' && emailOrBtn.tagName === 'BUTTON') ? emailOrBtn : null;
+        const orig = btn ? btn.textContent : '';
+        if (btn) btn.disabled = true;
+        try {
+            const resp = await apiRequest('/api/oauth/start', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ isolated: true, open_browser: true, login_hint: email })
+            }, 60000);
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok || data.status !== 'ok') {
+                showToast((state.lang === 'en' ? 'Re-auth error: ' : '重授失败: ') + (data.message || ('HTTP ' + resp.status)), 'error');
+                return;
+            }
+            state.currentOAuthUrl = data.auth_url || '';
+            state.currentOAuthState = data.state || '';
+            const statusBox = document.getElementById('oauth-status-box');
+            const statusText = document.getElementById('oauth-status-text');
+            if (statusBox) {
+                statusBox.hidden = false;
+                statusBox.style.display = '';
+            }
+            if (statusText) {
+                statusText.textContent = state.lang === 'en'
+                    ? ('Waiting for re-auth callback (' + email + ')...')
+                    : ('等待浏览器重授回调 (' + email + ')...');
+            }
+            showToast(
+                state.lang === 'en'
+                    ? ('Opened OAuth browser for ' + email)
+                    : ('已打开浏览器为 ' + email + ' 重新授权'),
+                'info',
+                8000,
+                state.currentOAuthUrl ? {
+                    actionText: state.lang === 'en' ? 'Copy Link' : '复制链接',
+                    onAction: () => copyText(state.currentOAuthUrl, null)
+                } : null
+            );
+            if (state.currentOAuthState) {
+                PollRegistry.start('oauthPoll', async () => {
+                    try {
+                        const pResp = await apiRequest('/api/oauth/poll?state=' + encodeURIComponent(state.currentOAuthState), { cache: 'no-store' }, 15000);
+                        if (!pResp.ok) return;
+                        const pData = await pResp.json().catch(() => ({}));
+                        if (pData.status === 'success') {
+                            PollRegistry.stop('oauthPoll');
+                            state.oauthPollTimerId = null;
+                            fetchTableSafely(false);
+                            showToast(pData.message || ((state.lang === 'en' ? 'Re-authorized ' : '已完成重授 ') + (pData.email || email)), 'success');
+                        } else if (pData.status === 'error') {
+                            PollRegistry.stop('oauthPoll');
+                            state.oauthPollTimerId = null;
+                            if (statusText) statusText.textContent = pData.message || '';
+                            showToast(pData.message || (state.lang === 'en' ? 'Re-auth failed' : '重授失败'), 'error');
+                        }
+                    } catch (e) {
+                        console.debug('[oauthPoll:reauth]', e);
+                    }
+                }, 1500);
+            }
+        } catch (err) {
+            showToast((state.lang === 'en' ? 'Re-auth failed: ' : '重授失败: ') + err.message, 'error');
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                if (orig) btn.textContent = orig;
             }
         }
     }
@@ -3288,7 +3408,19 @@
         const email = state.ctxTargetEmail;
         closeContextMenu();
         if (!email) return;
-        if (act === 'switch') doSwitchAccount(email);
+        const targetRow = getRows().find(r => r.getAttribute('data-email') === email);
+        if (act === 'reauth') {
+            doReauthAccount(email);
+            return;
+        }
+        if (act === 'switch') {
+            if (targetRow && targetRow.getAttribute('data-scope-missing') === '1') {
+                showToast(t('scopeMissingWarn'), 'warning', 4500);
+                doReauthAccount(email);
+                return;
+            }
+            doSwitchAccount(email);
+        }
         else if (act === 'refresh') refreshSingleAccount(email, false);
         else if (act === 'unblock') doUnblockAccount(email);
         else if (act === 'recheck-unblock') recheckUnblockAccount(email);
@@ -4788,7 +4920,7 @@
                 return;
             }
 
-            const qact = e.target.closest('.qact-btn[data-act]');
+            const qact = e.target.closest('.qact-btn[data-act], .btn-reauth[data-act]');
             if (qact) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -4797,6 +4929,7 @@
                 if (!email) return;
                 const act = qact.getAttribute('data-act');
                 if (act === 'refresh') refreshSingleAccount(email, false);
+                else if (act === 'reauth' && !qact.getAttribute('onclick')) doReauthAccount(qact);
                 return;
             }
         });
@@ -5229,6 +5362,7 @@
     window.doBatchDelete = doBatchDelete;
     window.doSwitch = doSwitchAccount;
     window.doSwitchAccount = doSwitchAccount;
+    window.doReauthAccount = doReauthAccount;
     window.doUnblock = doUnblockAccount;
     window.doUnblockAccount = doUnblockAccount;
     window.recheckUnblock = recheckUnblockAccount;

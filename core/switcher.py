@@ -220,6 +220,14 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
         return default
 
 
+def _is_scope_missing(acc: Any) -> bool:
+    """严格判定账号或其嵌套 token 是否标记缺少 aicode 授权（仅 True 生效）"""
+    return isinstance(acc, dict) and (
+        acc.get("aicode_scope_missing") is True
+        or (isinstance(acc.get("token"), dict) and acc["token"].get("aicode_scope_missing") is True)
+    )
+
+
 def _safe_decode_resp(raw_bytes: bytes) -> str:
     """健壮解码 HTTP 响应体，透明解压缩 gzip/deflate 并 utf-8 解码"""
     if not raw_bytes:
@@ -1764,6 +1772,8 @@ class AntigravityPhysicalManager:
         通过 osascript 请求优雅退出并轮询确认 Electron 与 language_server 100% 退出 (上限 5s)；
         超时严禁发 SIGTERM/SIGKILL 强杀 Electron，直接返回失败交由上层执行内存 2PC 回滚。
         """
+        if aicode_scope_missing:
+            return False, "AICODE_SCOPE_MISSING: 缺少 aicode 授权的账号严禁冷重启 Antigravity"
         if is_auto_rotation:
             return False, "自动轮换模式严禁退出或重启 Electron"
         if sys.platform != "darwin":
@@ -1853,6 +1863,11 @@ class AntigravityPhysicalManager:
         target_acc = accounts.get(target_email)
         if not target_acc:
             return False, f"未在 Hub 账号池中找到目标账号: {target_email}"
+        if _is_scope_missing(target_acc):
+            return (
+                False,
+                f"AICODE_SCOPE_MISSING: 账号 {target_email} 缺少 aicode 授权，切入会触发 Antigravity 反复登出，请先点击「重授」补齐权限",
+            )
 
         # B2 采样锁定：单次切号事务入口只采样一次 unified_sync_enabled 并绑定至本轮 switch_id
         unified_sync_enabled = is_v243_unified_sync_enabled(self.data_dir)
@@ -1947,9 +1962,14 @@ class AntigravityPhysicalManager:
                 "proxy_url": proxy_url,
                 "google_sub": google_sub,
                 "oauth_channel": oauth_channel,
-                "aicode_scope_missing": bool(target_acc.get("aicode_scope_missing")),
+                "aicode_scope_missing": _is_scope_missing(target_acc),
             }
             live_at, _refreshed = self.ensure_fresh_token(fresh_acc)
+            if _is_scope_missing(fresh_acc):
+                return _rollback_and_fail(
+                    f"AICODE_SCOPE_MISSING: 账号 {target_email} 缺少 aicode 授权，已中止切号",
+                    restore_snapshot=False,
+                )
             fresh_ch = normalize_oauth_channel(fresh_acc.get("oauth_channel"), default="")
             if fresh_ch in (OAUTH_CHANNEL_LEGACY_10710, OAUTH_CHANNEL_UNIFIED_884):
                 oauth_channel = fresh_ch
@@ -2075,6 +2095,8 @@ class AntigravityPhysicalManager:
                 hot_err = str(getattr(self, "_last_hot_switch_error", "") or "热切换未通过 language_server 验真")
                 if (
                     not is_auto_rotation
+                    and not _is_scope_missing(fresh_acc)
+                    and not _is_scope_missing(target_acc)
                     and not hot_err.startswith("DEFERRED:")
                     and not hot_err.startswith("CANCELLED:")
                     and not (cancel_check is not None and cancel_check())
@@ -2092,7 +2114,7 @@ class AntigravityPhysicalManager:
                         oauth_channel=oauth_channel,
                         is_auto_rotation=is_auto_rotation,
                         cancel_check=cancel_check,
-                        aicode_scope_missing=bool(target_acc.get("aicode_scope_missing")),
+                        aicode_scope_missing=bool(_is_scope_missing(fresh_acc) or _is_scope_missing(target_acc)),
                     )
                     if not cold_ok:
                         return _rollback_and_fail(f"{hot_err}; {cold_msg}")

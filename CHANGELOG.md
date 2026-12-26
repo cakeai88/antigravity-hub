@@ -4,6 +4,17 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.2.0] - 2026-12-26
+
+### Added
+- **一键 OAuth 重授与暖琥珀徽标**：新增一键 OAuth 重授流程（透传 `login_hint`、精确核验 `aicode` scope 后自动清除缺失标记），并在 Web 与 Qt6 双端新增暖琥珀「需重授」徽标及「重授」按钮（严格遵循零蓝色视觉规范）。
+
+### Fixed
+- **切号前 `aicode` 权限硬拦截**：切号前硬拦截缺少 `aicode` scope 的账号并返回 HTTP `409` JSON（`error_code: "aicode_scope_missing"`），阻断触发 M2 冷重启或 IDE 登出死循环。
+- **手动覆盖锁延迟落盘与安全回滚**：将 `manual_override_lock.json` 写入延迟至物理切换验真成功之后；物理切换失败或异常时立即清理旧锁，并按代际守卫安全回滚 `active_email`。
+- **后台凭据写回四重守卫**：强化 `sync_active_credentials_to_system` 与 `_reassert_account_to_system` 四重保护，在切号进行中阻断全部后台写回、拒绝写入缺 `aicode` 令牌，并在遇到 `unified_884` 会话标记或通道时拒绝覆盖系统钥匙串。
+- **日志限流与 CI 超时加固**：为 `unified_884` 警告与 `rotator` 缺 scope 跳过日志增加 300 秒实例级限流，并将 macOS Swift CI 超时提升至 30 分钟。
+
 ## [6.1.0] - 2026-12-26
 
 ### Changed
