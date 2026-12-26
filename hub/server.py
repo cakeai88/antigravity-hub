@@ -100,7 +100,7 @@ def get_shared_rotator() -> Any:
         return _SHARED_ROTATOR
 
 
-def _load_repo_version(default: str = "6.2.0") -> str:
+def _load_repo_version(default: str = "6.3.0") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -112,7 +112,7 @@ def _load_repo_version(default: str = "6.2.0") -> str:
     return default
 
 
-__version__ = "6.2.0"
+__version__ = "6.3.0"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -5397,6 +5397,15 @@ class HubEngine:
                 logger.warning(
                     f"🛡️ [429 双桶防乒乓拦截] 账号 {cur_email} ({bkt}) 触及 429，但候选池无同时满足 Gemini 与 Claude 均可用账号，拒绝盲目切号"
                 )
+                try:
+                    if getattr(rotator, "recovery", None) is not None:
+                        rotator.recovery.park_exhausted_sessions(
+                            exhausted_email=cur_email,
+                            bucket=bkt,
+                            reason="no_dual_healthy_standby",
+                        )
+                except Exception as ex:
+                    logger.warning(f"429 挂起全池耗尽等待会话异常: {ex}")
                 return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": "no_dual_healthy_standby"}
         else:
             effective_rot_mode = "ultra_only" if rot_mode == "ultra_only" else ("opus_55" if bkt == "claude" else rot_mode)
@@ -5410,6 +5419,15 @@ class HubEngine:
             )
         if not next_email:
             logger.warning(f"⛔ [429 被动轮换] 账号 {cur_email} 触及 429，但本地候选池无可用备用账号")
+            try:
+                if getattr(rotator, "recovery", None) is not None:
+                    rotator.recovery.park_exhausted_sessions(
+                        exhausted_email=cur_email,
+                        bucket=bkt,
+                        reason="pool_exhausted",
+                    )
+            except Exception as ex:
+                logger.warning(f"429 挂起全池耗尽等待会话异常: {ex}")
             return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": "pool_exhausted"}
 
         fleet_guard = None
@@ -5437,6 +5455,15 @@ class HubEngine:
                         exclude_emails={next_email},
                     )
                     if not alt_next:
+                        try:
+                            if getattr(rotator, "recovery", None) is not None:
+                                rotator.recovery.park_exhausted_sessions(
+                                    exhausted_email=cur_email,
+                                    bucket=bkt,
+                                    reason="fleet_peer_occupied",
+                                )
+                        except Exception as ex:
+                            logger.warning(f"429 挂起全池耗尽等待会话异常: {ex}")
                         return {"ok": False, "rotated": False, "from": cur_email, "to": cur_email, "reason": "fleet_peer_occupied"}
                     next_email = alt_next
                     fleet_guard.begin_claim(next_email)

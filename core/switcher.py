@@ -438,6 +438,14 @@ class AntigravityPhysicalManager:
         self._switch_state_store = SwitchStateStore(base_dir=self.data_dir)
         os.makedirs(self.hub_dir, exist_ok=True)
 
+    def _make_recovery_manager(self):
+        from .recovery import AntigravitySessionRecoveryManager
+        if os.path.abspath(os.path.expanduser(self.data_dir)) == os.path.abspath(os.path.expanduser(BASE_DATA_DIR)):
+            return AntigravitySessionRecoveryManager()
+        return AntigravitySessionRecoveryManager(
+            snapshot_path=os.path.join(self.data_dir, "data", "pre_switch_snapshot.json")
+        )
+
     def load_hub_accounts(self) -> Dict[str, Any]:
         """加载 Hub 数据库中的账号信息"""
         if not os.path.exists(self.accounts_file):
@@ -1918,8 +1926,7 @@ class AntigravityPhysicalManager:
         if inject_recovery:
             def _capture_snapshot():
                 try:
-                    from .recovery import AntigravitySessionRecoveryManager
-                    rec_mgr = AntigravitySessionRecoveryManager()
+                    rec_mgr = self._make_recovery_manager()
                     return rec_mgr.pre_switch_snapshot()
                 except Exception as ex:
                     logger.warning(f"切号前快照捕获异常: {ex}")
@@ -2140,32 +2147,61 @@ class AntigravityPhysicalManager:
 
         # 5. 原生断点接力投递（仅在物理切换验真通过后执行，严禁向旧号投递）
         if inject_recovery:
-            if snapshot_sessions is not None and len(snapshot_sessions) == 0:
+            avail_buckets = {"gemini"}
+            try:
+                from .rotator import is_pro_account
+                if (
+                    isinstance(target_acc, dict)
+                    and is_pro_account(target_acc)
+                    and not target_acc.get("claude_disabled")
+                    and not target_acc.get("hdy_only")
+                ):
+                    avail_buckets.add("claude")
+            except Exception:
+                pass
+
+            def _async_recover(snap_list, r_prompt, buckets):
                 try:
-                    from .recovery import AntigravitySessionRecoveryManager
-                    rec_mgr = AntigravitySessionRecoveryManager()
-                    rec_mgr.batch_recover_all_working_sessions(
-                        prompt=relay_prompt,
-                        preloaded_sessions=[],
-                    )
-                except Exception as ex:
-                    logger.warning(f"空快照清理异常: {ex}")
-            else:
-                def _async_recover(snap_list, r_prompt):
+                    rec_mgr_async = self._make_recovery_manager()
                     try:
-                        from .recovery import AntigravitySessionRecoveryManager
-                        rec_mgr = AntigravitySessionRecoveryManager()
-                        rec_mgr.batch_recover_all_working_sessions(
+                        rec_mgr_async.batch_recover_all_working_sessions(
+                            prompt=r_prompt,
+                            preloaded_sessions=snap_list,
+                            available_buckets=buckets,
+                        )
+                    except TypeError:
+                        rec_mgr_async.batch_recover_all_working_sessions(
                             prompt=r_prompt,
                             preloaded_sessions=snap_list,
                         )
-                    except Exception as ex:
-                        logger.error(f"❌ 批量断点接力投递异常: {ex}")
+                except Exception as ex:
+                    logger.error(f"❌ 批量断点接力投递异常: {ex}")
 
-                import threading
+            if snapshot_sessions is not None and len(snapshot_sessions) == 0:
+                try:
+                    rec_mgr = self._make_recovery_manager()
+                    has_parked = False
+                    try:
+                        has_parked = bool(rec_mgr.has_parked_exhausted_sessions())
+                    except Exception:
+                        has_parked = False
+                    if not has_parked:
+                        rec_mgr.batch_recover_all_working_sessions(
+                            prompt=relay_prompt,
+                            preloaded_sessions=[],
+                        )
+                    else:
+                        threading.Thread(
+                            target=_async_recover,
+                            args=([], relay_prompt, avail_buckets),
+                            daemon=True,
+                        ).start()
+                except Exception as ex:
+                    logger.warning(f"空快照清理异常: {ex}")
+            else:
                 threading.Thread(
                     target=_async_recover,
-                    args=(snapshot_sessions, relay_prompt),
+                    args=(snapshot_sessions, relay_prompt, avail_buckets),
                     daemon=True,
                 ).start()
 

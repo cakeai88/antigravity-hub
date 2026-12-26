@@ -24,14 +24,14 @@ import datetime
 import subprocess
 import urllib.request
 import urllib.error
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple, Set
 
 try:
     import fcntl
 except ImportError:
     fcntl = None  # type: ignore[assignment]
 
-from core.fs_atomic import atomic_write_json
+from core.fs_atomic import atomic_write_json, ReentrantFileLock
 from core.time_utils import parse_iso_ts
 
 logger = logging.getLogger("SessionRecovery")
@@ -39,6 +39,10 @@ logger = logging.getLogger("SessionRecovery")
 DEFAULT_BRAIN_DIR = os.path.expanduser("~/.gemini/antigravity/brain")
 DEFAULT_SNAPSHOT_PATH = os.path.expanduser("~/.antigravity_hub/data/pre_switch_snapshot.json")
 RECOVERY_PROMPT_MARKERS = ("[Quota Ready]", "【配额已就绪】", "配额已就绪")
+DEFAULT_EXHAUSTED_WAIT_PATH = os.path.expanduser("~/.antigravity_hub/data/exhausted_wait_sessions.json")
+EXHAUSTED_WAIT_TTL_SEC = 24 * 3600
+EXHAUSTED_WAIT_MAX_WAKE_ATTEMPTS = 3
+EXHAUSTED_WAIT_WAKE_BACKOFF_SEC = 900.0  # 15 分钟退避防死循环
 
 # 探测官方原生二进制路径
 CANDIDATE_LS_PATHS = [
@@ -60,9 +64,20 @@ if not LANGUAGE_SERVER_BIN:
 class AntigravitySessionRecoveryManager:
     """会话嗅探与断点接力管理器"""
 
-    def __init__(self, brain_dir: str = DEFAULT_BRAIN_DIR, snapshot_path: str = DEFAULT_SNAPSHOT_PATH):
+    def __init__(
+        self,
+        brain_dir: str = DEFAULT_BRAIN_DIR,
+        snapshot_path: str = DEFAULT_SNAPSHOT_PATH,
+        exhausted_wait_path: Optional[str] = None,
+    ):
         self.brain_dir = brain_dir
         self.snapshot_path = snapshot_path
+        if exhausted_wait_path is None:
+            derived_dir = os.path.dirname(os.path.abspath(os.path.expanduser(snapshot_path)))
+            self.exhausted_wait_path = os.path.join(derived_dir, "exhausted_wait_sessions.json")
+        else:
+            self.exhausted_wait_path = os.path.abspath(os.path.expanduser(exhausted_wait_path))
+        self._park_file_lock = ReentrantFileLock(f"{self.exhausted_wait_path}.lock", timeout_sec=5.0)
         self._session_meta_cache: Dict[str, bool] = {}
         self._live_ls_env: Dict[str, str] = {}
 
@@ -880,16 +895,309 @@ class AntigravitySessionRecoveryManager:
             except OSError as exc:
                 logger.debug("删除快照文件失败 %s: %s", self.snapshot_path, exc)
 
+    def _load_parked_unlocked(
+        self,
+        now_ts: Optional[float] = None,
+    ) -> Tuple[Dict[str, Dict[str, Any]], bool]:
+        if not os.path.isfile(self.exhausted_wait_path):
+            return {}, False
+        try:
+            with open(self.exhausted_wait_path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+        except Exception as exc:
+            logger.warning("读取全池耗尽挂起队列失败 %s: %s", self.exhausted_wait_path, exc)
+            return {}, False
+
+        if not isinstance(raw, dict):
+            return {}, False
+        raw_sessions = raw.get("sessions")
+        if not isinstance(raw_sessions, dict):
+            return {}, False
+
+        cur_now = float(now_ts if now_ts is not None else time.time())
+        valid: Dict[str, Dict[str, Any]] = {}
+        had_expired = False
+        for sid, entry in raw_sessions.items():
+            sid_str = str(sid or "").strip()
+            if not sid_str or not isinstance(entry, dict):
+                had_expired = True
+                continue
+            try:
+                parked_at = float(entry.get("parked_at") or 0.0)
+            except (TypeError, ValueError):
+                parked_at = 0.0
+            if parked_at <= 0.0 or (cur_now - parked_at) > EXHAUSTED_WAIT_TTL_SEC:
+                had_expired = True
+                continue
+            valid[sid_str] = dict(entry)
+        return valid, had_expired
+
+    def _save_parked_unlocked(
+        self,
+        sessions: Dict[str, Dict[str, Any]],
+        now_ts: Optional[float] = None,
+    ) -> None:
+        if not sessions:
+            try:
+                os.remove(self.exhausted_wait_path)
+            except (FileNotFoundError, OSError):
+                pass
+            return
+
+        parent_dir = os.path.dirname(self.exhausted_wait_path)
+        if parent_dir:
+            os.makedirs(parent_dir, mode=0o700, exist_ok=True)
+        atomic_write_json(
+            self.exhausted_wait_path,
+            {
+                "schema": 1,
+                "updated_at": float(now_ts if now_ts is not None else time.time()),
+                "sessions": sessions,
+            },
+            mode=0o600,
+        )
+
+    def has_parked_exhausted_sessions(self) -> bool:
+        if not os.path.isfile(self.exhausted_wait_path):
+            return False
+        return bool(self.load_parked_exhausted_sessions())
+
+    def load_parked_exhausted_sessions(self) -> Dict[str, Dict[str, Any]]:
+        if not os.path.isfile(self.exhausted_wait_path):
+            return {}
+        with self._park_file_lock:
+            now_ts = time.time()
+            sessions, had_expired = self._load_parked_unlocked(now_ts=now_ts)
+            if had_expired:
+                self._save_parked_unlocked(sessions, now_ts=now_ts)
+            return sessions
+
+    def remove_parked_exhausted_sessions(
+        self,
+        session_ids: List[str],
+        expected_versions: Optional[Dict[str, float]] = None,
+    ) -> None:
+        if not session_ids or not os.path.isfile(self.exhausted_wait_path):
+            return
+        with self._park_file_lock:
+            now_ts = time.time()
+            sessions, had_expired = self._load_parked_unlocked(now_ts=now_ts)
+            changed = had_expired
+            for sid in session_ids:
+                sid_str = str(sid or "").strip()
+                if not sid_str or sid_str not in sessions:
+                    continue
+                if expected_versions is not None and sid_str in expected_versions:
+                    cur = sessions[sid_str]
+                    try:
+                        cur_ver = float(cur.get("updated_at") or cur.get("parked_at") or 0.0)
+                    except (TypeError, ValueError):
+                        cur_ver = 0.0
+                    if cur_ver > float(expected_versions[sid_str]) + 1e-6:
+                        continue
+                sessions.pop(sid_str, None)
+                changed = True
+            if changed:
+                self._save_parked_unlocked(sessions, now_ts=now_ts)
+
+    def _bump_parked_wake_attempt(
+        self,
+        session_ids: List[str],
+        now_ts: Optional[float] = None,
+    ) -> None:
+        if not session_ids or not os.path.isfile(self.exhausted_wait_path):
+            return
+        with self._park_file_lock:
+            cur_now = float(now_ts if now_ts is not None else time.time())
+            sessions, had_expired = self._load_parked_unlocked(now_ts=cur_now)
+            changed = had_expired
+            for sid in session_ids:
+                sid_str = str(sid or "").strip()
+                if not sid_str or sid_str not in sessions:
+                    continue
+                entry = sessions[sid_str]
+                entry["wake_attempts"] = int(entry.get("wake_attempts") or 0) + 1
+                entry["last_wake_ts"] = cur_now
+                changed = True
+            if changed:
+                self._save_parked_unlocked(sessions, now_ts=cur_now)
+
+    def park_exhausted_sessions(
+        self,
+        exhausted_email: str = "",
+        bucket: str = "gemini",
+        reason: str = "pool_exhausted",
+        max_idle_seconds: int = 300,
+        error_grace_seconds: int = 180,
+        live_trajectories: Optional[Dict[str, Any]] = None,
+    ) -> int:
+        try:
+            scanned = self.scan_active_sessions(
+                max_idle_seconds=max_idle_seconds,
+                error_grace_seconds=error_grace_seconds,
+                live_trajectories=live_trajectories,
+            )
+            if not scanned and not os.path.isfile(self.exhausted_wait_path):
+                return 0
+
+            norm_bucket = str(bucket or "gemini").strip().lower() or "gemini"
+            newly_parked = 0
+            with self._park_file_lock:
+                now_ts = time.time()
+                existing, had_expired = self._load_parked_unlocked(now_ts=now_ts)
+                changed = False
+                for sess in scanned:
+                    sid = str(sess.get("session_id") or "").strip()
+                    if not sid:
+                        continue
+                    if sid in existing:
+                        cur = existing[sid]
+                        if not str(cur.get("bucket") or "").strip():
+                            cur["bucket"] = norm_bucket
+                        cur["last_modified"] = sess.get("last_modified", cur.get("last_modified", 0.0))
+                        cur["last_user_prompt"] = sess.get("last_user_prompt", cur.get("last_user_prompt", ""))
+                        cur["subagents"] = list(sess.get("subagents") or [])
+                        cur["transcript_path"] = sess.get("transcript_path", cur.get("transcript_path", ""))
+                        cur["session_dir"] = sess.get("session_dir", cur.get("session_dir", ""))
+                        if exhausted_email:
+                            cur["exhausted_email"] = exhausted_email
+                        cur["reason"] = reason
+                        cur["updated_at"] = now_ts
+                        changed = True
+                    else:
+                        existing[sid] = {
+                            "session_id": sid,
+                            "parked_at": now_ts,
+                            "updated_at": now_ts,
+                            "exhausted_email": exhausted_email,
+                            "bucket": norm_bucket,
+                            "reason": reason,
+                            "last_modified": sess.get("last_modified", 0.0),
+                            "last_user_prompt": sess.get("last_user_prompt", ""),
+                            "subagents": list(sess.get("subagents") or []),
+                            "transcript_path": sess.get("transcript_path", ""),
+                            "session_dir": sess.get("session_dir", ""),
+                            "wake_attempts": 0,
+                            "last_wake_ts": 0.0,
+                        }
+                        newly_parked += 1
+                        changed = True
+
+                if newly_parked > 0 or changed or had_expired:
+                    self._save_parked_unlocked(existing, now_ts=now_ts)
+
+            if newly_parked > 0:
+                logger.info(
+                    "📌 [全池耗尽挂起] 已登记 %d 个在途会话待配额恢复自动唤醒 (bucket=%s, reason=%s)",
+                    newly_parked,
+                    norm_bucket,
+                    reason,
+                )
+            return newly_parked
+        except Exception as ex:
+            logger.warning("⚠️ 挂起耗尽会话异常: %s", ex)
+            return 0
+
+    def _resolve_transcript_path(self, sid: str, entry: Dict[str, Any]) -> str:
+        tpath = str(entry.get("transcript_path") or "").strip()
+        if tpath and os.path.isfile(tpath):
+            return tpath
+        cand1 = os.path.join(self.brain_dir, sid, ".system_generated", "logs", "transcript.jsonl")
+        if os.path.isfile(cand1):
+            return cand1
+        cand2 = os.path.join(self.brain_dir, sid, "transcript.jsonl")
+        if os.path.isfile(cand2):
+            return cand2
+        return ""
+
+    def _validate_parked_session(
+        self,
+        sid: str,
+        entry: Dict[str, Any],
+        now_ts: float,
+        live_trajectories: Dict[str, Any],
+        skip_if_running: bool = False,
+    ) -> Tuple[str, Optional[Dict[str, Any]]]:
+        try:
+            parked_at = float(entry.get("parked_at") or 0.0)
+        except (TypeError, ValueError):
+            parked_at = 0.0
+        if parked_at <= 0.0 or (now_ts - parked_at) > EXHAUSTED_WAIT_TTL_SEC:
+            return "drop", None
+
+        if int(entry.get("wake_attempts") or 0) >= EXHAUSTED_WAIT_MAX_WAKE_ATTEMPTS:
+            return "drop", None
+
+        transcript_path = self._resolve_transcript_path(sid, entry)
+        if not transcript_path or not os.path.isfile(transcript_path):
+            return "drop", None
+
+        lines = self._read_tail_lines(transcript_path, max_bytes=262144)
+        tail_info = self._analyze_transcript_tail(lines)
+
+        if bool(live_trajectories):
+            if sid not in live_trajectories:
+                return "drop", None
+            traj = live_trajectories.get(sid)
+            if not isinstance(traj, dict):
+                return "drop", None
+            tmeta = traj.get("trajectoryMetadata") or {}
+            if (
+                tmeta.get("parentConversationId")
+                or int(tmeta.get("nestingDepth") or 0) > 0
+                or (tmeta.get("subagentSpec") is not None)
+            ):
+                return "drop", None
+
+            if self._is_traj_active(traj):
+                if skip_if_running:
+                    return "drop", None
+            else:
+                term_reason = str(traj.get("latestExecutorTerminationReason", ""))
+                if term_reason == "EXECUTOR_TERMINATION_REASON_USER_CANCELED":
+                    return "drop", None
+                if term_reason == "EXECUTOR_TERMINATION_REASON_NO_TOOL_CALL":
+                    return "drop", None
+                if term_reason == "EXECUTOR_TERMINATION_REASON_ERROR":
+                    if tail_info["cleanly_finished"]:
+                        return "drop", None
+                else:
+                    return "drop", None
+        else:
+            if tail_info["cleanly_finished"]:
+                return "drop", None
+            return "skip", None
+
+        if self.is_session_waiting_for_recovery(transcript_path):
+            return "drop", None
+
+        session_dir = str(entry.get("session_dir") or os.path.join(self.brain_dir, sid))
+        try:
+            last_modified = float(os.path.getmtime(transcript_path))
+        except OSError:
+            last_modified = float(entry.get("last_modified") or 0.0)
+        session_info: Dict[str, Any] = {
+            "session_id": sid,
+            "session_dir": session_dir,
+            "transcript_path": transcript_path,
+            "last_modified": last_modified,
+            "last_user_prompt": str(entry.get("last_user_prompt") or ""),
+            "subagents": list(entry.get("subagents") or []),
+        }
+        return "wake", session_info
+
     def batch_recover_all_working_sessions(
         self,
         prompt: str = "",
-        preloaded_sessions: Optional[List[Dict[str, Any]]] = None
+        preloaded_sessions: Optional[List[Dict[str, Any]]] = None,
+        available_buckets: Optional[Set[str]] = None,
     ) -> int:
         """
         【换号后批量唤醒】
         - 优先使用传入的 preloaded_sessions 或切号前捕获的快照（严格尊重 0 会话空快照，绝不触发重扫描误唤醒）；
         - 快照超过 120s 视为过期失效；仅当完全无有效快照时才实时扫描；
-        - 仅在全部会话投递成功且快照 inode/mtime 未变化时删除快照文件，避免进程崩溃或部分失败丢失快照。
+        - 仅在全部快照会话投递成功且快照 inode/mtime 未变化时删除快照文件，避免进程崩溃或部分失败丢失快照；
+        - 仅当 exhausted_wait_sessions.json 存在时，合并验证通过的挂起会话。
         """
         snapshot_loaded = False
         snapshot_pending_cleanup = False
@@ -940,28 +1248,205 @@ class AntigravitySessionRecoveryManager:
         if not snapshot_loaded:
             sessions_to_recover = self.scan_active_sessions()
 
+        has_parked_file = os.path.isfile(self.exhausted_wait_path)
+        if not has_parked_file:
+            if not sessions_to_recover:
+                if snapshot_pending_cleanup:
+                    self._remove_snapshot_file(expected_stat=snap_stat)
+                logger.info("ℹ️ 当前无在途中断会话需要唤醒 (0 个，已尊重精准快照)")
+                return 0
+
+            self._wait_until_ls_models_ready()
+
+            success_count = 0
+            for sess in sessions_to_recover:
+                sid = sess.get("session_id")
+                if not sid:
+                    continue
+                resume_prompt = self.build_teamwork_resume_prompt(session_info=sess, base_prompt=prompt)
+                if self.deliver_resume_message_to_session(sid, resume_prompt):
+                    success_count += 1
+
+            if snapshot_pending_cleanup and success_count == len(sessions_to_recover):
+                self._remove_snapshot_file(expected_stat=snap_stat)
+
+            logger.info(f"🎉 批量断点接力投递完成：成功接力 {success_count}/{len(sessions_to_recover)} 个会话")
+            return success_count
+
+        parked_map = self.load_parked_exhausted_sessions()
+        snapshot_sids: List[str] = [
+            str(s.get("session_id")) for s in sessions_to_recover if s.get("session_id")
+        ]
+        existing_ids: Set[str] = set(snapshot_sids)
+        parked_versions: Dict[str, float] = {}
+        for sid, entry in parked_map.items():
+            try:
+                parked_versions[sid] = float(entry.get("updated_at") or entry.get("parked_at") or 0.0)
+            except (TypeError, ValueError):
+                parked_versions[sid] = 0.0
+
+        parked_covered_ids: List[str] = []
+        waited_ls_ready = False
+        if parked_map:
+            self._wait_until_ls_models_ready()
+            waited_ls_ready = True
+            live_trajectories = self.query_live_cascade_trajectories()
+            now_ts = time.time()
+            drop_ids: List[str] = []
+            norm_avail: Optional[Set[str]] = (
+                {str(b).strip().lower() for b in available_buckets}
+                if available_buckets is not None
+                else None
+            )
+            for sid, entry in parked_map.items():
+                if sid in existing_ids:
+                    parked_covered_ids.append(sid)
+                    continue
+                bkt = str(entry.get("bucket") or "gemini").strip().lower()
+                if norm_avail is not None and bkt not in norm_avail:
+                    continue
+                action, sess_info = self._validate_parked_session(
+                    sid,
+                    entry,
+                    now_ts,
+                    live_trajectories,
+                    skip_if_running=False,
+                )
+                if action == "drop":
+                    drop_ids.append(sid)
+                elif action == "wake" and sess_info is not None:
+                    sessions_to_recover.append(sess_info)
+                    existing_ids.add(sid)
+                    parked_covered_ids.append(sid)
+            if drop_ids:
+                self.remove_parked_exhausted_sessions(drop_ids, expected_versions=parked_versions)
+
         if not sessions_to_recover:
             if snapshot_pending_cleanup:
                 self._remove_snapshot_file(expected_stat=snap_stat)
             logger.info("ℹ️ 当前无在途中断会话需要唤醒 (0 个，已尊重精准快照)")
             return 0
 
-        self._wait_until_ls_models_ready()
+        if not waited_ls_ready:
+            self._wait_until_ls_models_ready()
 
-        success_count = 0
+        delivered_ids: Set[str] = set()
         for sess in sessions_to_recover:
-            sid = sess.get("session_id")
+            sid = str(sess.get("session_id") or "")
             if not sid:
                 continue
             resume_prompt = self.build_teamwork_resume_prompt(session_info=sess, base_prompt=prompt)
             if self.deliver_resume_message_to_session(sid, resume_prompt):
-                success_count += 1
+                delivered_ids.add(sid)
 
-        if snapshot_pending_cleanup and success_count == len(sessions_to_recover):
+        delivered_parked = [sid for sid in parked_covered_ids if sid in delivered_ids]
+        if delivered_parked:
+            self.remove_parked_exhausted_sessions(delivered_parked, expected_versions=parked_versions)
+
+        if snapshot_pending_cleanup and all(sid in delivered_ids for sid in snapshot_sids):
             self._remove_snapshot_file(expected_stat=snap_stat)
 
-        logger.info(f"🎉 批量断点接力投递完成：成功接力 {success_count}/{len(sessions_to_recover)} 个会话")
-        return success_count
+        logger.info(f"🎉 批量断点接力投递完成：成功接力 {len(delivered_ids)}/{len(sessions_to_recover)} 个会话")
+        return len(delivered_ids)
+
+    def recover_parked_exhausted_sessions(
+        self,
+        prompt: str = "",
+        active_email: str = "",
+        active_bucket_healthy_map: Optional[Dict[str, bool]] = None,
+    ) -> int:
+        if not os.path.isfile(self.exhausted_wait_path):
+            return 0
+        if active_bucket_healthy_map is None:
+            return 0
+
+        parked_map = self.load_parked_exhausted_sessions()
+        if not parked_map:
+            return 0
+
+        now_ts = time.time()
+        parked_versions: Dict[str, float] = {}
+        for sid, entry in parked_map.items():
+            try:
+                parked_versions[sid] = float(entry.get("updated_at") or entry.get("parked_at") or 0.0)
+            except (TypeError, ValueError):
+                parked_versions[sid] = 0.0
+
+        healthy_map: Dict[str, bool] = {
+            str(k).strip().lower(): bool(v) for k, v in active_bucket_healthy_map.items()
+        }
+        cur_email = str(active_email or "").strip().lower()
+        candidates: List[Tuple[str, Dict[str, Any]]] = []
+        for sid, entry in parked_map.items():
+            bkt = str(entry.get("bucket") or "gemini").strip().lower()
+            if not healthy_map.get(bkt, False):
+                continue
+            ex_email = str(entry.get("exhausted_email") or "").strip().lower()
+            try:
+                parked_at = float(entry.get("parked_at") or 0.0)
+            except (TypeError, ValueError):
+                parked_at = 0.0
+            if ex_email and cur_email == ex_email and (now_ts - parked_at) < 30.0:
+                continue
+            try:
+                last_wake_ts = float(entry.get("last_wake_ts") or 0.0)
+            except (TypeError, ValueError):
+                last_wake_ts = 0.0
+            if last_wake_ts > 0.0 and (now_ts - last_wake_ts) < EXHAUSTED_WAIT_WAKE_BACKOFF_SEC:
+                continue
+            candidates.append((sid, entry))
+
+        if not candidates:
+            return 0
+
+        self._wait_until_ls_models_ready()
+        live_trajectories = self.query_live_cascade_trajectories()
+
+        drop_ids: List[str] = []
+        wake_list: List[Dict[str, Any]] = []
+        for sid, entry in candidates:
+            action, sess_info = self._validate_parked_session(
+                sid,
+                entry,
+                now_ts,
+                live_trajectories,
+                skip_if_running=True,
+            )
+            if action == "drop":
+                drop_ids.append(sid)
+            elif action == "wake" and sess_info is not None:
+                wake_list.append(sess_info)
+
+        if drop_ids:
+            self.remove_parked_exhausted_sessions(drop_ids, expected_versions=parked_versions)
+
+        if not wake_list:
+            return 0
+
+        delivered_ids: List[str] = []
+        failed_ids: List[str] = []
+        for sess in wake_list:
+            sid = str(sess.get("session_id") or "")
+            if not sid:
+                continue
+            resume_prompt = self.build_teamwork_resume_prompt(session_info=sess, base_prompt=prompt)
+            if self.deliver_resume_message_to_session(sid, resume_prompt):
+                delivered_ids.append(sid)
+            else:
+                failed_ids.append(sid)
+
+        if delivered_ids:
+            self.remove_parked_exhausted_sessions(delivered_ids, expected_versions=parked_versions)
+        if failed_ids:
+            self._bump_parked_wake_attempt(failed_ids, now_ts=time.time())
+
+        if delivered_ids:
+            logger.info(
+                "🎉 [冷却恢复唤醒] 已自动唤醒 %d/%d 个全池耗尽挂起会话",
+                len(delivered_ids),
+                len(wake_list),
+            )
+        return len(delivered_ids)
 
     def relay_all_active_sessions(self, prompt: str = "") -> int:
         """兼容旧接口"""

@@ -4,6 +4,12 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.3.0] - 2026-12-26
+
+### Added
+- **全池耗尽挂起队列（24 小时 TTL）**：当自动轮换或 429 被动切换检测到同池无可用备用账号时，将当前运行中及近期中断的根会话持久化至 `exhausted_wait_sessions.json`（权限 `0600`，`fcntl.flock` 文件锁与原子写盘），突破原有 180 秒切号快照窗口限制。
+- **冷却恢复自动唤醒与同号自恢复补发**：任意备用账号恢复并成功切号后，自动合并挂起队列与实时快照（按会话 ID 去重、剔除 `USER_CANCELED`、`cleanly_finished`、超 24 小时过期及尾部已有未响应接力提示词的会话）并注入 `[Quota Ready]` 续跑指令；若同一账号原地重置恢复且对应桶健康无冷却，亦自动补发唤醒（含 30 秒防波动保护窗）。
+
 ## [6.2.0] - 2026-12-26
 
 ### Added

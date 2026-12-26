@@ -378,7 +378,7 @@ class AntigravityQuotaRotator:
         self.depletion_threshold = depletion_threshold
         self.data_dir = data_dir
         self.switcher = AntigravityPhysicalManager(data_dir=self.data_dir)
-        self.recovery = AntigravitySessionRecoveryManager()
+        self.recovery = self.switcher._make_recovery_manager()
         self._cooldown_lock = threading.Lock()
         self._cooldowns_path = os.path.join(self.data_dir, "rotator_cooldowns.json")
         self._bucket_cooldowns_path = os.path.join(self.data_dir, "bucket_cooldowns.json")
@@ -393,9 +393,86 @@ class AntigravityQuotaRotator:
         self._last_active_5h_ts: float = 0.0
         self._burn_rate_5h_per_sec: float = 0.0
         self._last_no_standby_log: Tuple[Tuple[str, str], float] = (("", ""), 0.0)
+        self._last_park_scan_ts: float = 0.0
         self._scope_diag_lock = threading.Lock()
         self._scope_skip_log_ts: Dict[str, float] = {}
         self._last_skipped_scope_missing: List[str] = []
+
+    def _maybe_park_exhausted(
+        self,
+        active_email: str,
+        is_opus_55_mode: bool,
+        now_ts: float,
+        reason: str = "pool_exhausted",
+    ) -> None:
+        if getattr(self, "recovery", None) is not None and (
+            self._last_park_scan_ts <= 0.0 or (now_ts - self._last_park_scan_ts) >= 30.0
+        ):
+            self._last_park_scan_ts = now_ts
+            try:
+                self.recovery.park_exhausted_sessions(
+                    exhausted_email=active_email,
+                    bucket="claude" if is_opus_55_mode else "gemini",
+                    reason=reason,
+                )
+            except Exception as ex:
+                logger.warning(f"挂起全池耗尽等待会话异常: {ex}")
+
+    def _compute_active_bucket_healthy_map(
+        self,
+        active_email: str,
+        active_acc: Dict[str, Any],
+        depletion_thresh: float,
+        now_ts: float,
+    ) -> Dict[str, bool]:
+        result: Dict[str, bool] = {}
+        has_5h = active_acc.get("has_5h")
+        is_blocked = bool(active_acc.get("validation_blocked"))
+        for bkt in ("gemini", "claude"):
+            if bkt == "claude" and (
+                not is_pro_account(active_acc)
+                or active_acc.get("claude_disabled")
+                or active_acc.get("hdy_only")
+            ):
+                result[bkt] = False
+                continue
+            if is_blocked or self._is_in_bucket_cooldown(active_email, bkt, now_ts):
+                result[bkt] = False
+                continue
+            b_info = active_acc.get(bkt) if isinstance(active_acc.get(bkt), dict) else {}
+            if _safe_float(b_info.get("cooldown_until"), 0.0) > now_ts:
+                result[bkt] = False
+                continue
+            raw_5h = b_info.get("quota_5h")
+            if has_5h is False or raw_5h is None:
+                b_5h = 1.0
+            else:
+                b_5h = _safe_float(raw_5h, 1.0)
+            b_wk = _safe_float(b_info.get("quota_weekly", 1.0), 1.0)
+            wk_rst_ts = _parse_reset_ts(
+                b_info.get("reset_time_weekly", b_info.get("reset_time", "")),
+                now_ts=0.0,
+            )
+            if wk_rst_ts < float("inf") and wk_rst_ts > 0 and wk_rst_ts <= (now_ts - 60):
+                b_wk = max(b_wk, 1.0)
+            if has_5h is not False and raw_5h is not None:
+                h5_rst_ts = _parse_reset_ts(b_info.get("reset_time_5h", ""), now_ts=0.0)
+                if h5_rst_ts < float("inf") and h5_rst_ts > 0 and h5_rst_ts <= (now_ts - 60):
+                    b_5h = 1.0
+            if b_wk <= EXHAUSTED_EPS:
+                b_5h = 0.0
+            result[bkt] = bool(
+                (b_wk > EXHAUSTED_EPS)
+                and (
+                    has_5h is False
+                    or raw_5h is None
+                    or (
+                        b_5h > H5_PREEMPTIVE_CUT_THRESH
+                        and (depletion_thresh <= H5_PREEMPTIVE_CUT_THRESH or b_5h >= depletion_thresh)
+                    )
+                )
+            )
+        return result
 
     def get_last_skipped_scope_missing(self) -> List[str]:
         """线程安全返回最近一次选号扫描因缺少 aicode 权限跳过的账号列表副本"""
@@ -1170,6 +1247,18 @@ class AntigravityQuotaRotator:
             and not tier_mismatch_free_only
             and not tier_mismatch_pro_only
         ):
+            if getattr(self, "recovery", None) is not None:
+                try:
+                    if self.recovery.has_parked_exhausted_sessions():
+                        bkt_health = self._compute_active_bucket_healthy_map(
+                            active_email, active_acc, depletion_thresh, now_ts
+                        )
+                        self.recovery.recover_parked_exhausted_sessions(
+                            active_email=active_email,
+                            active_bucket_healthy_map=bkt_health,
+                        )
+                except Exception as ex:
+                    logger.warning(f"检查/唤醒挂起等待会话异常: {ex}")
             return False
 
         # 2.5 单帧断崖归零防抖：若上一轮采样周额度 >= 5% 却单帧骤降至 0%（或 5H >= 15% 骤降至 0%），
@@ -1232,6 +1321,7 @@ class AntigravityQuotaRotator:
                     f"5h={round(check_5h * 100, 2)}%, 周={round(check_wk * 100, 2)}%, 5H底线={eff_cut_pct}%"
                 )
                 logger.error("❌ 全池备用账号均已耗尽或处于不可用状态，无法自动切号！(同类提示 5 分钟内折叠)")
+            self._maybe_park_exhausted(active_email, is_opus_55_mode, now_ts, reason="pool_exhausted")
             return False
 
         self._last_no_standby_log = (("", ""), 0.0)
@@ -1287,6 +1377,9 @@ class AntigravityQuotaRotator:
                         exclude_emails=tried_emails,
                     )
                     if not alt_next:
+                        self._maybe_park_exhausted(
+                            active_email, is_opus_55_mode, now_ts, reason="fleet_peer_occupied"
+                        )
                         return False
                     tried_emails.add(alt_next)
                     next_email = alt_next
@@ -1344,6 +1437,7 @@ class AntigravityQuotaRotator:
             self._last_seen_bucket.pop(bkt_track_key, None)
             self._cliff_zero_streak.pop(bkt_track_key, None)
             self._last_active_5h = 1.0
+            self._last_park_scan_ts = 0.0
             now_post = time.time()
             cd_sec = 1800.0
             if not is_wk_exhausted and check_wk >= MIN_USABLE_WEEKLY:
