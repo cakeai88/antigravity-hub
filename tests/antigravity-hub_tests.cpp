@@ -3664,19 +3664,30 @@ void AntigravityHubTests::v560MultiDeviceSyncUiAndBadgesInvariants() {
     win->show();
     QTest::qWait(60);
 
-    // 2. Verify SettingsDialog Multi-Device Sync defaults OFF, hides slot pill when OFF, cycles Auto/#1-#4 when ON
+    // 2. Verify SettingsDialog Show LAN Device Badges defaults ON, LAN Anti-Collision defaults OFF,
+    // slot pill stays visible when either switch is ON, hides when both OFF, and cycles Auto/#1-#4
     QObject *settingsDlg = rootObj->findChild<QObject *>(QStringLiteral("settingsDialog"));
     QVERIFY(settingsDlg != nullptr);
     QVERIFY(QMetaObject::invokeMethod(settingsDlg, "open"));
     QCoreApplication::processEvents();
 
+    QObject *badgesSw = settingsDlg->findChild<QObject *>(QStringLiteral("fleetShowBadgesSwitch"));
     QObject *fleetSw = settingsDlg->findChild<QObject *>(QStringLiteral("fleetSyncSwitch"));
     QObject *slotPill = settingsDlg->findChild<QObject *>(QStringLiteral("fleetSlotPill"));
-    QVERIFY(fleetSw && slotPill);
+    QVERIFY(badgesSw && fleetSw && slotPill);
+    QCOMPARE(badgesSw->property("checked").toBool(), true);
     QCOMPARE(fleetSw->property("checked").toBool(), false);
+    QCOMPARE(slotPill->property("visible").toBool(), true);
+
+    badgesSw->setProperty("checked", false);
+    QCoreApplication::processEvents();
     QCOMPARE(slotPill->property("visible").toBool(), false);
 
     fleetSw->setProperty("checked", true);
+    QCoreApplication::processEvents();
+    QCOMPARE(slotPill->property("visible").toBool(), true);
+
+    badgesSw->setProperty("checked", true);
     QCoreApplication::processEvents();
     QCOMPARE(slotPill->property("visible").toBool(), true);
     QCOMPARE(settingsDlg->property("selectedFleetSlot").toString(), QStringLiteral("auto"));
@@ -3687,12 +3698,14 @@ void AntigravityHubTests::v560MultiDeviceSyncUiAndBadgesInvariants() {
     QVERIFY(QMetaObject::invokeMethod(settingsDlg, "cycleFleetSlot"));
     QCOMPARE(settingsDlg->property("selectedFleetSlot").toString(), QStringLiteral("3"));
 
-    // Multi-Device Sync (pure LAN) alone is non-risky, so Save & Apply succeeds without ToS risk gate
+    // LAN Badges & Anti-Collision (pure LAN) are non-risky, so Save & Apply succeeds without ToS risk gate
     QSignalSpy savedSpy(settingsDlg, SIGNAL(settingsSaved(QVariant)));
     QVERIFY(QMetaObject::invokeMethod(settingsDlg, "saveAndApply"));
     QCoreApplication::processEvents();
     QCOMPARE(savedSpy.count(), 1);
     const QVariantMap savedPayload = savedSpy.takeFirst().at(0).toMap();
+    QCOMPARE(savedPayload.value(QStringLiteral("fleet_show_badges_enabled")).toBool(), true);
+    QCOMPARE(savedPayload.value(QStringLiteral("fleet_anti_collision_enabled")).toBool(), true);
     QCOMPARE(savedPayload.value(QStringLiteral("fleet_sync_enabled")).toBool(), true);
     QCOMPARE(savedPayload.value(QStringLiteral("fleet_node_slot")).toString(), QStringLiteral("3"));
 

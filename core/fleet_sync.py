@@ -700,6 +700,8 @@ class FleetSyncGuard:
         enable_udp_broadcast: bool = True,
         require_v2: bool = False,
         legacy_v1_allowlist: Optional[Iterable[str]] = None,
+        show_badges_enabled: bool = True,
+        anti_collision_enabled: bool = True,
     ):
         cfg_slot, cfg_peers, cfg_port = load_static_peers_config(config_path=config_path, base_dir=base_dir)
         ephemeral = (port == 0)
@@ -723,6 +725,8 @@ class FleetSyncGuard:
         self._lock = threading.RLock()
         self._epoch_io_lock = threading.Lock()
         self._enabled: bool = False
+        self._show_badges_enabled: bool = bool(show_badges_enabled)
+        self._anti_collision_enabled: bool = bool(anti_collision_enabled)
         self._active_email: str = ""
         self._claiming_email: str = ""
         self._claiming_ts: float = 0.0
@@ -801,6 +805,36 @@ class FleetSyncGuard:
     def is_running(self) -> bool:
         with self._lock:
             return self._started and self._enabled
+
+    @property
+    def show_badges_enabled(self) -> bool:
+        with self._lock:
+            return self._show_badges_enabled
+
+    def set_show_badges_enabled(self, enabled: bool) -> None:
+        changed = False
+        with self._lock:
+            val = bool(enabled)
+            if self._show_badges_enabled != val:
+                self._show_badges_enabled = val
+                changed = True
+        if changed:
+            self.persist_fleet_state()
+
+    @property
+    def anti_collision_enabled(self) -> bool:
+        with self._lock:
+            return self._anti_collision_enabled
+
+    def set_anti_collision_enabled(self, enabled: bool) -> None:
+        changed = False
+        with self._lock:
+            val = bool(enabled)
+            if self._anti_collision_enabled != val:
+                self._anti_collision_enabled = val
+                changed = True
+        if changed:
+            self.persist_fleet_state()
 
     def set_preferred_slot(self, slot: str) -> None:
         norm = normalize_slot(slot)
@@ -1234,7 +1268,7 @@ class FleetSyncGuard:
 
     def get_peer_occupied_accounts(self, refresh: bool = True, timeout_sec: float = 0.7) -> Dict[str, str]:
         """Return {email_lower: badge_num} occupied or being claimed by matched online peers."""
-        if not self._enabled:
+        if not self._enabled or not self._anti_collision_enabled:
             return {}
         if refresh:
             self.pull_peers_now(timeout_sec=timeout_sec)
@@ -1253,7 +1287,7 @@ class FleetSyncGuard:
 
     def has_higher_priority_claim_conflict(self, target_email: str) -> Optional[str]:
         """Millisecond concurrent switch tie-breaker: lower badge number wins deterministically."""
-        if not self._enabled:
+        if not self._enabled or not self._anti_collision_enabled:
             return None
         em = str(target_email or "").strip().lower()
         if not em:
@@ -1284,7 +1318,7 @@ class FleetSyncGuard:
         Return (self_badge, {email_lower: sorted_badges}).
         Quiet single-machine rule: returns empty {} unless >= 2 matched machines are online.
         """
-        if not self._enabled:
+        if not self._enabled or not self._show_badges_enabled:
             return "", {}
         if refresh:
             self.pull_peers_now(timeout_sec=0.5)
@@ -1316,7 +1350,9 @@ class FleetSyncGuard:
             return False
         self_badge, email_nodes = self.get_email_node_badges(refresh=False, now_ts=now_ts)
         sig_payload = {
-            "enabled": bool(self._enabled),
+            "enabled": bool(self._enabled and self._show_badges_enabled),
+            "show_badges_enabled": bool(self._show_badges_enabled),
+            "anti_collision_enabled": bool(self._anti_collision_enabled),
             "self_node": self_badge,
             "email_nodes": email_nodes,
         }
@@ -1325,7 +1361,9 @@ class FleetSyncGuard:
             return False
         try:
             out = {
-                "enabled": bool(self._enabled),
+                "enabled": bool(self._enabled and self._show_badges_enabled),
+                "show_badges_enabled": bool(self._show_badges_enabled),
+                "anti_collision_enabled": bool(self._anti_collision_enabled),
                 "self_node": self_badge,
                 "node_uid": self.node_uid,
                 "email_nodes": email_nodes,
@@ -1343,6 +1381,8 @@ class FleetSyncGuard:
         if not self._enabled:
             return {
                 "enabled": False,
+                "show_badges_enabled": bool(self._show_badges_enabled),
+                "anti_collision_enabled": bool(self._anti_collision_enabled),
                 "self_node": "",
                 "online_count": 0,
                 "email_nodes": {},
@@ -1355,6 +1395,8 @@ class FleetSyncGuard:
         self_badge, email_nodes = self.get_email_node_badges(refresh=False)
         return {
             "enabled": True,
+            "show_badges_enabled": bool(self._show_badges_enabled),
+            "anti_collision_enabled": bool(self._anti_collision_enabled),
             "node_uid": self.node_uid,
             "slot": self.preferred_slot,
             "self_node": self_badge,
@@ -1648,6 +1690,8 @@ class FleetSyncGuard:
         export_account_states_fn: Optional[Callable[[], Dict[str, Dict[str, Any]]]] = None,
         apply_account_states_fn: Optional[Callable[[Dict[str, Dict[str, Any]]], int]] = None,
         state_sync_enabled: Optional[bool] = None,
+        show_badges_enabled: Optional[bool] = None,
+        anti_collision_enabled: Optional[bool] = None,
     ) -> bool:
         """Start LAN/VLAN-only UDP discovery + HTTP star-relay beacon."""
         if active_email_fn is not None:
@@ -1660,6 +1704,10 @@ class FleetSyncGuard:
             self._apply_account_states_fn = apply_account_states_fn
         if state_sync_enabled is not None:
             self._state_sync_enabled = bool(state_sync_enabled)
+        if show_badges_enabled is not None:
+            self._show_badges_enabled = bool(show_badges_enabled)
+        if anti_collision_enabled is not None:
+            self._anti_collision_enabled = bool(anti_collision_enabled)
 
         already_started = False
         with self._lock:

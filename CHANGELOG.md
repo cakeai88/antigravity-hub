@@ -4,6 +4,11 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.1.0] - 2026-12-26
+
+### Changed
+- **局域网编号显示与防撞号独立拆分为双开关 (`core/fleet_sync.py`, `core/rotator.py`, `hub/server.py`, `hub/dashboard.js`, `src/SettingsDialog.qml`, `src/i18n/`)**：将原有的单一「局域网多机防撞号」拆分为两个独立设置项，分别为默认开启的「显示局域网编号 (`fleet_show_badges_enabled`, 默认 `true`)」与默认关闭的「局域网防止撞号 (`fleet_anti_collision_enabled`, 默认 `false`)」。默认情况下多机共用同一账号时会并排显示各机角标，而自动轮换与切号不会拦截友机正在使用的账号；仅当开启「局域网防止撞号」时才启用避让与抢号让位逻辑，且保留 `fleet_sync_enabled` 兼容别名。
+
 ## [6.0.1] - 2026-12-26
 
 ### Fixed

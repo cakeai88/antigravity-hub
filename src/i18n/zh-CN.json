@@ -527,5 +527,9 @@
   "Manual lock active (%1 left)": "手动锁定中 (剩余 %1)",
   "Disable Auto-Rotation": "关闭自动轮换",
   "Switch to manual mode and turn off automatic account rotation?": "确认切换为手动模式并关闭自动轮换？",
-  "Turn Off": "确认关闭"
+  "Turn Off": "确认关闭",
+  "Show LAN Device Badges": "显示局域网编号",
+  "Display device number badges across LAN/VLAN (allows sharing accounts)": "局域网/虚拟局域网内显示各机编号角标（可共用同一账号）",
+  "LAN Anti-Collision": "局域网防止撞号",
+  "Avoid rotating onto accounts used by peer devices on LAN/VLAN": "自动轮换时跳过局域网友机正在使用的账号"
 }

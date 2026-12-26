@@ -44,7 +44,7 @@ def _read_version() -> str:
         ver = version_path.read_text(encoding="utf-8").strip()
         if ver:
             return ver
-    return "6.0.1"
+    return "6.1.0"
 
 
 def _find_font(candidates: list[str]) -> str | None:

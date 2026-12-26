@@ -101,7 +101,7 @@ def main():
     print(banner)
     logger.info(f"📁 数据存储基准目录: {os.environ['ANTIGRAVITY_HUB_DIR']}")
 
-    # 0.5 按设置状态初始化局域网/虚拟局域网多机防撞号信标（默认关闭，零端口零发包）
+    # 0.5 按设置状态初始化局域网/虚拟局域网编号显示与防撞号信标
     try:
         from hub.server import sync_fleet_runtime_from_settings
         sync_fleet_runtime_from_settings()

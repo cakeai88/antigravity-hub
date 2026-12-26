@@ -310,6 +310,162 @@ class TestFleetSyncGuard(unittest.TestCase):
                 epoch_data_after = json.load(f)
             self.assertNotIn("_verified_v2_peers", epoch_data_after)
 
+    def test_split_show_badges_and_anti_collision_defaults_and_shared_account(self):
+        now = time.time()
+        shared_email = "shared@example.com"
+        standby_email = "standby@example.com"
+        pool_emails = [shared_email, standby_email]
+        pool_fps = [email_fingerprint(e) for e in pool_emails]
+
+        with tempfile.TemporaryDirectory() as td:
+            # (a) Default settings and legacy config migration
+            orig_settings_path = srv.HUB_SETTINGS_PATH
+            try:
+                srv.HUB_SETTINGS_PATH = os.path.join(td, "hub_settings.json")
+                cfg_default = srv.get_hub_settings()
+                self.assertTrue(cfg_default["fleet_show_badges_enabled"])
+                self.assertFalse(cfg_default["fleet_anti_collision_enabled"])
+                self.assertFalse(cfg_default["fleet_sync_enabled"])
+
+                # Legacy config with only fleet_sync_enabled: True migrates to badges=True, anti_collision=False
+                with open(srv.HUB_SETTINGS_PATH, "w", encoding="utf-8") as f:
+                    json.dump({"fleet_sync_enabled": True}, f)
+                cfg_legacy = srv.get_hub_settings()
+                self.assertTrue(cfg_legacy["fleet_show_badges_enabled"])
+                self.assertFalse(cfg_legacy["fleet_anti_collision_enabled"])
+                self.assertFalse(cfg_legacy["fleet_sync_enabled"])
+
+                # save_hub_settings keeps fleet_sync_enabled in sync with fleet_anti_collision_enabled
+                saved_cfg = srv.save_hub_settings(
+                    {"fleet_anti_collision_enabled": True, "fleet_show_badges_enabled": False}
+                )
+                self.assertFalse(saved_cfg["fleet_show_badges_enabled"])
+                self.assertTrue(saved_cfg["fleet_anti_collision_enabled"])
+                self.assertTrue(saved_cfg["fleet_sync_enabled"])
+            finally:
+                srv.HUB_SETTINGS_PATH = orig_settings_path
+
+            # Helper to build a guard with one matched online peer on shared_email
+            state_path = os.path.join(td, "fleet_sync_state.json")
+            guard = FleetSyncGuard(
+                node_uid="node_b",
+                preferred_slot="2",
+                port=0,
+                state_file_path=state_path,
+                base_dir=td,
+                enable_udp_broadcast=False,
+                show_badges_enabled=True,
+                anti_collision_enabled=False,
+            )
+            guard._enabled = True
+            guard._started = True
+            guard.set_pool_emails(pool_emails)
+            guard.set_local_active(shared_email)
+            guard._peers_cache["node_a"] = {
+                "node_uid": "node_a",
+                "slot": "1",
+                "active_fp": email_fingerprint(shared_email),
+                "claiming_fp": "",
+                "claiming_ts": 0.0,
+                "pool_fps": pool_fps,
+                "ts": now,
+                "seen_at": now,
+            }
+
+            # (b) Default mode: show_badges=True, anti_collision=False -> side-by-side badges, no collision blocking
+            self_badge, email_nodes = guard.get_email_node_badges(refresh=False, now_ts=now)
+            self.assertEqual(self_badge, "2")
+            self.assertEqual(email_nodes.get(shared_email), ["1", "2"])
+            self.assertEqual(guard.get_peer_occupied_accounts(refresh=False), {})
+            self.assertIsNone(guard.has_higher_priority_claim_conflict(shared_email))
+
+            guard.persist_fleet_state(now_ts=now)
+            with open(state_path, "r", encoding="utf-8") as f:
+                snap_b = json.load(f)
+            self.assertTrue(snap_b["enabled"])
+            self.assertTrue(snap_b["show_badges_enabled"])
+            self.assertFalse(snap_b["anti_collision_enabled"])
+            self.assertEqual(snap_b["email_nodes"].get(shared_email), ["1", "2"])
+
+            accounts = {
+                "current@example.com": {
+                    "email": "current@example.com",
+                    "is_ultra": True,
+                    "tier": "PRO",
+                    "has_5h": True,
+                    "refresh_token": "r0",
+                    "gemini": {"quota_5h": 0.05, "quota_weekly": 0.5},
+                    "claude": {"quota_5h": 0.05, "quota_weekly": 0.5},
+                },
+                shared_email: {
+                    "email": shared_email,
+                    "is_ultra": True,
+                    "tier": "PRO",
+                    "has_5h": True,
+                    "refresh_token": "r1",
+                    "gemini": {"quota_5h": 1.0, "quota_weekly": 1.0},
+                    "claude": {"quota_5h": 1.0, "quota_weekly": 1.0},
+                },
+                standby_email: {
+                    "email": standby_email,
+                    "is_ultra": True,
+                    "tier": "PRO",
+                    "has_5h": True,
+                    "refresh_token": "r2",
+                    "gemini": {"quota_5h": 0.5, "quota_weekly": 0.5},
+                    "claude": {"quota_5h": 0.5, "quota_weekly": 0.5},
+                },
+            }
+            rotator = AntigravityQuotaRotator(data_dir=td)
+            with patch("core.fleet_sync.get_fleet_sync_guard", return_value=guard):
+                picked_default = rotator.pick_best_standby_account(
+                    accounts,
+                    "current@example.com",
+                    rot_mode="ultra_only",
+                    depletion_thresh=0.1,
+                    strategy="highest-quota",
+                )
+                self.assertEqual(picked_default, shared_email)
+
+                # (c) Enable anti_collision=True -> peer-occupied shared_email is detected and skipped
+                guard.set_anti_collision_enabled(True)
+                self.assertEqual(guard.get_peer_occupied_accounts(refresh=False), {shared_email: "1"})
+                self.assertEqual(guard.has_higher_priority_claim_conflict(shared_email), "1")
+                picked_anti = rotator.pick_best_standby_account(
+                    accounts,
+                    "current@example.com",
+                    rot_mode="ultra_only",
+                    depletion_thresh=0.1,
+                    strategy="highest-quota",
+                )
+                self.assertEqual(picked_anti, standby_email)
+
+                # (d) Disable show_badges=False while anti_collision=True -> badges hidden, anti-collision active
+                guard.set_show_badges_enabled(False)
+                self.assertEqual(guard.get_email_node_badges(refresh=False, now_ts=now), ("", {}))
+                self.assertEqual(guard.get_peer_occupied_accounts(refresh=False), {shared_email: "1"})
+                with open(state_path, "r", encoding="utf-8") as f:
+                    snap_d = json.load(f)
+                self.assertFalse(snap_d["enabled"])
+                self.assertFalse(snap_d["show_badges_enabled"])
+                self.assertTrue(snap_d["anti_collision_enabled"])
+
+                # (e) Both False -> sync_fleet_runtime_from_settings stops beacon and persists enabled=False
+                srv.sync_fleet_runtime_from_settings(
+                    {
+                        "fleet_show_badges_enabled": False,
+                        "fleet_anti_collision_enabled": False,
+                        "fleet_node_slot": "2",
+                        "fleet_state_sync_enabled": True,
+                    }
+                )
+                self.assertFalse(guard.is_running)
+                with open(state_path, "r", encoding="utf-8") as f:
+                    snap_e = json.load(f)
+                self.assertFalse(snap_e["enabled"])
+                self.assertFalse(snap_e["show_badges_enabled"])
+                self.assertFalse(snap_e["anti_collision_enabled"])
+
 
 if __name__ == "__main__":
     unittest.main()

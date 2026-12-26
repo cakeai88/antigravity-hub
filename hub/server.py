@@ -100,7 +100,7 @@ def get_shared_rotator() -> Any:
         return _SHARED_ROTATOR
 
 
-def _load_repo_version(default: str = "6.0.1") -> str:
+def _load_repo_version(default: str = "6.1.0") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -112,7 +112,7 @@ def _load_repo_version(default: str = "6.0.1") -> str:
     return default
 
 
-__version__ = "6.0.1"
+__version__ = "6.1.0"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -777,6 +777,8 @@ def get_hub_settings() -> Dict[str, Any]:
         "hide_exhausted": False,
         "table_density": "standard",
         "page_size": 20,
+        "fleet_show_badges_enabled": True,
+        "fleet_anti_collision_enabled": False,
         "fleet_sync_enabled": False,
         "fleet_state_sync_enabled": True,
         "fleet_node_slot": "auto",
@@ -811,6 +813,9 @@ def get_hub_settings() -> Dict[str, Any]:
     defaults["theme_mode"] = _normalize_theme_mode_pref(defaults.get("theme_mode", "system"))
     defaults["language"] = _normalize_language_pref(defaults.get("language", "system"))
     defaults["page_size"] = _normalize_page_size(defaults.get("page_size", 20))
+    defaults["fleet_show_badges_enabled"] = bool(defaults.get("fleet_show_badges_enabled", True))
+    defaults["fleet_anti_collision_enabled"] = bool(defaults.get("fleet_anti_collision_enabled", False))
+    defaults["fleet_sync_enabled"] = defaults["fleet_anti_collision_enabled"]
     defaults["fleet_state_sync_enabled"] = bool(defaults.get("fleet_state_sync_enabled", True))
     return defaults
 
@@ -821,6 +826,7 @@ def save_hub_settings(new_cfg: Dict[str, Any]) -> Dict[str, Any]:
     """
     with _HUB_SETTINGS_LOCK:
         cfg = get_hub_settings()
+        prev_anti = bool(cfg.get("fleet_anti_collision_enabled", False))
         if isinstance(new_cfg, dict):
             cfg.update(new_cfg)
         # 轮换模式唯一真源为 auto_rotation_config.json，避免在 hub_settings.json 残留漂移副本
@@ -838,7 +844,15 @@ def save_hub_settings(new_cfg: Dict[str, Any]) -> Dict[str, Any]:
         cfg["update_notify_enabled"] = bool(cfg.get("update_notify_enabled", True))
         cfg["auto_update_enabled"] = bool(cfg.get("auto_update_enabled", False))
         cfg["dismissed_update_version"] = str(cfg.get("dismissed_update_version") or "").strip()
-        cfg["fleet_sync_enabled"] = bool(cfg.get("fleet_sync_enabled", False))
+        if isinstance(new_cfg, dict) and "fleet_anti_collision_enabled" in new_cfg:
+            anti_val = bool(new_cfg["fleet_anti_collision_enabled"])
+        elif isinstance(new_cfg, dict) and "fleet_sync_enabled" in new_cfg:
+            anti_val = bool(new_cfg["fleet_sync_enabled"])
+        else:
+            anti_val = prev_anti
+        cfg["fleet_show_badges_enabled"] = bool(cfg.get("fleet_show_badges_enabled", True))
+        cfg["fleet_anti_collision_enabled"] = anti_val
+        cfg["fleet_sync_enabled"] = anti_val
         cfg["fleet_state_sync_enabled"] = bool(cfg.get("fleet_state_sync_enabled", True))
         try:
             from core.fleet_sync import normalize_slot
@@ -900,24 +914,30 @@ def _notify_fleet_account_state_changed() -> None:
 
 
 def sync_fleet_runtime_from_settings(cfg: Optional[Dict[str, Any]] = None) -> None:
-    """Apply Multi-Device Sync (LAN/VLAN-only) settings live without restarting daemon."""
+    """Apply LAN Device Badges and Anti-Collision settings live without restarting daemon."""
     try:
         from core.fleet_sync import get_fleet_sync_guard, normalize_slot
         cur = cfg if isinstance(cfg, dict) else get_hub_settings()
-        enabled = bool(cur.get("fleet_sync_enabled", False))
+        show_badges = bool(cur.get("fleet_show_badges_enabled", True))
+        anti_collision = bool(cur.get("fleet_anti_collision_enabled", False))
+        beacon_enabled = show_badges or anti_collision
         state_sync_enabled = bool(cur.get("fleet_state_sync_enabled", True))
         slot = normalize_slot(cur.get("fleet_node_slot", "auto"))
         fg = get_fleet_sync_guard()
         if slot != "auto" or fg.preferred_slot != slot:
             fg.set_preferred_slot(slot)
         fg.set_state_sync_enabled(state_sync_enabled)
-        if enabled:
+        fg.set_show_badges_enabled(show_badges)
+        fg.set_anti_collision_enabled(anti_collision)
+        if beacon_enabled:
             fg.start_background_beacon(
                 active_email_fn=_fleet_live_active_email,
                 pool_emails_fn=lambda: list(((ENGINE.load_accounts() or {}).get("accounts") or {}).keys()),
                 export_account_states_fn=ENGINE.export_fleet_account_states,
                 apply_account_states_fn=ENGINE.apply_fleet_account_states,
                 state_sync_enabled=state_sync_enabled,
+                show_badges_enabled=show_badges,
+                anti_collision_enabled=anti_collision,
             )
         else:
             if fg.is_running:
@@ -925,7 +945,7 @@ def sync_fleet_runtime_from_settings(cfg: Optional[Dict[str, Any]] = None) -> No
             else:
                 fg.persist_fleet_state()
     except Exception as e:
-        logger.debug(f"同步多机防撞号运行态跳过: {e}")
+        logger.debug(f"同步局域网编号显示与防撞号运行态跳过: {e}")
 
 
 # KeychainFileLock 已统一由 core.switch_hardening 导入并 re-export（兼容 timeout 参数与 LOCK_PATH 属性）
@@ -5249,7 +5269,7 @@ class HubEngine:
         try:
             from core.fleet_sync import get_fleet_sync_guard
             fg = get_fleet_sync_guard()
-            if fg.is_running:
+            if fg.is_running and getattr(fg, "anti_collision_enabled", True):
                 fleet_guard = fg
                 fleet_guard.set_local_active(cur_email)
                 fleet_guard.begin_claim(next_email)
@@ -6348,7 +6368,8 @@ def render_dashboard_html(accept_language: str = "") -> str:
     cfg_lbl_sort = "Default Sort" if is_en else "默认排序"
     cfg_lbl_mask = "Mask Account Identifiers" if is_en else "默认打码脱敏"
     cfg_lbl_hide_ex = "Hide Exhausted Accounts" if is_en else "隐藏枯竭账号"
-    cfg_lbl_fleet = "Multi-Device Sync (LAN/VLAN)" if is_en else "局域网多机防撞号"
+    cfg_lbl_fleet_badges = "Show LAN Device Badges" if is_en else "显示局域网编号"
+    cfg_lbl_fleet_anti = "LAN Anti-Collision" if is_en else "局域网防止撞号"
     cfg_lbl_theme = "Theme" if is_en else "外观主题"
     cfg_lbl_lang = "Language" if is_en else "界面语言"
     cfg_lbl_page_size = "Accounts / Page" if is_en else "每页显示数量"
@@ -6719,11 +6740,15 @@ def render_dashboard_html(accept_language: str = "") -> str:
                             <input type="checkbox" id="cfg-hide-exhausted">
                         </div>
                         <div class="cfg-row">
-                            <label for="cfg-fleet-sync">{cfg_lbl_fleet}</label>
+                            <label for="cfg-fleet-show-badges">{cfg_lbl_fleet_badges}</label>
                             <div class="cfg-fleet-ctrl">
-                                <button type="button" id="cfg-fleet-slot-btn" class="cfg-slot-pill" data-slot="auto" onclick="cycleFleetSlot()" title="Device Slot (Auto / #1 / #2 / #3 / #4)" hidden>Auto</button>
-                                <input type="checkbox" id="cfg-fleet-sync" onchange="updateFleetSlotVisibility()">
+                                <button type="button" id="cfg-fleet-slot-btn" class="cfg-slot-pill" data-slot="auto" onclick="cycleFleetSlot()" title="Device Slot (Auto / #1 / #2 / #3 / #4)">Auto</button>
+                                <input type="checkbox" id="cfg-fleet-show-badges" onchange="updateFleetSlotVisibility()">
                             </div>
+                        </div>
+                        <div class="cfg-row">
+                            <label for="cfg-fleet-anti-collision">{cfg_lbl_fleet_anti}</label>
+                            <input type="checkbox" id="cfg-fleet-anti-collision" onchange="updateFleetSlotVisibility()">
                         </div>
                     </div>
                 </div>
@@ -7449,7 +7474,13 @@ body {{ background:#F4F0EA; font-family:ui-monospace,SFMono-Regular,Menlo,monosp
                     )
                 else:
                     rot_cfg = get_auto_rotation_config()
-                if "fleet_sync_enabled" in data or "fleet_node_slot" in data or "fleet_state_sync_enabled" in data:
+                if (
+                    "fleet_show_badges_enabled" in data
+                    or "fleet_anti_collision_enabled" in data
+                    or "fleet_sync_enabled" in data
+                    or "fleet_node_slot" in data
+                    or "fleet_state_sync_enabled" in data
+                ):
                     sync_fleet_runtime_from_settings(updated)
                     _notify_fleet_account_state_changed()
                 if not prev_warmup and bool(updated.get("hourly_warmup", False)):

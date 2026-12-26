@@ -672,7 +672,7 @@ class AntigravityQuotaRotator:
         try:
             from core.fleet_sync import get_fleet_sync_guard
             fg = get_fleet_sync_guard()
-            if fg.is_running:
+            if fg.is_running and getattr(fg, "anti_collision_enabled", True):
                 fg.set_pool_emails(accounts.keys())
                 peer_occupied = fg.get_peer_occupied_accounts(refresh=True, timeout_sec=0.6)
         except Exception as e:
@@ -1221,7 +1221,7 @@ class AntigravityQuotaRotator:
         try:
             from core.fleet_sync import get_fleet_sync_guard
             fg = get_fleet_sync_guard()
-            if fg.is_running:
+            if fg.is_running and getattr(fg, "anti_collision_enabled", True):
                 fleet_guard = fg
                 fleet_guard.set_local_active(active_email)
                 tried_emails = {next_email}

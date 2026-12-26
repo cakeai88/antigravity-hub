@@ -615,7 +615,8 @@
             'cfg-default-sort': 'Default Sort',
             'cfg-mask-default': 'Mask Account Identifiers',
             'cfg-hide-exhausted': 'Hide Exhausted Accounts',
-            'cfg-fleet-sync': 'Multi-Device Sync (LAN/VLAN)',
+            'cfg-fleet-show-badges': 'Show LAN Device Badges',
+            'cfg-fleet-anti-collision': 'LAN Anti-Collision',
             'cfg-theme': 'Theme',
             'cfg-language': 'Language',
             'cfg-page-size': 'Accounts / Page',
@@ -634,7 +635,8 @@
             'cfg-default-sort': '默认排序',
             'cfg-mask-default': '默认打码脱敏',
             'cfg-hide-exhausted': '隐藏枯竭账号',
-            'cfg-fleet-sync': '局域网多机防撞号',
+            'cfg-fleet-show-badges': '显示局域网编号',
+            'cfg-fleet-anti-collision': '局域网防止撞号',
             'cfg-theme': '外观主题',
             'cfg-language': '界面语言',
             'cfg-page-size': '每页显示数量',
@@ -3783,8 +3785,10 @@
             if (cfgPageSize && cfg.page_size !== undefined) cfgPageSize.value = String(normalizePageSize(cfg.page_size));
             state.tosRiskAcknowledged = Boolean(cfg.tos_risk_acknowledged);
             if (ackCbInit) ackCbInit.checked = state.tosRiskAcknowledged;
-            const fleetCb = document.getElementById('cfg-fleet-sync');
-            if (fleetCb) fleetCb.checked = Boolean(cfg.fleet_sync_enabled);
+            const fleetBadgesCb = document.getElementById('cfg-fleet-show-badges');
+            if (fleetBadgesCb) fleetBadgesCb.checked = (cfg.fleet_show_badges_enabled !== undefined) ? Boolean(cfg.fleet_show_badges_enabled) : true;
+            const fleetAntiCb = document.getElementById('cfg-fleet-anti-collision');
+            if (fleetAntiCb) fleetAntiCb.checked = (cfg.fleet_anti_collision_enabled !== undefined) ? Boolean(cfg.fleet_anti_collision_enabled) : false;
             const updNotifyCb = document.getElementById('cfg-update-notify');
             if (updNotifyCb) updNotifyCb.checked = (cfg.update_notify_enabled !== undefined) ? Boolean(cfg.update_notify_enabled) : true;
             const autoUpdCb = document.getElementById('cfg-auto-update');
@@ -3812,10 +3816,11 @@
     }
 
     function updateFleetSlotVisibility() {
-        const fleetCb = document.getElementById('cfg-fleet-sync');
+        const badgesCb = document.getElementById('cfg-fleet-show-badges');
+        const antiCb = document.getElementById('cfg-fleet-anti-collision');
         const fleetSlotBtn = document.getElementById('cfg-fleet-slot-btn');
-        if (fleetSlotBtn && fleetCb) {
-            fleetSlotBtn.hidden = !fleetCb.checked;
+        if (fleetSlotBtn) {
+            fleetSlotBtn.hidden = !Boolean((badgesCb && badgesCb.checked) || (antiCb && antiCb.checked));
         }
     }
 
@@ -3851,7 +3856,8 @@
         const warmupModel = document.getElementById('cfg-warmup-model') ? document.getElementById('cfg-warmup-model').value : 'dual';
         const warmupStagger = parseInt(document.getElementById('cfg-warmup-stagger') ? document.getElementById('cfg-warmup-stagger').value : '60', 10);
         const bgUsage = document.getElementById('cfg-background-usage') ? Boolean(document.getElementById('cfg-background-usage').checked) : false;
-        const fleetSyncEnabled = document.getElementById('cfg-fleet-sync') ? Boolean(document.getElementById('cfg-fleet-sync').checked) : false;
+        const fleetShowBadgesEnabled = document.getElementById('cfg-fleet-show-badges') ? Boolean(document.getElementById('cfg-fleet-show-badges').checked) : true;
+        const fleetAntiCollisionEnabled = document.getElementById('cfg-fleet-anti-collision') ? Boolean(document.getElementById('cfg-fleet-anti-collision').checked) : false;
         const updateNotifyEnabled = document.getElementById('cfg-update-notify') ? Boolean(document.getElementById('cfg-update-notify').checked) : true;
         const autoUpdateEnabled = document.getElementById('cfg-auto-update') ? Boolean(document.getElementById('cfg-auto-update').checked) : false;
         const fleetSlotEl = document.getElementById('cfg-fleet-slot-btn');
@@ -3919,7 +3925,9 @@
             warmup_model: warmupModel,
             warmup_stagger_sec: warmupStagger,
             background_usage_polling: bgUsage,
-            fleet_sync_enabled: fleetSyncEnabled,
+            fleet_show_badges_enabled: fleetShowBadgesEnabled,
+            fleet_anti_collision_enabled: fleetAntiCollisionEnabled,
+            fleet_sync_enabled: fleetAntiCollisionEnabled,
             fleet_node_slot: fleetNodeSlot,
             update_notify_enabled: updateNotifyEnabled,
             auto_update_enabled: autoUpdateEnabled,

@@ -493,8 +493,9 @@ Dialog {
         selectedAutoRefresh = (s.quota_stale_refresh_sec !== undefined) ? Number(s.quota_stale_refresh_sec) : 0;
         selectedPageSize = normalizePageSize(s.page_size !== undefined ? s.page_size : 20);
 
-        // 9. Multi-Device Sync (LAN/VLAN only, default OFF)
-        fleetSyncSwitch.checked = Boolean(s.fleet_sync_enabled || false);
+        // 9. LAN Device Badges (default ON) & LAN Anti-Collision (default OFF)
+        fleetShowBadgesSwitch.checked = (s.fleet_show_badges_enabled !== undefined) ? Boolean(s.fleet_show_badges_enabled) : true;
+        fleetSyncSwitch.checked = (s.fleet_anti_collision_enabled !== undefined) ? Boolean(s.fleet_anti_collision_enabled) : false;
         var rawSlot = String(s.fleet_node_slot || "auto").toLowerCase();
         selectedFleetSlot = (rawSlot === "1" || rawSlot === "2" || rawSlot === "3" || rawSlot === "4") ? rawSlot : "auto";
 
@@ -543,7 +544,8 @@ Dialog {
         var gemThresh = Number(geminiSlider.value.toFixed(2));
         var claudeThresh = Number(claudeSlider.value.toFixed(2));
         var chosenAutoRefresh = selectedAutoRefresh;
-        var isFleetSync = fleetSyncSwitch.checked;
+        var isFleetShowBadges = Boolean(fleetShowBadgesSwitch.checked);
+        var isFleetAntiCollision = Boolean(fleetSyncSwitch.checked);
         var chosenFleetSlot = selectedFleetSlot || "auto";
         var ackedRisk = Boolean(root.hasRiskyAutomation && tosRiskAckCheck.checked);
         tosRiskAcknowledged = ackedRisk;
@@ -559,7 +561,9 @@ Dialog {
             "language": chosenLang,
             "page_size": normalizePageSize(selectedPageSize),
             "quota_stale_refresh_sec": chosenAutoRefresh,
-            "fleet_sync_enabled": isFleetSync,
+            "fleet_show_badges_enabled": isFleetShowBadges,
+            "fleet_anti_collision_enabled": isFleetAntiCollision,
+            "fleet_sync_enabled": isFleetAntiCollision,
             "fleet_node_slot": chosenFleetSlot,
             "tos_risk_acknowledged": ackedRisk,
             "update_notify_enabled": Boolean(updateNotifySwitch.checked),
@@ -673,7 +677,7 @@ Dialog {
 
                         Text {
                             id: settingsVerText
-                            text: qsTr("v%1").arg(Qt.application.version || "6.0.1")
+                            text: qsTr("v%1").arg(Qt.application.version || "6.1.0")
                             font.family: root.monoFontFamily
                             font.pixelSize: 10
                             renderType: Text.NativeRendering
@@ -1420,7 +1424,7 @@ Dialog {
                                 color: root.borderCol
                             }
 
-                            // 2d. Multi-Device Sync (LAN / Virtual-LAN only, default OFF)
+                            // 2d. Show LAN Device Badges (LAN / Virtual-LAN only, default ON)
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 10
@@ -1429,7 +1433,7 @@ Dialog {
                                     Layout.fillWidth: true
                                     spacing: 2
                                     Text {
-                                        text: qsTr("Multi-Device Sync")
+                                        text: qsTr("Show LAN Device Badges")
                                         font.family: root.uiFontFamily
                                         font.pixelSize: 12
                                         font.weight: Font.Medium
@@ -1437,7 +1441,7 @@ Dialog {
                                         color: root.text1Col
                                     }
                                     Text {
-                                        text: qsTr("Prevent same-account rotation across devices on LAN/VLAN")
+                                        text: qsTr("Display device number badges across LAN/VLAN (allows sharing accounts)")
                                         font.family: root.uiFontFamily
                                         font.pixelSize: 10
                                         renderType: Text.NativeRendering
@@ -1454,7 +1458,7 @@ Dialog {
                                     Rectangle {
                                         id: fleetSlotPill
                                         objectName: "fleetSlotPill"
-                                        visible: fleetSyncSwitch.checked
+                                        visible: fleetShowBadgesSwitch.checked || fleetSyncSwitch.checked
                                         Layout.preferredWidth: 36
                                         Layout.preferredHeight: 18
                                         radius: 0
@@ -1485,10 +1489,50 @@ Dialog {
                                     }
 
                                     OmarchySwitch {
-                                        id: fleetSyncSwitch
-                                        objectName: "fleetSyncSwitch"
-                                        checked: false
+                                        id: fleetShowBadgesSwitch
+                                        objectName: "fleetShowBadgesSwitch"
+                                        checked: true
                                     }
+                                }
+                            }
+
+                            Rectangle {
+                                Layout.fillWidth: true
+                                height: 1
+                                color: root.borderCol
+                            }
+
+                            // 2e. LAN Anti-Collision (LAN / Virtual-LAN only, default OFF)
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    Text {
+                                        text: qsTr("LAN Anti-Collision")
+                                        font.family: root.uiFontFamily
+                                        font.pixelSize: 12
+                                        font.weight: Font.Medium
+                                        renderType: Text.NativeRendering
+                                        color: root.text1Col
+                                    }
+                                    Text {
+                                        text: qsTr("Avoid rotating onto accounts used by peer devices on LAN/VLAN")
+                                        font.family: root.uiFontFamily
+                                        font.pixelSize: 10
+                                        renderType: Text.NativeRendering
+                                        color: root.text3Col
+                                        elide: Text.ElideRight
+                                        Layout.fillWidth: true
+                                    }
+                                }
+
+                                OmarchySwitch {
+                                    id: fleetSyncSwitch
+                                    objectName: "fleetSyncSwitch"
+                                    checked: false
                                 }
                             }
                         }

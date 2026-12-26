@@ -533,5 +533,9 @@
   "Manual lock active (%1 left)": "Manual lock active (%1 left)",
   "Disable Auto-Rotation": "Disable Auto-Rotation",
   "Switch to manual mode and turn off automatic account rotation?": "Switch to manual mode and turn off automatic account rotation?",
-  "Turn Off": "Turn Off"
+  "Turn Off": "Turn Off",
+  "Show LAN Device Badges": "Show LAN Device Badges",
+  "Display device number badges across LAN/VLAN (allows sharing accounts)": "Display device number badges across LAN/VLAN (allows sharing accounts)",
+  "LAN Anti-Collision": "LAN Anti-Collision",
+  "Avoid rotating onto accounts used by peer devices on LAN/VLAN": "Avoid rotating onto accounts used by peer devices on LAN/VLAN"
 }
