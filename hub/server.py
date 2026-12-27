@@ -100,7 +100,7 @@ def get_shared_rotator() -> Any:
         return _SHARED_ROTATOR
 
 
-def _load_repo_version(default: str = "6.3.0") -> str:
+def _load_repo_version(default: str = "6.3.1") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -112,7 +112,7 @@ def _load_repo_version(default: str = "6.3.0") -> str:
     return default
 
 
-__version__ = "6.3.0"
+__version__ = "6.3.1"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -6349,12 +6349,6 @@ def render_table_rows(include_oob: bool = False, lang: Optional[str] = None) -> 
 
         is_en = (eff_lang == "en")
         scope_missing = ENGINE._is_scope_missing_acc(acc)
-        scope_badge_label = "Re-auth" if is_en else "需重授"
-        scope_badge_html = (
-            f'<span class="scope-warn-badge" title="缺少 aicode 授权，切入会触发 IDE 登出，请点击重授">{scope_badge_label}</span>'
-            if scope_missing
-            else ""
-        )
 
         if is_active:
             main_btn_html = '<span class="btn-act btn-in-use" title="当前主程序正在使用此账号">在用</span>'
@@ -6475,7 +6469,7 @@ def render_table_rows(include_oob: bool = False, lang: Optional[str] = None) -> 
             f'<td class="col-tier">{tier_badge_html}</td>'
             f'<td class="col-email"><div class="acct-cell">'
             f'<span class="drag-grip" title="拖拽排序">⠿</span>'
-            f'<span class="acct-name" data-short-name="{safe_short_attr}" title="{safe_sync_tip}">{safe_short_html}</span>{scope_badge_html}{fleet_badges_html}{region_flag_html}'
+            f'<span class="acct-name" data-short-name="{safe_short_attr}" title="{safe_sync_tip}">{safe_short_html}</span>{fleet_badges_html}{region_flag_html}'
             f'<span class="row-quick-actions">'
             f'<button type="button" class="qact-btn qact-refresh" data-act="refresh" title="刷新此账号">↻</button>'
             f'</span></div></td>'

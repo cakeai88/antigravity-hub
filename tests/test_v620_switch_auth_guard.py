@@ -693,7 +693,7 @@ class TestV620SwitchAuthGuard(unittest.TestCase):
         bob_row = bob_match.group(0)
         alice_row = alice_match.group(0)
 
-        self.assertIn("scope-warn-badge", bob_row)
+        self.assertNotIn("scope-warn-badge", bob_row)
         self.assertIn("btn-reauth", bob_row)
         self.assertIn('data-act="reauth"', bob_row)
         self.assertIn("doReauthAccount", bob_row)

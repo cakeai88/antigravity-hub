@@ -4,6 +4,12 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.3.1] - 2026-12-27
+
+### Changed
+- **自动轮换关闭提示条优化**：移除提示条中的来源文案（`updated_by`），由红色警示调整为与主界面一致的墨绿色提醒（零蓝色，深浅双主题均满足 WCAG AA 对比度），并在 Web 与 Qt6 双端右侧新增关闭按钮 `×`（关闭后当前关闭周期内不再重复提示，重新开启或再次关闭轮换时自动重置）。
+- **移除账号列冗余「需重授」徽标**：删除 Web 与 Qt6 双端账号列内挤占用户名宽度的「需重授」徽标以消除账号截断，完整保留操作列琥珀色「重授」按钮与悬停提示（同时在 Qt6 操作列补齐对称重授按钮）。
+
 ## [6.3.0] - 2026-12-26
 
 ### Added

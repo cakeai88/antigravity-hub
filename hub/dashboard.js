@@ -129,7 +129,7 @@
             rotOffBannerTitle: '自动轮换已关闭',
             rotOffBannerSub: '当前仅手动切号，配额耗尽后不会自动切换',
             rotOffResumeBtn: '一键恢复',
-            rotOffSourceLabel: '来源',
+            rotOffDismissTitle: '关闭提醒',
             settingsLoadingWait: '正在加载当前配置，请稍候...'
         },
         'en': {
@@ -252,7 +252,7 @@
             rotOffBannerTitle: 'Auto-rotation is OFF',
             rotOffBannerSub: 'Manual switching only; depleted accounts will not auto-rotate',
             rotOffResumeBtn: 'Resume',
-            rotOffSourceLabel: 'Source',
+            rotOffDismissTitle: 'Dismiss',
             settingsLoadingWait: 'Loading current settings, please wait...'
         }
     };
@@ -297,6 +297,8 @@
         unlockInFlight: false,
         lastNonOffRotationMode: '',
         rotationAudit: { updated_by: '', updated_at: 0 },
+        rotationOffSessionDismissed: false,
+        rotationOffDismissedAt: String(lsGet('hub_rot_off_dismissed_at', '') || ''),
         settingsLoading: false,
         settingsSaving: false,
         settingsLoadSeq: 0,
@@ -2828,6 +2830,27 @@
         return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + hhmm;
     }
 
+    function getRotationOffDismissKey() {
+        const ts = state.rotationAudit ? Number(state.rotationAudit.updated_at || 0) : 0;
+        return (Number.isFinite(ts) && ts > 0) ? String(ts) : '';
+    }
+
+    function resetRotationOffDismiss() {
+        state.rotationOffSessionDismissed = false;
+        state.rotationOffDismissedAt = '';
+        lsSet('hub_rot_off_dismissed_at', '');
+    }
+
+    function dismissRotationOffBanner() {
+        state.rotationOffSessionDismissed = true;
+        const key = getRotationOffDismissKey();
+        if (key !== '') {
+            state.rotationOffDismissedAt = key;
+            lsSet('hub_rot_off_dismissed_at', key);
+        }
+        syncRotationOffBanner();
+    }
+
     function ensureRotationOffBanner() {
         let banner = document.getElementById('rotation-off-banner');
         if (banner) return banner;
@@ -2867,6 +2890,16 @@
         resumeBtn.addEventListener('click', () => { resumeRotationFromBanner(); });
         actions.appendChild(resumeBtn);
 
+        const dismissBtn = document.createElement('button');
+        dismissBtn.type = 'button';
+        dismissBtn.id = 'btn-rotation-off-dismiss';
+        dismissBtn.className = 'btn-rot-dismiss';
+        dismissBtn.textContent = '×';
+        dismissBtn.setAttribute('aria-label', t('rotOffDismissTitle'));
+        dismissBtn.title = t('rotOffDismissTitle');
+        dismissBtn.addEventListener('click', () => { dismissRotationOffBanner(); });
+        actions.appendChild(dismissBtn);
+
         banner.appendChild(main);
         banner.appendChild(actions);
         tableWrap.parentNode.insertBefore(banner, tableWrap);
@@ -2880,25 +2913,34 @@
         if (!banner) return;
         const isOff = (curMode === 'off');
         const wasHidden = banner.hidden;
-        banner.hidden = !isOff;
+        if (!isOff) {
+            if (state.rotationOffSessionDismissed || state.rotationOffDismissedAt) {
+                resetRotationOffDismiss();
+            }
+        }
+        const dismissKey = getRotationOffDismissKey();
+        const hasDismissedPersistent = (dismissKey !== '' && state.rotationOffDismissedAt === dismissKey);
+        const isDismissed = isOff && (state.rotationOffSessionDismissed || hasDismissedPersistent);
+        banner.hidden = (!isOff || isDismissed);
         if (isOff) {
             const titleEl = document.getElementById('rotation-off-title');
             const metaEl = document.getElementById('rotation-off-meta');
             const resumeBtn = document.getElementById('btn-rotation-off-resume');
+            const dismissBtn = document.getElementById('btn-rotation-off-dismiss');
             if (titleEl) titleEl.textContent = t('rotOffBannerTitle');
             const audit = state.rotationAudit || {};
-            const srcText = audit.updated_by ? (t('rotOffSourceLabel') + ': ' + String(audit.updated_by)) : '';
             const tsText = formatRotationAuditTimestamp(audit.updated_at);
-            const metaParts = [];
-            if (srcText) metaParts.push(srcText);
-            if (tsText) metaParts.push(tsText);
             if (metaEl) {
-                metaEl.textContent = metaParts.length ? metaParts.join(' · ') : t('rotOffBannerSub');
+                metaEl.textContent = tsText || t('rotOffBannerSub');
             }
             if (resumeBtn) {
                 const targetMode = getResumeRotationMode();
                 resumeBtn.textContent = t('rotOffResumeBtn') + ' (' + getRotationModeLabel(targetMode) + ')';
                 resumeBtn.disabled = Boolean(state.rotationInFlight);
+            }
+            if (dismissBtn) {
+                dismissBtn.setAttribute('aria-label', t('rotOffDismissTitle'));
+                dismissBtn.title = t('rotOffDismissTitle');
             }
         }
         if (wasHidden !== banner.hidden) {
@@ -2998,6 +3040,7 @@
             if (prevMode !== 'off' && mode === 'off') {
                 state.lastNonOffRotationMode = prevMode;
                 lsSet('hub_last_non_off_rot', prevMode);
+                resetRotationOffDismiss();
             } else if (mode !== 'off') {
                 state.lastNonOffRotationMode = mode;
                 lsSet('hub_last_non_off_rot', mode);
@@ -4112,6 +4155,7 @@
                 } else if (baselineRot && baselineRot !== 'off') {
                     state.lastNonOffRotationMode = baselineRot;
                     lsSet('hub_last_non_off_rot', baselineRot);
+                    resetRotationOffDismiss();
                 }
             }
             syncRotationOffBanner();

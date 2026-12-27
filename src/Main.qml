@@ -838,25 +838,22 @@ ApplicationWindow {
                     }
                 }
 
-            // 1.55. Auto-Rotation Disabled Observability Banner (26px, zero-blue amber style)
+            // 1.55. Auto-Rotation Disabled Observability Banner (26px, zero-blue ink-green style)
             Rectangle {
                 id: rotationOffBanner
                 objectName: "rotationOffBanner"
                 readonly property bool isLight: Boolean(theme && theme.mode === "light")
-                readonly property string updatedByText: String((backend && backend.rotationUpdatedBy) || "").trim()
                 readonly property string updatedAtText: String((backend && backend.rotationUpdatedAt) || "").trim()
-                readonly property string metaSummary: {
-                    if (updatedByText.length > 0 && updatedAtText.length > 0) {
-                        return updatedByText + " · " + updatedAtText;
-                    }
-                    return updatedByText.length > 0 ? updatedByText : updatedAtText;
-                }
-                visible: Boolean(backend && backend.rotationMode === "off")
+                readonly property string metaSummary: updatedAtText
+                readonly property bool isOffMode: Boolean(backend && backend.rotationMode === "off")
+                property bool dismissed: false
+                onIsOffModeChanged: if (!isOffMode) dismissed = false
+                visible: isOffMode && !dismissed
                 Layout.fillWidth: true
                 Layout.preferredHeight: visible ? 26 : 0
                 radius: 0
-                color: isLight ? "#FAF4E8" : "#1D1B14"
-                border.color: isLight ? "#C89D54" : "#8A6D3B"
+                color: isLight ? "#E9F1ED" : "#173027"
+                border.color: isLight ? "#4D7C6B" : "#4E8B74"
                 border.width: 1
                 clip: true
 
@@ -871,7 +868,7 @@ ApplicationWindow {
                         height: 5
                         radius: 0
                         Layout.alignment: Qt.AlignVCenter
-                        color: rotationOffBanner.isLight ? "#B45309" : "#E6B45A"
+                        color: rotationOffBanner.isLight ? "#1B4D3E" : "#4E947A"
                     }
 
                     Text {
@@ -884,7 +881,7 @@ ApplicationWindow {
                         font.weight: Font.Medium
                         renderType: Text.NativeRendering
                         elide: Text.ElideRight
-                        color: rotationOffBanner.isLight ? "#7A5418" : "#E6C78A"
+                        color: rotationOffBanner.isLight ? "#164436" : "#A7DFC5"
                     }
 
                     Rectangle {
@@ -893,9 +890,9 @@ ApplicationWindow {
                         implicitWidth: enableRotText.implicitWidth + 12
                         radius: 0
                         color: enableRotMouse.containsMouse ?
-                               (rotationOffBanner.isLight ? "#F0DFC0" : "#332A19") :
-                               (rotationOffBanner.isLight ? "#F5E9D3" : "#282115")
-                        border.color: rotationOffBanner.isLight ? "#B45309" : "#C89A48"
+                               (rotationOffBanner.isLight ? "#DBE7E1" : "#203F34") :
+                               (rotationOffBanner.isLight ? "#FFFFFF" : "#142620")
+                        border.color: rotationOffBanner.isLight ? "#4D7C6B" : "#4E8B74"
                         border.width: 1
 
                         Text {
@@ -906,7 +903,7 @@ ApplicationWindow {
                             font.pixelSize: 10
                             font.weight: Font.DemiBold
                             renderType: Text.NativeRendering
-                            color: rotationOffBanner.isLight ? "#7A5418" : "#F0D399"
+                            color: rotationOffBanner.isLight ? "#164436" : "#A7DFC5"
                         }
 
                         MouseArea {
@@ -918,6 +915,39 @@ ApplicationWindow {
                                 tosRiskConfirmDialog.pendingMode = "gemini";
                                 tosRiskConfirmDialog.open();
                             }
+                        }
+                    }
+
+                    Rectangle {
+                        objectName: "bannerDismissRotationButton"
+                        width: 18
+                        height: 18
+                        radius: 0
+                        color: dismissRotMouse.containsMouse ?
+                               (rotationOffBanner.isLight ? "#DBE7E1" : "#203F34") :
+                               (rotationOffBanner.isLight ? "#FFFFFF" : "#142620")
+                        border.color: rotationOffBanner.isLight ? "#4D7C6B" : "#4E8B74"
+                        border.width: 1
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "×"
+                            font.family: theme.uiFont
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                            renderType: Text.NativeRendering
+                            color: rotationOffBanner.isLight ? "#164436" : "#A7DFC5"
+                        }
+
+                        MouseArea {
+                            id: dismissRotMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            ToolTip.visible: dismissRotMouse.containsMouse
+                            ToolTip.delay: 350
+                            ToolTip.text: qsTr("Close")
+                            onClicked: rotationOffBanner.dismissed = true
                         }
                     }
                 }

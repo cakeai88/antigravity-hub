@@ -1232,9 +1232,9 @@ Item {
                             dragMouse.containsMouse ||
                             nameMouse.containsMouse ||
                             regionFlagMouse.containsMouse ||
-                            aicodeScopeMouse.containsMouse ||
                             refreshQuickMouse.containsMouse ||
                             rowCheckBox.hovered ||
+                            btnReauthMouse.containsMouse ||
                             btnSwitchMouse.containsMouse ||
                             btnRegionUnlockMouse.containsMouse ||
                             btnUnblockMouse.containsMouse ||
@@ -1633,7 +1633,7 @@ Item {
 
                                     Text {
                                         id: accountNameText
-                                        width: Math.min(implicitWidth, Math.max(24, parent.width - (regionFlagBadge.visible ? (regionFlagBadge.width + parent.spacing) : 0) - (aicodeScopeBadge.visible ? (aicodeScopeBadge.width + parent.spacing) : 0)))
+                                        width: Math.min(implicitWidth, Math.max(24, parent.width - (regionFlagBadge.visible ? (regionFlagBadge.width + parent.spacing) : 0)))
                                         anchors.verticalCenter: parent.verticalCenter
                                         text: accountListView.isPrivacyMasked ?
                                               (model.maskedDisplayName || model.displayUsername || "") :
@@ -1659,7 +1659,7 @@ Item {
                                             return (theme && theme.text1) ? theme.text1 : "#ECF2EE";
                                         }
 
-                                        ToolTip.visible: nameMouse.containsMouse && !refreshQuickMouse.containsMouse && !dragMouse.containsMouse && !regionFlagMouse.containsMouse && !aicodeScopeMouse.containsMouse
+                                        ToolTip.visible: nameMouse.containsMouse && !refreshQuickMouse.containsMouse && !dragMouse.containsMouse && !regionFlagMouse.containsMouse
                                         ToolTip.delay: 450
                                         ToolTip.text: {
                                             var baseName = accountListView.isPrivacyMasked ?
@@ -1719,46 +1719,6 @@ Item {
                                         }
                                     }
 
-                                    Rectangle {
-                                        id: aicodeScopeBadge
-                                        objectName: "aicodeScopeBadge"
-                                        readonly property bool isLightTheme: Boolean(theme && theme.mode === "light")
-                                        visible: Boolean(model.aicodeScopeMissing)
-                                        width: aicodeScopeLabel.implicitWidth + 8
-                                        height: 14
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        radius: 0
-                                        color: isLightTheme ? "#FEF3C7" : "#382106"
-                                        border.width: 1
-                                        border.color: "#D97706"
-
-                                        Text {
-                                            id: aicodeScopeLabel
-                                            anchors.centerIn: parent
-                                            text: qsTr("Re-auth")
-                                            font.family: theme.uiFont
-                                            font.pixelSize: 9
-                                            font.weight: Font.Bold
-                                            renderType: Text.NativeRendering
-                                            color: aicodeScopeBadge.isLightTheme ? "#92400E" : "#FCD34D"
-                                        }
-
-                                        MouseArea {
-                                            id: aicodeScopeMouse
-                                            anchors.fill: parent
-                                            z: 2
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            ToolTip.visible: containsMouse
-                                            ToolTip.delay: 350
-                                            ToolTip.text: qsTr("Missing aicode scope, re-auth required")
-                                            onClicked: {
-                                                if (backend && typeof backend.startOAuthLogin === "function") {
-                                                    backend.startOAuthLogin();
-                                                }
-                                            }
-                                        }
-                                    }
                                 }
 
                                 // 多机防撞号右上角角标 (12x11, 仅开启且 >=2 台机器在线时显示，零截断零边框裁切)
@@ -2488,9 +2448,49 @@ Item {
                                 }
 
                                 Rectangle {
+                                    id: btnReauth
+                                    objectName: "btnReauth"
+                                    anchors.centerIn: parent
+                                    visible: !rowDelegate.isRowActive && Boolean(model.aicodeScopeMissing)
+                                    width: 44
+                                    height: 22
+                                    radius: 0
+                                    color: (theme && theme.mode === "light") ?
+                                           (btnReauthMouse.containsMouse ? "#FDE68A" : "#FEF3C7") :
+                                           (btnReauthMouse.containsMouse ? "#4E2E0A" : "#382106")
+                                    border.width: 1
+                                    border.color: "#D97706"
+
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: qsTr("Re-auth")
+                                        font.family: theme.uiFont
+                                        font.pixelSize: 10
+                                        font.weight: Font.Bold
+                                        renderType: Text.NativeRendering
+                                        color: (theme && theme.mode === "light") ? "#92400E" : "#FCD34D"
+                                    }
+
+                                    MouseArea {
+                                        id: btnReauthMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        ToolTip.visible: containsMouse
+                                        ToolTip.delay: 350
+                                        ToolTip.text: qsTr("Missing aicode scope, re-auth required")
+                                        onClicked: {
+                                            if (backend && typeof backend.startOAuthLogin === "function") {
+                                                backend.startOAuthLogin();
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
                                     id: btnRegionUnlock
                                     anchors.centerIn: parent
-                                    visible: !model.isActive && Boolean(model.regionRestricted)
+                                    visible: !model.isActive && !Boolean(model.aicodeScopeMissing) && Boolean(model.regionRestricted)
                                     width: 44
                                     height: 22
                                     radius: 0
@@ -2528,7 +2528,7 @@ Item {
 
                                 Rectangle {
                                     anchors.centerIn: parent
-                                    visible: !model.isActive && !Boolean(model.regionRestricted) && model.isBlocked
+                                    visible: !model.isActive && !Boolean(model.aicodeScopeMissing) && !Boolean(model.regionRestricted) && model.isBlocked
                                     width: 44
                                     height: 22
                                     radius: 0
@@ -2567,7 +2567,7 @@ Item {
                                 Rectangle {
                                     id: btnSwitch
                                     anchors.centerIn: parent
-                                    visible: !model.isActive && !Boolean(model.regionRestricted) && !model.isBlocked
+                                    visible: !model.isActive && !Boolean(model.aicodeScopeMissing) && !Boolean(model.regionRestricted) && !model.isBlocked
                                     width: 44
                                     height: 22
                                     radius: 0

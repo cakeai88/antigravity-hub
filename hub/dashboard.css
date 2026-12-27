@@ -750,10 +750,10 @@ html:not([data-theme-pref]) #btn-theme-toggle .icon-theme-auto {
     justify-content: space-between;
     gap: 8px;
     padding: 3px 8px;
-    background: var(--ag-offline-bg);
-    color: var(--ag-offline-fg);
-    border: 1px solid var(--ag-offline-border);
-    border-left: 3px solid var(--ag-accent-blocked);
+    background: var(--ag-cta-bg);
+    color: var(--ag-cta-fg);
+    border: 1px solid var(--ag-cta-border);
+    border-left: 3px solid var(--ag-accent-active);
     font-size: 11px;
 }
 
@@ -773,8 +773,8 @@ html:not([data-theme-pref]) #btn-theme-toggle .icon-theme-auto {
     display: inline-flex;
     align-items: center;
     padding: 1px 5px;
-    background: var(--ag-accent-blocked);
-    color: #FFFFFF;
+    background: var(--ag-btn-inuse-bg);
+    color: var(--ag-btn-inuse-fg);
     font-family: var(--ag-font-mono);
     font-size: 9px;
     font-weight: 800;
@@ -807,9 +807,9 @@ html:not([data-theme-pref]) #btn-theme-toggle .icon-theme-auto {
 .btn-rot-resume {
     height: 20px;
     padding: 0 8px;
-    border: 1px solid var(--ag-offline-border);
+    border: 1px solid var(--ag-cta-border);
     background: var(--ag-surface-top);
-    color: var(--ag-text-1);
+    color: var(--ag-cta-fg);
     font-family: var(--ag-font-mono);
     font-size: 10px;
     font-weight: 700;
@@ -818,13 +818,39 @@ html:not([data-theme-pref]) #btn-theme-toggle .icon-theme-auto {
 }
 
 .btn-rot-resume:hover:not(:disabled) {
-    border-color: var(--ag-border-strong);
-    background: var(--ag-bg-modal);
+    border-color: var(--ag-accent-active);
+    background: var(--ag-cta-hover);
 }
 
 .btn-rot-resume:disabled {
     opacity: 0.55;
     cursor: not-allowed;
+}
+
+.btn-rot-dismiss {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--ag-cta-border);
+    background: transparent;
+    color: var(--ag-cta-fg);
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.btn-rot-dismiss:hover {
+    border-color: var(--ag-accent-active);
+    background: var(--ag-cta-hover);
+}
+
+.btn-rot-dismiss:focus-visible {
+    outline: 2px solid var(--ag-focus-ring);
+    outline-offset: 1px;
 }
 
 /* Update Available Banner */
@@ -1924,26 +1950,7 @@ tbody tr.acc-row.is-refreshing .q-cell {
     font-weight: 700;
 }
 
-/* Missing aicode scope warning badge and Re-auth action button (warm amber, zero blue) */
-.scope-warn-badge {
-    display: inline-flex;
-    align-items: center;
-    padding: 0 5px;
-    height: 16px;
-    line-height: 14px;
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.02em;
-    margin-left: 6px;
-    vertical-align: middle;
-    white-space: nowrap;
-    flex-shrink: 0;
-    border-radius: 0;
-    background: rgba(217, 119, 6, 0.22);
-    color: #FCD34D;
-    border: 1px solid #D97706;
-}
-
+/* Missing aicode scope Re-auth action button (warm amber, zero blue) */
 .btn-reauth {
     background: rgba(217, 119, 6, 0.22);
     color: #FCD34D;
@@ -1965,7 +1972,6 @@ tbody tr.acc-row.is-refreshing .q-cell {
 }
 
 @media (prefers-color-scheme: light) {
-    :root:not([data-theme="dark"]) .scope-warn-badge,
     :root:not([data-theme="dark"]) .btn-reauth {
         background: #FEF3C7;
         color: #92400E;
@@ -1985,7 +1991,6 @@ tbody tr.acc-row.is-refreshing .q-cell {
     }
 }
 
-:root[data-theme="light"] .scope-warn-badge,
 :root[data-theme="light"] .btn-reauth {
     background: #FEF3C7;
     color: #92400E;
