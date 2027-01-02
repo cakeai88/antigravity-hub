@@ -42,8 +42,13 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
-from core.antiban import is_stale_same_window_regression
 from core.credential_contract import direct_urlopen, get_hub_base_dir
+from core.quota_merge import (
+    REFILL_TS_FIELDS,
+    SOURCE_PEER_SYNC,
+    clamp_refill_timestamps_recursive,
+    merge_quota_bucket as _ssot_merge_quota_bucket,
+)
 from core.fs_atomic import atomic_write_json, read_json_quarantine
 
 logger = logging.getLogger("HubImport")
@@ -133,6 +138,7 @@ _V1_INBOUND_BLOCK_STRIP_FIELDS = frozenset(
         "validation_blocked_reason",
         "validation_cooldown_until",
         "validation_updated_ts",
+        *REFILL_TS_FIELDS,
     }
 )
 
@@ -322,7 +328,10 @@ def decrypt_account_sync_record_v2(
         obj = json.loads(plaintext.decode("utf-8"))
     except Exception:
         return None
-    return obj if isinstance(obj, dict) else None
+    if not isinstance(obj, dict):
+        return None
+    clamped = clamp_refill_timestamps_recursive(obj, time.time())
+    return clamped if isinstance(clamped, dict) else None
 
 
 _SYNCABLE_CREDENTIAL_FIELDS = (
@@ -395,63 +404,14 @@ def _merge_quota_bucket(
     now_ts: float,
     include_5h: bool,
 ) -> Tuple[Any, bool]:
-    """Merge a peer quota bucket while blocking same-window upward regressions."""
-    if not isinstance(remote_bkt, dict) or not isinstance(local_bkt, dict):
-        return copy.deepcopy(remote_bkt), False
-
-    merged = copy.deepcopy(remote_bkt)
-    blocked = False
-
-    if include_5h:
-        old_5h = local_bkt.get("quota_5h")
-        old_r5 = local_bkt.get("reset_time_5h")
-        new_5h = merged.get("quota_5h")
-        new_r5 = merged.get("reset_time_5h")
-        if is_stale_same_window_regression(
-            old_5h,
-            old_r5,
-            new_5h,
-            new_r5,
-            now_ts=now_ts,
-            allow_zero_recovery=False,
-        ):
-            blocked = True
-            merged["quota_5h"] = copy.deepcopy(old_5h)
-            if "reset_time_5h" in local_bkt:
-                merged["reset_time_5h"] = copy.deepcopy(old_r5)
-            elif "reset_time_5h" in merged:
-                merged.pop("reset_time_5h", None)
-            try:
-                loc_cd = float(local_bkt.get("cooldown_until") or 0.0)
-            except (TypeError, ValueError):
-                loc_cd = 0.0
-            if loc_cd > now_ts:
-                merged["cooldown_until"] = copy.deepcopy(local_bkt.get("cooldown_until"))
-
-    old_wk = local_bkt.get("quota_weekly")
-    old_rwk = local_bkt.get("reset_time_weekly") or local_bkt.get("reset_time")
-    new_wk = merged.get("quota_weekly")
-    new_rwk = merged.get("reset_time_weekly") or merged.get("reset_time")
-    if is_stale_same_window_regression(
-        old_wk,
-        old_rwk,
-        new_wk,
-        new_rwk,
+    """Merge a peer quota bucket via core.quota_merge SSOT while blocking stale same-window bounces."""
+    return _ssot_merge_quota_bucket(
+        local_bkt,
+        remote_bkt,
+        source=SOURCE_PEER_SYNC,
         now_ts=now_ts,
-        allow_zero_recovery=False,
-    ):
-        blocked = True
-        merged["quota_weekly"] = copy.deepcopy(old_wk)
-        if "reset_time_weekly" in local_bkt:
-            merged["reset_time_weekly"] = copy.deepcopy(local_bkt.get("reset_time_weekly"))
-        elif "reset_time_weekly" in merged:
-            merged.pop("reset_time_weekly", None)
-        if "reset_time" in local_bkt:
-            merged["reset_time"] = copy.deepcopy(local_bkt.get("reset_time"))
-        elif "reset_time" in merged:
-            merged.pop("reset_time", None)
-
-    return merged, blocked
+        include_5h=include_5h,
+    )
 
 
 def merge_synced_account_state(

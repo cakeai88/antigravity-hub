@@ -63,6 +63,7 @@ from .switch_hardening import (
     HubAccountsFileLock,
     KeychainFileLock,
     SwitchStateStore,
+    _pid_is_alive,
     backup_sqlite_db,
     build_macos_keychain_stdin_command,
     cleanup_stale_session_scope_caches,
@@ -1340,21 +1341,25 @@ class AntigravityPhysicalManager:
                     return False
 
                 logger.info(f"✨ [Hot Switch] 新 language_server 进程已成功拉起 (PID {new_pid_found})！")
+                self._last_ready_ls_pid = str(new_pid_found)
                 if cancel_check is not None:
                     ready_ok = self._wait_for_language_server_ready(
                         new_pid_found,
                         target_email=(target_account or {}).get("email", ""),
                         cancel_check=cancel_check,
+                        killed_pids=killed_pids,
                     )
                 else:
                     ready_ok = self._wait_for_language_server_ready(
                         new_pid_found,
                         target_email=(target_account or {}).get("email", ""),
+                        killed_pids=killed_pids,
                     )
 
+                effective_pid = str(getattr(self, "_last_ready_ls_pid", "") or new_pid_found)
                 if not ready_ok:
                     self._last_hot_switch_error = (
-                        f"新 language_server (PID {new_pid_found}) 未就绪或目标邮箱失配"
+                        f"新 language_server (PID {effective_pid}) 未就绪或目标邮箱失配"
                     )
                     logger.warning(f"⚠️ [Hot Switch] {self._last_hot_switch_error}")
                     return False
@@ -1377,6 +1382,7 @@ class AntigravityPhysicalManager:
         target_email: str = "",
         max_wait_sec: float = 12.0,
         cancel_check: Optional[Any] = None,
+        killed_pids: Optional[set] = None,
     ) -> bool:
         """等待新 language_server 完成认证且模型清单就绪；邮箱持续失配 1.5s 或连续 5 次立即速返 False"""
         from core.ls_discovery import find_live_daemon_entries, is_ssh_orphan_ls_pid
@@ -1391,6 +1397,14 @@ class AntigravityPhysicalManager:
             return False
         if is_ssh_orphan_ls_pid(pid_int):
             return False
+
+        cur_pid_int = pid_int
+        self._last_ready_ls_pid = str(pid_int)
+        killed_int = set()
+        for p in (killed_pids or set()):
+            s = str(p).strip()
+            if s.isascii() and s.isdigit():
+                killed_int.add(int(s))
 
         target_norm = str(target_email or "").strip().lower()
         deadline = time.time() + max_wait_sec
@@ -1408,10 +1422,49 @@ class AntigravityPhysicalManager:
         while time.time() < deadline:
             if cancel_check is not None and cancel_check():
                 return False
-            for d in find_live_daemon_entries(daemon_dir):
+            entries = find_live_daemon_entries(daemon_dir)
+            matched_entries = []
+            for d in entries:
                 try:
-                    if int(d.get("pid") or 0) != pid_int:
+                    if int(d.get("pid") or 0) == cur_pid_int:
+                        matched_entries.append(d)
+                except Exception:
+                    continue
+            if not matched_entries and killed_pids is not None and not _pid_is_alive(str(cur_pid_int)):
+                repl_pid = 0
+                repl_entry = None
+                for d in entries:
+                    try:
+                        cand_pid = int(d.get("pid") or 0)
+                    except Exception:
                         continue
+                    if cand_pid <= 0 or cand_pid == cur_pid_int or cand_pid in killed_int:
+                        continue
+                    if not d.get("httpPort") or not d.get("csrfToken"):
+                        continue
+                    if not _pid_is_alive(str(cand_pid)):
+                        continue
+                    if is_ssh_orphan_ls_pid(cand_pid):
+                        continue
+                    repl_pid = cand_pid
+                    repl_entry = d
+                    break
+                if repl_entry is not None:
+                    logger.info(
+                        f"🔄 [Hot Switch Respawn] 检测到 language_server 瞬态重建 (PID {cur_pid_int} -> {repl_pid})，继续跟踪验真"
+                    )
+                    killed_int.add(cur_pid_int)
+                    cur_pid_int = repl_pid
+                    seen_daemon = False
+                    stable_probes = 0
+                    stable_first_ts = 0.0
+                    email_ready_since = 0.0
+                    mismatch_since = 0.0
+                    mismatch_count = 0
+                    last_mismatch_email = ""
+                    matched_entries = [repl_entry]
+            for d in matched_entries:
+                try:
                     port = d.get("httpPort")
                     csrf = d.get("csrfToken")
                     if not port or not csrf:
@@ -1433,7 +1486,7 @@ class AntigravityPhysicalManager:
                     if u_email and target_norm and u_email_norm != target_norm:
                         if stable_probes >= 1:
                             logger.warning(
-                                f"⚠️ [Hot Switch Unstable] 新 language_server (PID {pid_int}) 二次确认期间邮箱漂移为 "
+                                f"⚠️ [Hot Switch Unstable] 新 language_server (PID {cur_pid_int}) 二次确认期间邮箱漂移为 "
                                 f"{u_email} (期望 {target_email})，重置稳定计数继续探测"
                             )
                             stable_probes = 0
@@ -1448,7 +1501,7 @@ class AntigravityPhysicalManager:
                         elapsed_mismatch = now_mono - mismatch_since
                         if elapsed_mismatch >= 1.5 or mismatch_count >= 5:
                             logger.warning(
-                                f"⚠️ [Hot Switch Mismatch] 新 language_server (PID {pid_int}) 持续返回非目标账号 "
+                                f"⚠️ [Hot Switch Mismatch] 新 language_server (PID {cur_pid_int}) 持续返回非目标账号 "
                                 f"{u_email} (期望 {target_email}, 持续 {elapsed_mismatch:.2f}s, 连续 {mismatch_count} 次)，速返失败"
                             )
                             return False
@@ -1466,14 +1519,15 @@ class AntigravityPhysicalManager:
                                     time.sleep(dwell_sec)
                                 continue
                             if (time.monotonic() - stable_first_ts) >= dwell_sec:
+                                self._last_ready_ls_pid = str(cur_pid_int)
                                 logger.info(
-                                    f"✅ [Hot Switch Ready] 新 language_server (PID {pid_int}) 已完成状态认证与模型目录加载 ({len(models_list)} 模型): {u_email}"
+                                    f"✅ [Hot Switch Ready] 新 language_server (PID {cur_pid_int}) 已完成状态认证与模型目录加载 ({len(models_list)} 模型): {u_email}"
                                 )
                                 return True
                             continue
                         if stable_probes >= 1:
                             logger.warning(
-                                f"⚠️ [Hot Switch Unstable] 新 language_server (PID {pid_int}) 二次确认期间模型目录回空: {u_email}，重置稳定计数继续探测"
+                                f"⚠️ [Hot Switch Unstable] 新 language_server (PID {cur_pid_int}) 二次确认期间模型目录回空: {u_email}，重置稳定计数继续探测"
                             )
                             stable_probes = 0
                             stable_first_ts = 0.0
@@ -1481,21 +1535,22 @@ class AntigravityPhysicalManager:
                         if email_ready_since <= 0.0:
                             email_ready_since = time.time()
                         elif time.time() - email_ready_since >= 4.0:
+                            self._last_ready_ls_pid = str(cur_pid_int)
                             logger.warning(
-                                f"⚠️ [Hot Switch Ready] 新 language_server (PID {pid_int}) 认证已就绪但模型目录为空: {u_email}"
+                                f"⚠️ [Hot Switch Ready] 新 language_server (PID {cur_pid_int}) 认证已就绪但模型目录为空: {u_email}"
                             )
                             return True
                     else:
                         if stable_probes >= 1:
                             logger.warning(
-                                f"⚠️ [Hot Switch Unstable] 新 language_server (PID {pid_int}) 二次确认期间邮箱变空，重置稳定计数继续探测"
+                                f"⚠️ [Hot Switch Unstable] 新 language_server (PID {cur_pid_int}) 二次确认期间邮箱变空，重置稳定计数继续探测"
                             )
                             stable_probes = 0
                             stable_first_ts = 0.0
                 except Exception as ex:
                     if stable_probes >= 1:
                         logger.warning(
-                            f"⚠️ [Hot Switch Unstable] 新 language_server (PID {pid_int}) 二次确认期间探测异常 "
+                            f"⚠️ [Hot Switch Unstable] 新 language_server (PID {cur_pid_int}) 二次确认期间探测异常 "
                             f"({type(ex).__name__}: {ex})，重置稳定计数继续探测"
                         )
                         stable_probes = 0
@@ -1505,12 +1560,12 @@ class AntigravityPhysicalManager:
                     if err_summary != last_err_summary:
                         last_err_summary = err_summary
                         logger.debug(
-                            f"[Hot Switch Probe] 探测 language_server (PID {pid_int}) GetUserStatus 异常: {err_summary}"
+                            f"[Hot Switch Probe] 探测 language_server (PID {cur_pid_int}) GetUserStatus 异常: {err_summary}"
                         )
             time.sleep(0.10)
         if err_count > 0 and last_err_summary:
             logger.warning(
-                f"⚠️ [Hot Switch Ready] 等待 language_server (PID {pid_int}) 超时，累计探测异常 {err_count} 次，最近错误: {last_err_summary}"
+                f"⚠️ [Hot Switch Ready] 等待 language_server (PID {cur_pid_int}) 超时，累计探测异常 {err_count} 次，最近错误: {last_err_summary}"
             )
         if not seen_daemon:
             time.sleep(0.25)

@@ -317,10 +317,11 @@ class TestTokenGuardian(unittest.TestCase):
             with patch("builtins.open", unittest.mock.mock_open(read_data=json.dumps({"pid": 99999, "httpPort": 40689, "csrfToken": "tok"}))):
                 with patch("os.kill"):
                     with patch("urllib.request.urlopen") as mock_url:
-                        # 第一次响应 GetUserStatus，第二次响应 RetrieveUserQuotaSummary
+                        # 第一次响应 GetUserStatus，第二次响应 RetrieveUserQuotaSummary，第三次响应回环邮箱复验 GetUserStatus
                         resp1 = FakeResp(json.dumps(mock_user_status).encode())
                         resp2 = FakeResp(json.dumps(mock_quota_summary).encode())
-                        mock_url.side_effect = [resp1, resp2]
+                        resp3 = FakeResp(json.dumps(mock_user_status).encode())
+                        mock_url.side_effect = [resp1, resp2, resp3]
 
                         with patch.object(self.engine, "load_accounts", return_value=fake_hub):
                             with patch.object(self.engine, "save_accounts") as mock_save:

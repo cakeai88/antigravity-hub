@@ -209,7 +209,7 @@ class TestV460SwitchHardening(unittest.TestCase):
         self.assertEqual(mock_wait.call_args[0][0], {"301"})
         mock_sync.assert_called_once()
         self.assertEqual(mock_sync.call_args.kwargs["device_profile"]["devDeviceId"], "d1")
-        mock_ready.assert_called_once_with("402", target_email="hot@example.com")
+        mock_ready.assert_called_once_with("402", target_email="hot@example.com", killed_pids={"301"})
 
     def test_macos_keychain_uses_stdin_pipe_no_secret_in_argv(self):
         mgr = AntigravityPhysicalManager(data_dir=self.tmp_dir)

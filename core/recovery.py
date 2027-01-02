@@ -15,6 +15,7 @@ import os
 import sys
 import time
 import json
+import math
 import glob
 import re
 import uuid
@@ -714,18 +715,88 @@ class AntigravitySessionRecoveryManager:
 
     def pre_switch_snapshot(self) -> List[Dict[str, Any]]:
         """在物理切号杀进程前瞬间锁定当前真正活跃的根会话列表（即使 0 个也显式落盘标记）"""
+        def _safe_last_modified(item: Dict[str, Any]) -> float:
+            v = item.get("last_modified")
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+                return float(v)
+            return 0.0
+
         sessions = self.scan_active_sessions()
+        merged = list(sessions)
+        preserved_count = 0
+
         try:
-            payload = {
-                "schema": 2,
-                "captured_at": time.time(),
-                "sessions": sessions,
-            }
-            atomic_write_json(self.snapshot_path, payload, mode=0o600)
-            logger.info(f"📸 [轮换前快照] 精准锁定 {len(sessions)} 个真正活跃的主会话 -> {self.snapshot_path}")
+            with ReentrantFileLock(self.snapshot_path + ".lock"):
+                now_ts = time.time()
+                captured_at = now_ts
+
+                if os.path.isfile(self.snapshot_path):
+                    try:
+                        with open(self.snapshot_path, "r", encoding="utf-8") as f:
+                            raw_snap = json.load(f)
+                        if isinstance(raw_snap, dict):
+                            raw_sessions = raw_snap.get("sessions")
+                            raw_ts = raw_snap.get("captured_at")
+                            old_ts = (
+                                float(raw_ts)
+                                if raw_ts is not None and not isinstance(raw_ts, bool)
+                                else 0.0
+                            )
+                            if (
+                                isinstance(raw_sessions, list)
+                                and len(raw_sessions) > 0
+                                and math.isfinite(old_ts)
+                                and old_ts > 0.0
+                                and 0.0 <= (now_ts - old_ts) <= 120.0
+                            ):
+                                by_id: Dict[str, Dict[str, Any]] = {}
+                                order: List[str] = []
+                                extra_items: List[Dict[str, Any]] = []
+                                for item in sessions:
+                                    if not isinstance(item, dict):
+                                        continue
+                                    sid = str(item.get("session_id") or "").strip()
+                                    if sid:
+                                        if sid not in by_id:
+                                            order.append(sid)
+                                        by_id[sid] = item
+                                    else:
+                                        extra_items.append(item)
+                                for item in raw_sessions:
+                                    if not isinstance(item, dict):
+                                        continue
+                                    sid = str(item.get("session_id") or "").strip()
+                                    if sid:
+                                        if sid not in by_id:
+                                            by_id[sid] = item
+                                            order.append(sid)
+                                            preserved_count += 1
+                                    elif len(sessions) == 0:
+                                        extra_items.append(item)
+                                        preserved_count += 1
+                                if preserved_count > 0:
+                                    merged = [by_id[sid] for sid in order] + extra_items
+                                    merged.sort(key=_safe_last_modified, reverse=True)
+                                    if len(sessions) == 0:
+                                        captured_at = min(old_ts, now_ts)
+                    except Exception as e:
+                        logger.debug(f"读取旧快照跳过合并: {e}")
+
+                payload = {
+                    "schema": 2,
+                    "captured_at": captured_at,
+                    "sessions": merged,
+                }
+                atomic_write_json(self.snapshot_path, payload, mode=0o600)
+                if preserved_count > 0:
+                    logger.info(
+                        f"📸 [轮换前快照] 合并保留上一轮未投递的 {preserved_count} 个中断会话，共 {len(merged)} 个 -> {self.snapshot_path}"
+                    )
+                else:
+                    logger.info(f"📸 [轮换前快照] 精准锁定 {len(merged)} 个真正活跃的主会话 -> {self.snapshot_path}")
         except Exception as e:
             logger.error(f"❌ 写入快照失败: {e}")
-        return sessions
+        return merged
 
     def build_teamwork_resume_prompt(self, session_info: Optional[Dict[str, Any]] = None, base_prompt: str = "") -> str:
         """Build a concise English post-switch relay prompt to resume interrupted tasks and subagents."""

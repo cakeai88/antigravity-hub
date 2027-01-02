@@ -1014,7 +1014,7 @@ class TestRotatorPrecision(unittest.TestCase):
              patch.object(eng, "ensure_fresh_token", return_value=("at_d888", False)), \
              patch("glob.glob", return_value=[daemon_json]), \
              patch("os.kill"), \
-             patch("urllib.request.urlopen", side_effect=[_FakeResp(us_resp), _FakeResp(qs_resp)]), \
+             patch("urllib.request.urlopen", side_effect=[_FakeResp(us_resp), _FakeResp(qs_resp), _FakeResp(us_resp)]), \
              patch.object(rotator.switcher, "switch_account", return_value=(True, "switched")) as mock_sw:
             rotated = rotator.check_and_rotate_once()
 

@@ -1007,7 +1007,7 @@ class TestWarmupAndMacSync(unittest.TestCase):
         with patch("glob.glob", return_value=["/fake/daemon/hub.json"]), \
              patch("builtins.open", unittest.mock.mock_open(read_data=json.dumps({"pid": 123, "httpPort": 33563, "csrfToken": "tok"}))), \
              patch("os.kill"), \
-             patch("urllib.request.urlopen", side_effect=[_FakeResp(us_pro), _FakeResp(qs_pro)]):
+             patch("urllib.request.urlopen", side_effect=[_FakeResp(us_pro), _FakeResp(qs_pro), _FakeResp(us_pro)]):
             updated = eng.sync_from_local_language_server(hub_pro)
         self.assertTrue(updated)
         acc_p = hub_pro["accounts"][em_pro]
@@ -1060,7 +1060,7 @@ class TestWarmupAndMacSync(unittest.TestCase):
         with patch("glob.glob", return_value=["/fake/daemon/hub.json"]), \
              patch("builtins.open", unittest.mock.mock_open(read_data=json.dumps({"pid": 123, "httpPort": 33563, "csrfToken": "tok"}))), \
              patch("os.kill"), \
-             patch("urllib.request.urlopen", side_effect=[_FakeResp(us_hdy), _FakeResp(qs_hdy)]):
+             patch("urllib.request.urlopen", side_effect=[_FakeResp(us_hdy), _FakeResp(qs_hdy), _FakeResp(us_hdy)]):
             updated_hdy = eng.sync_from_local_language_server(hub_hdy)
         self.assertTrue(updated_hdy)
         acc_h = hub_hdy["accounts"][em_hdy]

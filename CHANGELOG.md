@@ -4,6 +4,15 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.3.2] - 2027-01-02
+
+### Changed
+- **底层重构统一配额对账真源 `core/quota_merge.py`**：抽离纯函数单一真源（SSOT）集中管理 5 级来源可信度（`live_api`、`ls_force`、`ls_realtime`、`ls_cached`、`peer_sync`）与单调补满印章（`weekly_refill_ts`、`h5_refill_ts`），替换分散在 `hub/server.py` 与 `core/fleet_sync.py` 的 4 处重复防回弹样板代码。
+
+### Fixed
+- **修复窗口中途权威周额度补满被防回弹误拦截**：解决 Google 在未变更 `reset_time_weekly` 时中途补满周额度、活跃账号因先消耗少量额度（低于 `0.98`）而被误压回低百分比（如 `1%`）的问题；同时为多机同步增加 `30s` 时钟偏移保护与 v1 入站印章剥离，并修复 `_global_reset_candidates` 按邮箱加锁去重。
+- **切号瞬态重建跟踪、切号态串号阻断与中断快照保留**：_wait_for_language_server_ready 支持在 Electron 瞬态重建 language_server 时自动跟踪新 PID 验真（排除已杀 PID 与 SSH 孤儿进程）；auto_ingest_system_account 与 sync_from_local_language_server 增加统一 _is_any_switch_in_progress() 屏障与摘要期邮箱双核验，阻断切号中途写回及跨账号配额串号；pre_switch_snapshot 保留合并 120s 内未投递的中断会话，防止连续切号丢失恢复目标。
+
 ## [6.3.1] - 2026-12-27
 
 ### Changed
