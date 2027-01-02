@@ -665,8 +665,8 @@
             ? { gemini: 'All · Gemini', ultra_only: 'Ultra Only', pro_only: 'PRO Only', opus_55: 'Claude Only', free_only: 'FREE Only', off: 'Rotation Off' }
             : { gemini: '全局轮转', ultra_only: '仅 Ultra', pro_only: 'PRO 轮转', opus_55: 'Claude 轮转', free_only: 'FREE 轮转', off: '关闭轮转' });
         setOpts('cfg-rot-strategy', isEn
-            ? { 'highest-quota': 'Highest Quota First', 'round-robin': 'Round-Robin', 'least-used': 'Least-Used', sticky: 'Sticky Current', 'drain-first': 'Drain-First (Lowest W + Full 5H)' }
-            : { 'highest-quota': '最高可用配额优先', 'round-robin': '顺序轮询', 'least-used': '最少使用优先', sticky: '粘性保持当前', 'drain-first': '用尽优先 (周最低+5H满)' });
+            ? { 'highest-quota': 'Highest Quota First', 'round-robin': 'Round-Robin', 'least-used': 'Least-Used', sticky: 'Sticky Current', 'drain-first': 'Drain-First (Lowest W + Full 5H)', '5h-soonest': '5H Soonest Reset (W Rescue + 5H>5%)' }
+            : { 'highest-quota': '最高可用配额优先', 'round-robin': '顺序轮询', 'least-used': '最少使用优先', sticky: '粘性保持当前', 'drain-first': '用尽优先 (周最低+5H满)', '5h-soonest': '5H 临期优先 (周兜底+5H>5%)' });
         setOpts('cfg-auto-refresh-sec', isEn
             ? { '0': 'Manual only (Recommended)', '1800': 'Every 30 min', '3600': 'Every 1 hour', '7200': 'Every 2 hours', '14400': 'Every 4 hours' }
             : { '0': '仅手动刷新 (推荐)', '1800': '每 30 分钟', '3600': '每 1 小时', '7200': '每 2 小时', '14400': '每 4 小时' });

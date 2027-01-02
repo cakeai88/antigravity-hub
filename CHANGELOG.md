@@ -4,6 +4,11 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.3.4] - 2027-01-02
+
+### Added
+- Optional `5h-soonest` rotation strategy (weekly rescue within 6h plus 5H > 5% soonest-reset EDF) across backend (`core/rotator.py`), Web UI, Linux Qt6 settings, and i18n.
+
 ## [6.3.3] - 2027-01-02
 
 ### Fixed

@@ -501,6 +501,7 @@
   "10 / page": "10 / page",
   "20 / page (Default)": "20 / page (Default)",
   "Drain-First (Lowest W + Full 5H)": "Drain-First (Lowest W + Full 5H)",
+  "5H Soonest Reset (W Rescue + 5H>5%)": "5H Soonest Reset (W Rescue + 5H>5%)",
   "Software Update": "Software Update",
   "New version v%1 available": "New version v%1 available",
   "Already on the latest version": "Already on the latest version",

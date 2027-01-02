@@ -495,6 +495,7 @@
   "10 / page": "10 / 页",
   "20 / page (Default)": "20 / 页 (默认)",
   "Drain-First (Lowest W + Full 5H)": "用尽优先 (周最低+5H满)",
+  "5H Soonest Reset (W Rescue + 5H>5%)": "5H 临期优先 (周兜底+5H>5%)",
   "Software Update": "软件更新",
   "New version v%1 available": "发现新版本 v%1",
   "Already on the latest version": "当前已是最新版本",

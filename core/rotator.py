@@ -12,6 +12,7 @@ core/rotator.py - Antigravity 5 小时配额看门狗与瀑布级联轮转守护
 """
 
 import inspect
+import math
 import os
 import sys
 import threading
@@ -43,6 +44,8 @@ MIN_USABLE_WEEKLY = 0.01        # 备用选号池最低可见周额度 (UI < 1% 
 LOW_WEEKLY_SWEEP_MAX = 0.025    # 1% 至 2% 周残余清零优先阈值 (< 2.5% 即 UI 显示 <= 2%)
 SWEEP_MIN_5H = 0.15             # 扫尾清零所需最低 5H (>= 15%)，确保切换过去即可一次烧至 0%
 HEALTHY_5H_MIN = 0.015          # >= 1.5% 避免残丝 5H 抢占健康候选
+H5_SOONEST_MIN_5H = 0.05        # 5H 临期优先门槛：> 5% 即可参与临期抢救排序
+WEEKLY_RESCUE_WINDOW_SEC = 6 * 3600  # 周临期兜底窗口 (<= 6 小时内优先抢救周额度)
 MID_5H_FAST_POLL_THRESH = 0.15  # 活跃账号 5H < 15% 时温和收紧上限至 10s (0 外部 HTTP)
 LOW_5H_FAST_POLL_THRESH = 0.05  # 活跃账号 5H < 5% 时进入低残量区 (2.5s 至 5.0s 本地回环，绝不每秒狂刷)
 POLL_IDLE_MAX_SEC = 20.0        # 高余量/慢速消耗/空闲时本地回环上限 (秒)
@@ -736,7 +739,7 @@ class AntigravityQuotaRotator:
         exclude_emails: Optional[set] = None,
     ) -> Optional[str]:
         """
-        三级清零瀑布选号算法（兼容 highest-quota / round-robin / least-used / sticky）：
+        三级清零瀑布选号算法（兼容 highest-quota / round-robin / least-used / sticky / drain-first / 5h-soonest）：
         1. 硬性过滤：当前账号、多机协同友机在用账号、30m 冷却期、风控锁定(validation_blocked)、禁用(disabled)、无可用 refresh_token、
            以及 5H 已触底 (<= EXHAUSTED_EPS 或低于 5H 阈值) 或 周额度 < 1% (< MIN_USABLE_WEEKLY) 的账号；
         2. 分级池：
@@ -868,6 +871,11 @@ class AntigravityQuotaRotator:
                 quota_info.get("reset_time_weekly") or quota_info.get("reset_time"),
                 now_ts=now_ts,
             )
+            reset_5h_ts = (
+                float("inf")
+                if (has_5h is False or raw_5h is None)
+                else _parse_reset_ts(quota_info.get("reset_time_5h"), now_ts=now_ts)
+            )
             # 6 小时为一档：跨天/跨半天时严格优先消耗最快重置的周额度，同 6 小时档内按剩余可用额度降序
             reset_wk_bucket = (
                 int((reset_wk_ts - now_ts) // (6 * 3600))
@@ -895,6 +903,7 @@ class AntigravityQuotaRotator:
                 "last_used": last_used,
                 "reset_wk_ts": reset_wk_ts,
                 "reset_wk_bucket": reset_wk_bucket,
+                "reset_5h_ts": reset_5h_ts,
             })
 
         lock = getattr(self, "_scope_diag_lock", None)
@@ -978,6 +987,39 @@ class AntigravityQuotaRotator:
             logger.info(
                 f"🎯 [用尽优先选号] 选中 {pool[0]['email']} "
                 f"(周={round(pool[0]['k_wk'] * 100, 1)}%, 5h={round(pool[0]['k_5h'] * 100, 1)}%) 优先烧尽单号"
+            )
+            return pool[0]["email"]
+
+        if strategy == "5h-soonest":
+            # 5H 临期优先（周临期兜底 + 5H > 5% 最早截止期优先 EDF）：
+            # 1. 优先 5H > 5%（round 6 位对齐）的候选，避免切入极残丝 5H 触发频繁切号；
+            # 2. 若有账号周重置在 (0, 6h] 内，优先兜底抢救即将过期的周额度（按周重置升序）；
+            # 3. 常规档：已有未来 5H 倒计时的账号排在未起表 / FREE 无 5H 倒计时账号之前，按 reset_time_5h 升序；
+            # 4. 平局按周剩余升序（与 drain-first 一致，先烧小余量）-> 周重置升序 -> 5H 剩余降序决胜。
+            def _h5_soonest_key(c: Dict[str, Any]) -> Tuple[Any, ...]:
+                rwk = c["reset_wk_ts"]
+                r5h = c["reset_5h_ts"]
+                in_wk_rescue = (
+                    math.isfinite(rwk)
+                    and 0.0 < (rwk - now_ts) <= WEEKLY_RESCUE_WINDOW_SEC
+                )
+                h5_ok = 0 if round(c["k_5h"], 6) > H5_SOONEST_MIN_5H else 1
+                return (
+                    c["priority"],
+                    h5_ok,
+                    0 if in_wk_rescue else 1,
+                    rwk if in_wk_rescue else float("inf"),
+                    0 if math.isfinite(r5h) else 1,
+                    r5h,
+                    round(c["k_wk"], 6),
+                    rwk,
+                    -round(c["k_5h"], 6),
+                )
+
+            pool.sort(key=_h5_soonest_key)
+            logger.info(
+                f"⏱️ [5H 临期优先选号] 选中 {pool[0]['email']} "
+                f"(5h={round(pool[0]['k_5h'] * 100, 1)}%, 周={round(pool[0]['k_wk'] * 100, 1)}%)"
             )
             return pool[0]["email"]
 
