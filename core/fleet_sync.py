@@ -44,6 +44,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from core.credential_contract import direct_urlopen, get_hub_base_dir
 from core.quota_merge import (
+    QUOTA_MERGE_PROTOCOL_VERSION,
     REFILL_TS_FIELDS,
     SOURCE_PEER_SYNC,
     clamp_refill_timestamps_recursive,
@@ -182,15 +183,28 @@ def strip_credential_fields_for_v1(state: Dict[str, Any]) -> Dict[str, Any]:
     return cleaned if isinstance(cleaned, dict) else {}
 
 
-def sanitize_v1_inbound_state(state: Dict[str, Any]) -> Dict[str, Any]:
+def sanitize_v1_inbound_state(
+    state: Dict[str, Any],
+    *,
+    strip_refill_ts: bool = True,
+    now_ts: Optional[float] = None,
+) -> Dict[str, Any]:
     """Strip credentials, channel metadata, and validation block fields from inbound v1 records."""
     if not isinstance(state, dict):
         return {}
-    cleaned = _strip_fields_recursive(
-        state,
-        _CREDENTIAL_AND_CHANNEL_STRIP_FIELDS | _V1_INBOUND_BLOCK_STRIP_FIELDS,
-    )
-    return cleaned if isinstance(cleaned, dict) else {}
+    if strip_refill_ts:
+        forbidden = _CREDENTIAL_AND_CHANNEL_STRIP_FIELDS | _V1_INBOUND_BLOCK_STRIP_FIELDS | {"_peer_legacy"}
+    else:
+        forbidden = (
+            _CREDENTIAL_AND_CHANNEL_STRIP_FIELDS
+            | (_V1_INBOUND_BLOCK_STRIP_FIELDS - set(REFILL_TS_FIELDS))
+            | {"_peer_legacy"}
+        )
+    cleaned = _strip_fields_recursive(state, forbidden)
+    if not isinstance(cleaned, dict):
+        return {}
+    clamped = clamp_refill_timestamps_recursive(cleaned, now_ts)
+    return clamped if isinstance(clamped, dict) else {}
 
 
 def _account_sync_keys(email: str) -> Tuple[bytes, bytes]:
@@ -403,6 +417,8 @@ def _merge_quota_bucket(
     *,
     now_ts: float,
     include_5h: bool,
+    peer_legacy: bool = False,
+    remote_source: str = "",
 ) -> Tuple[Any, bool]:
     """Merge a peer quota bucket via core.quota_merge SSOT while blocking stale same-window bounces."""
     return _ssot_merge_quota_bucket(
@@ -411,6 +427,8 @@ def _merge_quota_bucket(
         source=SOURCE_PEER_SYNC,
         now_ts=now_ts,
         include_5h=include_5h,
+        peer_legacy=peer_legacy,
+        remote_source=remote_source,
     )
 
 
@@ -473,6 +491,9 @@ def merge_synced_account_state(
     # 3. Fresher quotas, tier, region, banned/disabled state (preserve local device_profile)
     if rem_ref_ts > loc_ref_ts:
         now_val = time.time()
+        peer_legacy = bool(remote_state.get("_peer_legacy", False))
+        rem_source_raw = str(remote_state.get("last_quota_source") or "").strip()
+        rem_source = rem_source_raw or ("lan_sync" if peer_legacy else "")
         quota_changed = False
         any_blocked = False
         for key in _SYNCABLE_QUOTA_FIELDS:
@@ -480,12 +501,22 @@ def merge_synced_account_state(
                 rem_val = remote_state.get(key)
                 if key in ("gemini", "claude"):
                     new_v, bkt_blocked = _merge_quota_bucket(
-                        local_acc.get(key), rem_val, now_ts=now_val, include_5h=True
+                        local_acc.get(key),
+                        rem_val,
+                        now_ts=now_val,
+                        include_5h=True,
+                        peer_legacy=peer_legacy,
+                        remote_source=rem_source,
                     )
                     any_blocked = any_blocked or bkt_blocked
                 elif key == "gemini4":
                     new_v, bkt_blocked = _merge_quota_bucket(
-                        local_acc.get(key), rem_val, now_ts=now_val, include_5h=False
+                        local_acc.get(key),
+                        rem_val,
+                        now_ts=now_val,
+                        include_5h=False,
+                        peer_legacy=peer_legacy,
+                        remote_source=rem_source,
                     )
                     any_blocked = any_blocked or bkt_blocked
                 else:
@@ -493,11 +524,14 @@ def merge_synced_account_state(
                 if local_acc.get(key) != new_v:
                     local_acc[key] = new_v
                     quota_changed = True
-        local_acc["last_refreshed_ts"] = max(loc_ref_ts, rem_ref_ts)
-        if quota_changed or (loc_ref_ts <= 0 and not any_blocked):
-            src = str(remote_state.get("last_quota_source") or "").strip()
-            if src:
-                local_acc["last_quota_source"] = src if src.startswith("lan_sync") else "lan_sync"
+        local_acc.pop("_peer_legacy", None)
+        if not any_blocked and (quota_changed or (loc_ref_ts <= 0 and rem_ref_ts > 0)):
+            local_acc["last_refreshed_ts"] = max(loc_ref_ts, rem_ref_ts)
+        if quota_changed or (loc_ref_ts <= 0 and not any_blocked and rem_ref_ts > 0):
+            if rem_source_raw:
+                local_acc["last_quota_source"] = (
+                    rem_source_raw if rem_source_raw.lower().startswith("lan_sync") else "lan_sync"
+                )
             tags.append("quota")
 
     # 4. Warmup schedule deduplication across LAN hosts
@@ -1418,6 +1452,7 @@ class FleetSyncGuard:
             if not state_enabled or exp_fn is None:
                 return {
                     "v": bundle_v,
+                    "quota_merge_v": QUOTA_MERGE_PROTOCOL_VERSION,
                     "node_uid": uid,
                     "state_epoch": self._state_epoch,
                     "digest": "",
@@ -1459,6 +1494,7 @@ class FleetSyncGuard:
         digest = hashlib.sha256("|".join(digest_rows).encode("utf-8")).hexdigest()[:16] if digest_rows else ""
         return {
             "v": bundle_v,
+            "quota_merge_v": QUOTA_MERGE_PROTOCOL_VERSION,
             "node_uid": uid,
             "state_epoch": epoch,
             "digest": digest,
@@ -1516,6 +1552,11 @@ class FleetSyncGuard:
 
         v1_allowed = (not require_v2 or puid in legacy_allowlist) and (not is_latched_v2_peer or puid in legacy_allowlist)
         bundle_ver = bundle.get("v")
+        try:
+            peer_qm_v = int(bundle.get("quota_merge_v") or 1)
+        except Exception:
+            peer_qm_v = 1
+        is_legacy_peer = peer_qm_v < QUOTA_MERGE_PROTOCOL_VERSION
 
         fp_map = self._get_fp_to_email_map()
         decrypted: Dict[str, Dict[str, Any]] = {}
@@ -1534,15 +1575,27 @@ class FleetSyncGuard:
                     continue
                 st = decrypt_account_sync_record_v2(em_l, blob, shared_secret, puid, bundle_epoch)
                 if isinstance(st, dict):
-                    decrypted[em_l] = st
-                    v2_verified = True
-                    v2_verified_emails.add(em_l)
+                    st = _strip_fields_recursive(st, {"_peer_legacy"})
+                    if is_legacy_peer:
+                        st = _strip_fields_recursive(st, REFILL_TS_FIELDS)
+                    if isinstance(st, dict):
+                        if is_legacy_peer:
+                            st["_peer_legacy"] = True
+                        decrypted[em_l] = st
+                        v2_verified = True
+                        v2_verified_emails.add(em_l)
             else:
                 if not v1_allowed or bundle_ver == 2 or v2_verified or em_l in v2_verified_emails:
                     continue
                 st = decrypt_account_sync_record(em_l, blob)
                 if isinstance(st, dict):
-                    decrypted[em_l] = sanitize_v1_inbound_state(st)
+                    v1_strip_refill = is_legacy_peer or (shared_secret is not None) or is_latched_v2_peer
+                    cleaned = sanitize_v1_inbound_state(
+                        st, strip_refill_ts=v1_strip_refill, now_ts=now_ts
+                    )
+                    if is_legacy_peer:
+                        cleaned["_peer_legacy"] = True
+                    decrypted[em_l] = cleaned
 
         if v2_verified and puid:
             with self._lock:

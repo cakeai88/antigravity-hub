@@ -100,7 +100,7 @@ def get_shared_rotator() -> Any:
         return _SHARED_ROTATOR
 
 
-def _load_repo_version(default: str = "6.3.2") -> str:
+def _load_repo_version(default: str = "6.3.3") -> str:
     version_file = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "VERSION"))
     try:
         with open(version_file, "r", encoding="utf-8") as _vf:
@@ -112,7 +112,7 @@ def _load_repo_version(default: str = "6.3.2") -> str:
     return default
 
 
-__version__ = "6.3.2"
+__version__ = "6.3.3"
 __version__ = _load_repo_version(__version__)
 __canonical_version_tag__ = f"20261209-v{__version__}-OSS_PRODUCTIZED"
 __last_updated__ = "2026-12-09 15:30:00"
@@ -1685,6 +1685,7 @@ class HubEngine:
                     continue
                 was_blocked = bool(acc.get("validation_blocked", False))
                 changed, tags = merge_synced_account_state(acc, remote_st)
+                acc.pop("_peer_legacy", None)
                 if not changed:
                     continue
                 changed_emails.append(canon_key)
@@ -4812,6 +4813,14 @@ class HubEngine:
                 else:
                     g4_dst["quota_weekly"] = _safe_float(g_cur.get("quota_weekly"), 1.0)
                     g4_dst["reset_time_weekly"] = str(g_cur.get("reset_time_weekly") or "")
+                    try:
+                        g_refill_ts = int(float(g_cur.get("weekly_refill_ts") or 0))
+                    except (TypeError, ValueError, OverflowError):
+                        g_refill_ts = 0
+                    if g_refill_ts > 0:
+                        g4_dst["weekly_refill_ts"] = g_refill_ts
+                    else:
+                        g4_dst.pop("weekly_refill_ts", None)
 
         g4_from_summary = (quotas.get("gemini4-weekly") is not None) if quotas else False
         g4_from_models = bool(model_meta.get("ok") and model_meta.get("has_hydrogen"))

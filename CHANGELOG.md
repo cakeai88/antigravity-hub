@@ -4,6 +4,13 @@ All notable changes to Antigravity Hub are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [6.3.3] - 2027-01-02
+
+### Fixed
+- Heterogeneous LAN fleet quota convergence (`quota_merge_v=2`): preserve clamped `weekly_refill_ts`/`h5_refill_ts` across modern `v1` peers while stripping refill stamps from legacy (`< v2`) peers and blocking legacy `lan_sync` echo wipes.
+- Stop advancing `last_refreshed_ts` and overwriting `last_quota_source` when `merge_synced_account_state` blocks a stale peer quota update.
+- Carry `gemini.weekly_refill_ts` into `gemini4` fallback metadata so both buckets stay aligned during local and LAN reconciliation.
+
 ## [6.3.2] - 2027-01-02
 
 ### Changed

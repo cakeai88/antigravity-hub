@@ -17,6 +17,7 @@ from core.antiban import should_accept_quota_snapshot
 from core.time_utils import parse_iso_ts
 
 
+QUOTA_MERGE_PROTOCOL_VERSION = 2
 SOURCE_LIVE_API = "live_api"
 SOURCE_LS_FORCE = "ls_force"
 SOURCE_LS_REALTIME = "ls_realtime"
@@ -88,6 +89,8 @@ def reconcile_metric(
     recent_local_ls: bool = False,
     force_manual: bool = False,
     is_weekly: bool = False,
+    peer_legacy: bool = False,
+    remote_source: str = "",
 ) -> Tuple[bool, int]:
     """
     单一配额指标裁决：返回 (accepted, effective_refill_ts)。
@@ -104,17 +107,30 @@ def reconcile_metric(
 
     old_f = _to_finite_float(old_val)
     if old_f is None:
+        if source == SOURCE_PEER_SYNC:
+            if not peer_legacy and (parse_iso_ts(new_rst) or 0) > now_ts and new_r > 0:
+                return True, new_r
+            return True, 0
         return True, (new_r if source in (SOURCE_LIVE_API, SOURCE_LS_FORCE) else 0)
     if not is_same_active_window(old_rst, new_rst, now_ts):
-        return True, 0
-    if new_f <= old_f + EPSILON:
         if (
             source == SOURCE_PEER_SYNC
-            and new_f < old_f - EPSILON
-            and old_r > 0
-            and new_r + PEER_REFILL_SKEW_SEC < old_r
+            and not peer_legacy
+            and (parse_iso_ts(new_rst) or 0) > now_ts
+            and new_r > old_r + PEER_REFILL_SKEW_SEC
         ):
-            return False, old_r
+            return True, new_r
+        return True, 0
+    if new_f <= old_f + EPSILON:
+        if source == SOURCE_PEER_SYNC and new_f < old_f - EPSILON:
+            rem_src_norm = str(remote_source or "").strip().lower()
+            is_legacy_lan_drop = (
+                peer_legacy
+                and (old_f - new_f) >= SIGNIFICANT_REFILL_DELTA
+                and (not rem_src_norm or rem_src_norm.startswith("lan_sync"))
+            )
+            if (old_r > 0 and new_r + PEER_REFILL_SKEW_SEC < old_r) or is_legacy_lan_drop:
+                return False, old_r
         return True, old_r
 
     # 同活跃未来窗口且向上跃升 (new_f > old_f + EPSILON)
@@ -140,7 +156,7 @@ def reconcile_metric(
         return False, old_r
 
     if source == SOURCE_PEER_SYNC:
-        if new_r > old_r + PEER_REFILL_SKEW_SEC:
+        if not peer_legacy and new_r > old_r + PEER_REFILL_SKEW_SEC:
             return True, new_r
         return False, old_r
 
@@ -156,6 +172,8 @@ def merge_quota_bucket(
     include_5h: bool = True,
     disk_advanced: bool = False,
     cur_disk_ref_ts: int = 0,
+    peer_legacy: bool = False,
+    remote_source: str = "",
 ) -> Tuple[Any, bool]:
     """
     桶级配额合并，保持非原地 deepcopy 语义，返回 (merged_bucket, blocked)。
@@ -304,6 +322,8 @@ def merge_quota_bucket(
             old_refill_ts=old_r,
             new_refill_ts=new_r,
             is_weekly=is_weekly,
+            peer_legacy=peer_legacy,
+            remote_source=remote_source,
         )
         if not accepted:
             _revert_field(val_key, rst_keys, refill_key, old_r)
